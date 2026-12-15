@@ -1,0 +1,18 @@
+# Python byte code / caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.hypothesis/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Editors / OS
+.idea/
+.DS_Store
