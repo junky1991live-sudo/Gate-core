@@ -14,6 +14,12 @@ The authoritative contracts live in `src/gate_core/contracts.py`.
 2. Minimal changes: do only what the current session scope requires.
 3. Python 3.12+; package name `gate_core`; stdlib plus vetted deps only.
 4. Third-party Python dependencies must be MIT / Apache-2.0 / BSD.
+   Documented exception: development-only tools that are NOT shipped
+   with the product may be MPL-2.0; GPL/AGPL (and GPL-compatible
+   copyleft beyond MPL-2.0) remain forbidden in every case. Current
+   use of this exception: `hypothesis` (MPL-2.0), a property-based
+   testing library used only in `tests/` under the `dev` dependency
+   group; it is never installed with the package and never shipped.
 5. Free tooling only: uv, ruff (with S rules), pyright strict, pytest,
    hypothesis, pre-commit, gitleaks, bandit.
 6. Pin every third-party GitHub Action by its full 40-character commit

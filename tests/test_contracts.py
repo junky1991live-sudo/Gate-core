@@ -159,6 +159,18 @@ class TestStageResult:
         result = make_stage_result(evidence_hashes=())
         assert result.evidence_hashes == ()
 
+    def test_evidence_hashes_uppercase_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="evidence"):
+            make_stage_result(evidence_hashes=("A" * 64,))
+
+    def test_evidence_hash_too_short_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="evidence"):
+            make_stage_result(evidence_hashes=("a" * 63,))
+
+    def test_evidence_hash_too_long_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="evidence"):
+            make_stage_result(evidence_hashes=("a" * 65,))
+
 
 class TestFinding:
     def test_valid_construction(self) -> None:
@@ -224,6 +236,26 @@ class TestFinding:
         with pytest.raises(ValidationError):
             make_finding(line=10.0)
 
+    def test_line_bool_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            make_finding(line=True)
+
+    def test_empty_path_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="empty"):
+            make_finding(path="")
+
+    def test_backslash_traversal_path_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="parent-directory"):
+            make_finding(path="..\\secrets")
+
+    def test_mixed_separator_traversal_path_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="parent-directory"):
+            make_finding(path="src\\..\\secrets.txt")
+
+    def test_drive_relative_path_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="relative"):
+            make_finding(path="C:secrets.txt")
+
 
 class TestIntegrityEvent:
     def test_valid_construction(self) -> None:
@@ -280,6 +312,20 @@ class TestSerialization:
         data["extra"] = 1
         with pytest.raises(ValidationError, match="extra_forbidden"):
             IntegrityEvent.model_validate_json(json.dumps(data))
+
+    def test_stage_result_json_extra_field_rejected(self) -> None:
+        payload = make_stage_result().model_dump_json()
+        data: dict[str, Any] = json.loads(payload)
+        data["extra"] = 1
+        with pytest.raises(ValidationError, match="extra_forbidden"):
+            StageResult.model_validate_json(json.dumps(data))
+
+    def test_finding_json_extra_field_rejected(self) -> None:
+        payload = make_finding().model_dump_json()
+        data: dict[str, Any] = json.loads(payload)
+        data["extra"] = 1
+        with pytest.raises(ValidationError, match="extra_forbidden"):
+            Finding.model_validate_json(json.dumps(data))
 
 
 class TestProperties:
