@@ -1,0 +1,50 @@
+[project]
+name = "gate-core"
+version = "0.1.0"
+description = "Gate: an evidence-first verification gate for AI coding agents (M0: local CLI, contracts)."
+readme = "README.md"
+requires-python = ">=3.12"
+# Exact version pins: uv.lock is not committed (files are pushed via the
+# GitHub API), so CI reproducibility comes from exact versions here.
+# Dependabot (uv ecosystem) proposes weekly updates for review.
+dependencies = [
+    "pydantic==2.14.4",
+]
+
+[dependency-groups]
+dev = [
+    "bandit==1.9.4",
+    "hypothesis==6.174.1",
+    "pre-commit==4.7.0",
+    "pyright==1.1.414",
+    "pytest==9.2.0",
+    "ruff==0.17.7",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gate_core"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "UP", "B", "C4", "SIM", "S", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.pyright]
+include = ["src", "tests"]
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+executionEnvironments = [{ root = ".", extraPaths = ["src"] }]
