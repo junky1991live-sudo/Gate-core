@@ -6,14 +6,16 @@ Last updated: 2026-12-16, M0 Session 1 (contracts) — under review.
 
 - Data contracts: `src/gate_core/contracts.py` with three strict, frozen
   pydantic v2 models — `StageResult`, `Finding`, `IntegrityEvent`.
-- Tests: `tests/test_contracts.py`, 44 tests (including one hypothesis
-  property test), written before the implementation (red -> green).
-- Tooling: uv project with exact version pins (no committed lock file),
+- Tests: `tests/test_contracts.py`, 54 tests (including one hypothesis
+  property test), written before the implementation (red -> green) and
+  extended after cross-model review.
+- Tooling: uv project with exact version pins and a committed `uv.lock`,
   ruff, pyright (strict), pytest, hypothesis, bandit, pre-commit,
   devcontainer.
-- CI: GitHub Actions runs the full command set on every PR plus a
-  gitleaks secret scan of the whole history; Dependabot watches the
-  `github-actions` and `uv` ecosystems weekly.
+- CI: GitHub Actions runs the full command set on every PR, on pushes to
+  `main` and `feat/**`, and on manual dispatch; a gitleaks secret scan
+  covers the whole history; Dependabot watches the `github-actions` and
+  `uv` ecosystems weekly.
 - Governance: CODEOWNERS, PR template, SECURITY.md, REVIEW_REQUEST.md,
   AGENTS.md.
 

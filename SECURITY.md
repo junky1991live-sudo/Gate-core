@@ -22,5 +22,14 @@ in `src/gate_core/contracts.py`.
 
 - Secrets are never committed; gitleaks scans the full history on every PR.
 - Third-party GitHub Actions are pinned by full 40-character commit SHA.
-- Dependencies are limited to MIT / Apache-2.0 / BSD licensed packages.
+- Python dependencies are limited to MIT / Apache-2.0 / BSD licensed
+  packages, with one documented exception: development-only tools that
+  are never installed with the product and never shipped may be MPL-2.0
+  (current use: `hypothesis`, test-only). GPL/AGPL remain forbidden.
+- `gitleaks/gitleaks-action` (secret scanning) ships a custom license
+  that is free for personal accounts; this is accepted because the
+  repository lives on the owner's personal, non-commercial account and
+  the action is pinned by commit SHA. If the project ever moves to an
+  organization or commercial use, replace it (e.g. run the MIT-licensed
+  gitleaks binary directly in a CI step).
 - The AI coding agent works from a fork and never merges its own PRs.

@@ -9,14 +9,14 @@ for M0 Session 1 (contracts).
 
 - `src/gate_core/contracts.py` — three strict, frozen pydantic v2 models:
   `StageResult`, `Finding`, `IntegrityEvent`.
-- `tests/test_contracts.py` — 44 tests, written before the implementation.
-- Tooling and repository skeleton: `pyproject.toml` (exact version pins;
-  uv.lock is intentionally NOT committed — the agent pushes files through
-  the GitHub API and cannot carry a 100 KB lock reliably, so
-  reproducibility relies on exact pins), `.pre-commit-config.yaml`,
-  `.devcontainer/devcontainer.json`, `.github/` (CI, Dependabot,
-  CODEOWNERS, PR template), `SECURITY.md`, `AGENTS.md`, `NOW.md`,
-  `CLAUDE.md`, `GEMINI.md`, `.gitignore`.
+- `tests/test_contracts.py` — 54 tests, written before the implementation
+  and extended after cross-model review with path-traversal, strict-type,
+  and JSON extra-field rejection cases.
+- Tooling and repository skeleton: `pyproject.toml` (exact version pins
+  plus a committed `uv.lock` for reproducible CI installs),
+  `.pre-commit-config.yaml`, `.devcontainer/devcontainer.json`, `.github/`
+  (CI, Dependabot, CODEOWNERS, PR template), `SECURITY.md`, `AGENTS.md`,
+  `NOW.md`, `CLAUDE.md`, `GEMINI.md`, `.gitignore`.
 
 Explicitly out of scope (reject if present): Session 2 Diff Guard code,
 Session 3 static adapter code, any CLI entry point, any network or LLM code.
@@ -34,7 +34,7 @@ uv run pyright
 uv run bandit -r src
 ```
 
-Expected (as executed locally before the PR was opened): 44 tests pass,
+Expected (as executed locally before the PR was opened): 54 tests pass,
 ruff clean, pyright strict 0 errors, bandit 0 issues. If you get anything
 else, the verdict is FAIL.
 
@@ -48,7 +48,9 @@ else, the verdict is FAIL.
 3. Security: no secrets, no network, no dynamic code execution; `Finding`
    paths constrained to relative paths without `..` segments.
 4. Supply chain: every third-party action pinned by a 40-character commit
-   SHA resolved from its tag; dependencies MIT / Apache-2.0 / BSD.
+   SHA resolved from its tag; dependencies MIT / Apache-2.0 / BSD, with a
+   documented MPL-2.0 exception for dev-only tools that are never shipped
+   with the product (current use: `hypothesis`, test-only).
    Note: `gitleaks/gitleaks-action` ships a custom license and is free for
    personal accounts (this project's case) — flag if unacceptable.
 5. Hygiene: ruff and pyright strict clean; minimal diff; no dead code.

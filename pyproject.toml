@@ -4,9 +4,8 @@ version = "0.1.0"
 description = "Gate: an evidence-first verification gate for AI coding agents (M0: local CLI, contracts)."
 readme = "README.md"
 requires-python = ">=3.12"
-# Exact version pins: uv.lock is not committed (files are pushed via the
-# GitHub API), so CI reproducibility comes from exact versions here.
-# Dependabot (uv ecosystem) proposes weekly updates for review.
+# Exact version pins plus a committed uv.lock keep CI installs
+# reproducible. Dependabot (uv ecosystem) proposes weekly updates.
 dependencies = [
     "pydantic==2.14.4",
 ]

@@ -24,6 +24,11 @@ The authoritative contracts live in `src/gate_core/contracts.py`.
    hypothesis, pre-commit, gitleaks, bandit.
 6. Pin every third-party GitHub Action by its full 40-character commit
    SHA, resolved by command (e.g. `git ls-remote`), never guessed.
+   Documented license exception: `gitleaks/gitleaks-action` is free for
+   personal accounts under its custom license; accepted for this
+   personal, non-commercial repository (the gitleaks engine itself is
+   MIT). Moving to an organization or commercial use requires replacing
+   it with a direct run of the MIT-licensed gitleaks binary.
 7. Never fabricate facts, test results, or CI outcomes. Report only what
    was actually executed, verbatim.
 8. Never request tokens, secrets, or extra permissions; never commit
