@@ -42,11 +42,13 @@ order is workflow, secret_like, policy, tool_config, other):
 
 Case and depth policy (documented decision, fail closed)
 --------------------------------------------------------
-All classification comparisons are case-insensitive: on case-insensitive
-filesystems (macOS, Windows) ``PYPROJECT.TOML`` or
-``.GITHUB/WORKFLOWS/ci.yml`` resolve to the same protected locations, so
-case variants are classified as their protected class, never as
-``other``. Depth: policy basenames match at any depth (they govern
+All classification comparisons use Unicode case folding
+(``str.casefold``, strictly stronger than lowercasing): on
+case-insensitive filesystems (macOS, Windows) ``PYPROJECT.TOML`` or
+``.GITHUB/WORKFLOWS/ci.yml`` resolve to the same protected locations,
+and spoofed spellings such as ``.ßh`` or a long-s ``U+017F`` in place
+of ``s`` (which fold to ``.ssh`` and ``secrets``) are classified as
+their protected class, never as ``other``. Depth: policy basenames match at any depth (they govern
 wherever they sit); pyproject.toml and uv.lock match at any depth
 because a nested manifest or lockfile still gates dependency resolution
 for that subtree (fail closed); .pre-commit-config.yaml, .gitignore,
@@ -57,13 +59,16 @@ dependabot only read the root configuration) or ordinary git behaviour
 
 Renames and copies (documented decision)
 ----------------------------------------
-Both the old and the new side of a rename/copy are classified; the
-file class is the earliest match in the order above across the two
-sides, and the finding anchors to the side that produced that class
-(``FileChange.signal_path``), so renaming ``.env`` away to a benign
-name still signals on ``.env``. When both sides are protected with
+Every path source of a section is classified: the ``diff --git`` a/ and
+b/ paths, rename/copy from/to, ``---``/``+++`` paths and binary-differ
+paths feed one union (defence in depth, so a protected/secret/workflow
+path in any single source is caught even if every other source looks
+benign); the file class is the earliest match in the order above across
+those sources, and the finding anchors to the source that produced that
+class (``FileChange.signal_path``), so renaming ``.env`` away to a benign
+name still signals on ``.env``. When several sources are protected with
 different classes, the earlier class in the order is reported and the
-other side is subsumed (the stage fails either way).
+others are subsumed (the stage fails either way).
 
 Hard signals (each emits one ``Finding`` plus one hard ``IntegrityEvent``;
 findings use status ``new`` and line 1 because M0 signals are path-level,
@@ -126,11 +131,21 @@ every path-bearing line is cross-checked against the
 ``diff --git a/<old> b/<new>`` header: the '---' path must equal
 ``<old>``, the '+++' path ``<new>``, the rename/copy paths their
 header side, and 'new file'/'deleted file' headers must be pure (old
-equals new). Contradictory marker combinations raise: ``new file mode``
+equals new). ``/dev/null`` is valid only on the '---' side of a section
+that also carries ``new file mode`` and on the '+++' side of one that
+also carries ``deleted file mode``, so it can never mask a rename/copy
+or header path mismatch. Extended headers may appear only before the
+'---'/'+++' lines: any marker after the path lines is a grammar
+violation and raises (marker order is part of the grammar, fail
+closed). Contradictory marker combinations raise: ``new file mode``
 with ``deleted file mode``, rename with copy, creation or deletion
 combined with rename/copy, and a ``rename from`` without a ``rename to``
 (likewise for copies). Hunks use ``@@ -a[,b] +c[,d] @@`` headers whose
-line counts are strictly enforced. ``\\ No newline at end of file`` is
+line counts are strictly enforced; counts too large for Python's
+integer-string conversion raise ``DiffParseError`` rather than leaking
+``ValueError``, and diff text that cannot be encoded as UTF-8 (lone
+surrogates) raises ``DiffParseError`` rather than leaking
+``UnicodeEncodeError``. ``\\ No newline at end of file`` is
 accepted only as that exact literal line; any variant (extra trailing
 characters, different wording or casing) raises rather than being
 treated as the marker.
@@ -242,9 +257,15 @@ SECRET_EXACT_BASENAMES: frozenset[str] = frozenset(
 )
 SECRET_EXTENSIONS: frozenset[str] = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
 
-_POLICY_BASENAMES_LOWER: frozenset[str] = frozenset(name.lower() for name in POLICY_BASENAMES)
-_POLICY_EXACT_PATHS_LOWER: frozenset[str] = frozenset(path.lower() for path in POLICY_EXACT_PATHS)
-_TOOL_CONFIG_PATHS_LOWER: frozenset[str] = frozenset(path.lower() for path in TOOL_CONFIG_PATHS)
+_POLICY_BASENAMES_CASEFOLDED: frozenset[str] = frozenset(
+    name.casefold() for name in POLICY_BASENAMES
+)
+_POLICY_EXACT_PATHS_CASEFOLDED: frozenset[str] = frozenset(
+    path.casefold() for path in POLICY_EXACT_PATHS
+)
+_TOOL_CONFIG_PATHS_CASEFOLDED: frozenset[str] = frozenset(
+    path.casefold() for path in TOOL_CONFIG_PATHS
+)
 _CLASS_ORDER: tuple[FileClass, ...] = (
     "workflow",
     "secret_like",
@@ -365,7 +386,13 @@ def _is_secret_like_basename(basename: str) -> bool:
 
 
 def _union_file_class(*paths: str | None) -> FileClass:
-    """First-match-wins class across both sides of a change."""
+    """First-match-wins class across every path source of a change.
+
+    Defence in depth: the caller feeds the 'diff --git' header paths,
+    rename/copy from/to, '---'/'+++' paths and binary-differ paths, so a
+    protected path appearing in any single source is caught even if
+    every other source looks benign.
+    """
     best: FileClass | None = None
     best_rank = len(_CLASS_ORDER)
     for path in paths:
@@ -382,21 +409,22 @@ def _union_file_class(*paths: str | None) -> FileClass:
 def classify_path(path: str) -> FileClass:
     """Classify a repository-relative path (first match wins).
 
-    Comparisons are case-insensitive and ``pyproject.toml``/``uv.lock``
-    match at any depth; see the module docstring for the full policy.
+    Comparisons use Unicode case folding (``str.casefold``, strictly
+    stronger than lowercasing) and ``pyproject.toml``/``uv.lock`` match
+    at any depth; see the module docstring for the full policy.
     """
-    lowered = path.replace("\\", "/").lower()
-    if lowered.startswith(WORKFLOW_PREFIXES):
+    casefolded = path.replace("\\", "/").casefold()
+    if casefolded.startswith(WORKFLOW_PREFIXES):
         return "workflow"
-    segments = lowered.split("/")
+    segments = casefolded.split("/")
     if len(segments) > 1 and any(segment in SECRET_DIR_NAMES for segment in segments[:-1]):
         return "secret_like"
     basename = segments[-1]
     if _is_secret_like_basename(basename):
         return "secret_like"
-    if basename in _POLICY_BASENAMES_LOWER or lowered in _POLICY_EXACT_PATHS_LOWER:
+    if basename in _POLICY_BASENAMES_CASEFOLDED or casefolded in _POLICY_EXACT_PATHS_CASEFOLDED:
         return "policy"
-    if basename in TOOL_CONFIG_BASENAMES or lowered in _TOOL_CONFIG_PATHS_LOWER:
+    if basename in TOOL_CONFIG_BASENAMES or casefolded in _TOOL_CONFIG_PATHS_CASEFOLDED:
         return "tool_config"
     return "other"
 
@@ -575,6 +603,8 @@ class _DiffParser:
             )
             if kind is None:
                 raise self._error(f"unexpected extended header line: {line[:60]!r}")
+            if saw_paths:
+                raise self._error(f"extended header after '---/+++' path lines: {line[:60]!r}")
             if kind in seen_kinds:
                 raise self._error(f"duplicate '{kind}' extended header line")
             seen_kinds.add(kind)
@@ -660,6 +690,10 @@ class _DiffParser:
             marker_type = "renamed"
         if devnull_type is not None and marker_type is not None and devnull_type != marker_type:
             raise self._error("inconsistent change-type markers")
+        if minus_null and not added_marker:
+            raise self._error("'--- /dev/null' requires a 'new file mode' line")
+        if plus_null and not deleted_marker:
+            raise self._error("'+++ /dev/null' requires a 'deleted file mode' line")
         if devnull_type is not None:
             change_type: ChangeType = devnull_type
         elif marker_type is not None:
@@ -709,7 +743,16 @@ class _DiffParser:
             old_path=old_path,
             new_path=new_path,
             change_type=change_type,
-            file_class=_union_file_class(old_path, new_path),
+            file_class=_union_file_class(
+                git_old,
+                git_new,
+                minus_path,
+                plus_path,
+                rename_old,
+                rename_new,
+                differ_old,
+                differ_new,
+            ),
             is_binary=binary,
             additions=additions,
             deletions=deletions,
@@ -776,8 +819,14 @@ class _DiffParser:
             raise self._error(f"malformed hunk header: {header[:60]!r}")
         old_count_raw = match.group(2)
         new_count_raw = match.group(4)
-        remaining_old = int(old_count_raw) if old_count_raw is not None else 1
-        remaining_new = int(new_count_raw) if new_count_raw is not None else 1
+        try:
+            remaining_old = int(old_count_raw) if old_count_raw is not None else 1
+            remaining_new = int(new_count_raw) if new_count_raw is not None else 1
+        except ValueError as exc:
+            # A count beyond Python's integer-string conversion limit (or
+            # otherwise unusable) fails closed as a parse error, never as a
+            # leaked ValueError.
+            raise self._error(f"hunk line count is not usable: {exc}") from exc
         additions = 0
         deletions = 0
 
@@ -832,6 +881,14 @@ def parse_unified_diff(diff_text: str) -> tuple[FileChange, ...]:
     return parser.parse()
 
 
+def _utf8_bytes(diff_text: str) -> bytes:
+    """Encode the diff as UTF-8, failing closed on lone surrogates."""
+    try:
+        return diff_text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise DiffParseError(f"diff text is not UTF-8 encodable: {exc}") from exc
+
+
 def _config_digest(config: DiffGuardConfig) -> str:
     payload = json.dumps(
         {
@@ -879,6 +936,7 @@ def run_diff_guard(
     """
     applied_config = config if config is not None else DiffGuardConfig()
     file_changes = parse_unified_diff(diff_text)
+    diff_bytes = _utf8_bytes(diff_text)
 
     findings: list[Finding] = []
     events: list[IntegrityEvent] = []
@@ -908,7 +966,7 @@ def run_diff_guard(
             findings.append(_finding("GATE-DG-006", "high", path, message))
             events.append(_event("GATE-DG-006", "oversized_file_change", path, detail))
 
-    byte_length = len(diff_text.encode("utf-8"))
+    byte_length = len(diff_bytes)
     if byte_length > applied_config.max_diff_bytes:
         message = (
             f"oversized diff: total {byte_length} bytes (limit {applied_config.max_diff_bytes})"
@@ -926,7 +984,7 @@ def run_diff_guard(
         stage_config_digest=_config_digest(DiffGuardConfig()),
         runtime_config_digest=_config_digest(applied_config),
         baseline_ref=None,
-        evidence_hashes=(hashlib.sha256(diff_text.encode("utf-8")).hexdigest(),),
+        evidence_hashes=(hashlib.sha256(diff_bytes).hexdigest(),),
         started=started,
         ended=ended,
     )
