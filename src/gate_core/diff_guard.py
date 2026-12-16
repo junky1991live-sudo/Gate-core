@@ -119,33 +119,54 @@ remain valid.
 
 Recognised extended headers are index, old mode, new mode, new file
 mode, deleted file mode, similarity index, dissimilarity index, rename
-from/to and copy from/to. Contradictory marker combinations raise:
-``new file mode`` with ``deleted file mode``, rename with copy,
-creation or deletion combined with rename/copy, and a ``rename from``
-without ``rename to`` (likewise for copies). ``---``/``+++`` pairs
-(with ``/dev/null``) carry the authoritative paths; hunks use
-``@@ -a[,b] +c[,d] @@`` headers whose line counts are strictly
-enforced. ``\\ No newline at end of file`` markers are ignored for
-counting.
+from/to and copy from/to. Every extended-header kind may appear at most
+once (a second '---'/'+++' pair, a repeated 'index', 'new file mode' or
+'rename from' line, and a stray '+++' without a '---' all raise), and
+every path-bearing line is cross-checked against the
+``diff --git a/<old> b/<new>`` header: the '---' path must equal
+``<old>``, the '+++' path ``<new>``, the rename/copy paths their
+header side, and 'new file'/'deleted file' headers must be pure (old
+equals new). Contradictory marker combinations raise: ``new file mode``
+with ``deleted file mode``, rename with copy, creation or deletion
+combined with rename/copy, and a ``rename from`` without a ``rename to``
+(likewise for copies). Hunks use ``@@ -a[,b] +c[,d] @@`` headers whose
+line counts are strictly enforced. ``\\ No newline at end of file`` is
+accepted only as that exact literal line; any variant (extra trailing
+characters, different wording or casing) raises rather than being
+treated as the marker.
+
+The ``diff --git`` header line, every extended-header line, hunk headers
+and binary payload lines must consist of printable characters; control
+characters (NUL, TAB, CR, ...) anywhere in those structural lines
+raise. The split of the header at the first `` b/`` is unambiguous:
+if the remainder contains another `` b/`` (e.g. a path containing a
+space-b sequence crafted to mislead the split), the header is
+rejected as ambiguous rather than guessed.
 
 Diff paths must be canonical: every character must be printable (no
 control characters such as tab, CR, NUL or NEL anywhere, no zero-width
 or unassigned code points — git quotes such paths, and quoted paths
 are out of M0 scope), no empty ``/`` segment (``//``, leading or
 trailing slash), no ``.`` or ``..`` segment, no leading or trailing
-space, and no absolute or Windows-drive prefix. Non-canonical paths
-raise ``DiffParseError``: they are rejected, never silently normalised,
-so ``.github//workflows/ci.yml`` or ``pyproject.toml`` followed by an
+space, no backslash (a backslash is a path-separator spoofing attempt,
+rejected outright rather than normalised), and no absolute or
+Windows-drive prefix. Non-canonical paths raise ``DiffParseError``:
+they are rejected, never silently normalised, so
+``.github//workflows/ci.yml`` or ``pyproject.toml`` followed by an
 actual TAB can never pass as ``other``.
 
 Binary changes are detected via ``Binary files <a/old> and <b/new>
-differ`` or ``GIT binary patch`` (the payload is skipped). For the
-``differ`` form both referenced paths are parsed, validated for
-canonicality and cross-checked against the section's own paths
-(including ``/dev/null`` sides matching the new/deleted markers); any
-contradiction raises. Hunk start positions are parsed but not
-cross-validated between hunks. C-quoted paths containing spaces are
-out of M0 scope.
+differ`` or ``GIT binary patch``. For the ``differ`` form both
+referenced paths are parsed, validated for canonicality and
+cross-checked against the section's own paths (including ``/dev/null``
+sides matching the new/deleted markers); a binary marker after the
+'---/+++' text paths raises, as do duplicate binary markers. A
+``GIT binary patch`` payload must be structurally complete: a
+``literal <n>`` or ``delta <n>`` header line, then printable payload
+lines, terminated by an empty line (truncation, a malformed payload
+header or a non-printable payload line raises). Hunk start positions
+are parsed but not cross-validated between hunks. C-quoted paths
+containing spaces are out of M0 scope.
 
 ``DiffParseError`` propagates out of ``run_diff_guard``; mapping it to
 a ``StageResult`` with outcome ``error`` is the future CLI's job (no
@@ -235,6 +256,8 @@ _CLASS_ORDER: tuple[FileClass, ...] = (
 _DIFF_GIT_PREFIX: str = "diff --git "
 _HUNK_HEADER: re.Pattern[str] = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$")
 _WINDOWS_DRIVE: re.Pattern[str] = re.compile(r"[A-Za-z]:")
+_BINARY_PAYLOAD_HEADER: re.Pattern[str] = re.compile(r"^(?:literal|delta) \d+$")
+_NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 
 _CLASS_SIGNALS: dict[FileClass, tuple[str, str, _SignalSeverity, str]] = {
     "policy": (
@@ -381,6 +404,8 @@ def classify_path(path: str) -> FileClass:
 def _validate_diff_path(path: str) -> None:
     if not path:
         raise DiffParseError("empty diff path")
+    if "\\" in path:
+        raise DiffParseError(f"backslash in diff path: {path[:60]!r}")
     if path.startswith(("/", "\\")):
         raise DiffParseError(f"absolute path in diff: {path[:60]!r}")
     if _WINDOWS_DRIVE.match(path) is not None:
@@ -412,7 +437,10 @@ def _split_diff_git_header(line: str) -> tuple[str, str]:
     separator = rest.find(" b/")
     if separator < 0:
         raise DiffParseError(f"malformed 'diff --git' header (no ' b/' destination): {line[:60]!r}")
-    return rest[:separator], rest[separator + 3 :]
+    remainder = rest[separator + 3 :]
+    if remainder.find(" b/") >= 0:
+        raise DiffParseError(f"ambiguous ' b/' separator in 'diff --git' header: {line[:60]!r}")
+    return rest[:separator], remainder
 
 
 class _DiffParser:
@@ -451,6 +479,8 @@ class _DiffParser:
         header = self._advance()
         if header is None:
             raise self._error("missing 'diff --git' header")
+        if not header.isprintable():
+            raise self._error(f"non-printable character in 'diff --git' header: {header[:60]!r}")
         git_old, git_new = _split_diff_git_header(header)
 
         added_marker = False
@@ -473,19 +503,28 @@ class _DiffParser:
         hunk_count = 0
         additions = 0
         deletions = 0
+        seen_kinds: set[str] = set()
 
         while True:
             line = self._peek()
             if line is None or line.startswith(_DIFF_GIT_PREFIX) or line.startswith("@@ "):
                 break
             if line == "GIT binary patch":
+                if "binary" in seen_kinds:
+                    raise self._error("duplicate binary marker")
+                seen_kinds.add("binary")
                 binary = True
                 ended_by_binary = True
                 self._advance()
                 content_lines += 1
-                self._skip_binary_payload()
+                self._parse_git_binary_payload()
                 break
             if line.startswith("Binary files ") and line.endswith(" differ"):
+                if "binary" in seen_kinds:
+                    raise self._error("duplicate binary marker")
+                seen_kinds.add("binary")
+                if saw_paths:
+                    raise self._error("binary marker after '---/+++' text paths")
                 binary = True
                 ended_by_binary = True
                 differ_old, differ_new = self._parse_binary_differ_line(line)
@@ -493,6 +532,8 @@ class _DiffParser:
                 self._advance()
                 content_lines += 1
                 break
+            if not line.isprintable():
+                raise self._error(f"non-printable character in header line: {line[:60]!r}")
             if line.startswith("--- "):
                 if saw_paths:
                     raise self._error("duplicate '---' path line")
@@ -507,30 +548,52 @@ class _DiffParser:
                 saw_paths = True
                 content_lines += 2
                 continue
-            if line.startswith("new file mode "):
-                added_marker = True
-            elif line.startswith("deleted file mode "):
-                deleted_marker = True
-            elif line.startswith("rename from "):
-                rename_old = line[len("rename from ") :]
-                rename_marker = True
-            elif line.startswith("rename to "):
-                rename_new = line[len("rename to ") :]
-                rename_marker = True
-            elif line.startswith("copy from "):
-                rename_old = line[len("copy from ") :]
-                copy_marker = True
-            elif line.startswith("copy to "):
-                rename_new = line[len("copy to ") :]
-                copy_marker = True
-            elif not (
-                line.startswith("index ")
-                or line.startswith("old mode ")
-                or line.startswith("new mode ")
-                or line.startswith("similarity index ")
-                or line.startswith("dissimilarity index ")
-            ):
+            if line.startswith("+++ "):
+                raise self._error("stray '+++' line without a preceding '---' line")
+            kind = (
+                "index"
+                if line.startswith("index ")
+                else "old mode"
+                if line.startswith("old mode ")
+                else "new mode"
+                if line.startswith("new mode ")
+                else "new file"
+                if line.startswith("new file mode ")
+                else "deleted file"
+                if line.startswith("deleted file mode ")
+                else "rename from"
+                if line.startswith("rename from ")
+                else "rename to"
+                if line.startswith("rename to ")
+                else "copy from"
+                if line.startswith("copy from ")
+                else "copy to"
+                if line.startswith("copy to ")
+                else "similarity"
+                if line.startswith(("similarity index ", "dissimilarity index "))
+                else None
+            )
+            if kind is None:
                 raise self._error(f"unexpected extended header line: {line[:60]!r}")
+            if kind in seen_kinds:
+                raise self._error(f"duplicate '{kind}' extended header line")
+            seen_kinds.add(kind)
+            if kind == "new file":
+                added_marker = True
+            elif kind == "deleted file":
+                deleted_marker = True
+            elif kind == "rename from":
+                rename_marker = True
+                rename_old = line[len("rename from ") :]
+            elif kind == "rename to":
+                rename_marker = True
+                rename_new = line[len("rename to ") :]
+            elif kind == "copy from":
+                copy_marker = True
+                rename_old = line[len("copy from ") :]
+            elif kind == "copy to":
+                copy_marker = True
+                rename_new = line[len("copy to ") :]
             self._advance()
             content_lines += 1
 
@@ -543,6 +606,10 @@ class _DiffParser:
             raise self._error("contradictory markers: rename with copy")
         if (rename_marker or copy_marker) and (added_marker or deleted_marker):
             raise self._error("contradictory markers: creation or deletion with rename/copy")
+        if added_marker and git_old != git_new:
+            raise self._error("'new file' header contradicts the 'diff --git' header")
+        if deleted_marker and git_old != git_new:
+            raise self._error("'deleted file' header contradicts the 'diff --git' header")
         if rename_marker and (rename_old is None or rename_new is None):
             raise self._error("incomplete rename: 'rename from' and 'rename to' must be paired")
         if copy_marker and (rename_old is None or rename_new is None):
@@ -569,6 +636,14 @@ class _DiffParser:
 
         if minus_null and plus_null:
             raise self._error("both '---' and '+++' are /dev/null")
+        if saw_paths and minus_path is not None and minus_path != git_old:
+            raise self._error("'---' path contradicts the 'diff --git' header")
+        if saw_paths and plus_path is not None and plus_path != git_new:
+            raise self._error("'+++' path contradicts the 'diff --git' header")
+        if rename_old is not None and rename_old != git_old:
+            raise self._error("'rename from'/'copy from' path contradicts the 'diff --git' header")
+        if rename_new is not None and rename_new != git_new:
+            raise self._error("'rename to'/'copy to' path contradicts the 'diff --git' header")
         devnull_type: ChangeType | None = None
         if minus_null:
             devnull_type = "added"
@@ -671,17 +746,31 @@ class _DiffParser:
             _validate_diff_path(differ_new)
         return differ_old, differ_new
 
-    def _skip_binary_payload(self) -> None:
+    def _parse_git_binary_payload(self) -> None:
+        payload_header = self._advance()
+        if payload_header is None:
+            raise self._error("truncated binary section (missing payload header)")
+        if _BINARY_PAYLOAD_HEADER.match(payload_header) is None:
+            raise self._error(f"malformed binary payload header: {payload_header[:60]!r}")
         while True:
             line = self._peek()
-            if line is None or line.startswith(_DIFF_GIT_PREFIX):
-                break
+            if line is None:
+                raise self._error("truncated binary section (missing terminator)")
+            if line == "":
+                self._advance()
+                return
+            if line.startswith(_DIFF_GIT_PREFIX):
+                raise self._error("binary payload missing its empty terminator line")
+            if not line.isprintable():
+                raise self._error(f"non-printable character in binary payload: {line[:60]!r}")
             self._advance()
 
     def _parse_hunk(self) -> tuple[int, int]:
         header = self._advance()
         if header is None:
             raise self._error("missing hunk header")
+        if not header.isprintable():
+            raise self._error(f"non-printable character in hunk header: {header[:60]!r}")
         match = _HUNK_HEADER.match(header)
         if match is None:
             raise self._error(f"malformed hunk header: {header[:60]!r}")
@@ -696,8 +785,10 @@ class _DiffParser:
             line = self._advance()
             if line is None:
                 raise self._error("truncated hunk: missing lines")
-            if line.startswith("\\"):
+            if line == _NO_NEWLINE_MARKER:
                 continue
+            if line.startswith("\\"):
+                raise self._error(f"malformed 'No newline' marker variant: {line[:60]!r}")
             if line.startswith(" "):
                 if remaining_old < 1 or remaining_new < 1:
                     raise self._error("hunk exceeds the declared line counts")
@@ -720,6 +811,8 @@ class _DiffParser:
             peeked = self._peek()
             if peeked is None or not peeked.startswith("\\"):
                 break
+            if peeked != _NO_NEWLINE_MARKER:
+                raise self._error(f"malformed 'No newline' marker variant: {peeked[:60]!r}")
             self._advance()
         return additions, deletions
 
@@ -731,7 +824,7 @@ def parse_unified_diff(diff_text: str) -> tuple[FileChange, ...]:
     including empty input and bare ``diff --git`` sections.
     """
     lines = diff_text.split("\n")
-    while lines and lines[-1] == "":
+    if lines and lines[-1] == "":
         lines.pop()
     if not lines:
         raise DiffParseError("empty diff")
