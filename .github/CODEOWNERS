@@ -1,0 +1,6 @@
+# Default owner: the project owner has full authority.
+* @junky1991live-sudo
+
+# Critical paths are explicitly owned by the project owner.
+/.github/workflows/ @junky1991live-sudo
+/pyproject.toml @junky1991live-sudo

@@ -1,0 +1,5 @@
+{
+  "name": "Gate-core",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "python3 -m pip install --user uv && uv sync"
+}
