@@ -11,8 +11,8 @@ tab/whitespace/control characters), empty and bare ``diff --git``
 sections failing closed, secret-like directory components
 (``secrets/``, ``.aws/``), ``Binary files ... differ`` path validation and
 contradiction rejection, splitting the diff on ``\\n`` only, contradictory
-markers raising, ``.github/actions/**`` as workflow, and the documented
-case-insensitive / any-depth policy for pyproject.toml and
+change markers raising, ``.github/actions/**`` as workflow, and the
+documented case-insensitive / any-depth policy for pyproject.toml and
 uv.lock. The pre-fix run was red on exactly the new expectations; the
 post-fix run was green.
 
@@ -586,19 +586,13 @@ class TestParseUnifiedDiff:
 
     def test_incomplete_rename_pair_rejected(self) -> None:
         diff = (
-            "diff --git a/src/old.py b/src/new.py\n"
-            "similarity index 90%\n"
-            "rename from src/old.py\n"
+            "diff --git a/src/old.py b/src/new.py\nsimilarity index 90%\nrename from src/old.py\n"
         )
         with pytest.raises(DiffParseError, match="rename"):
             parse_unified_diff(diff)
 
     def test_incomplete_copy_pair_rejected(self) -> None:
-        diff = (
-            "diff --git a/src/old.py b/src/new.py\n"
-            "similarity index 90%\n"
-            "copy from src/old.py\n"
-        )
+        diff = "diff --git a/src/old.py b/src/new.py\nsimilarity index 90%\ncopy from src/old.py\n"
         with pytest.raises(DiffParseError, match="copy"):
             parse_unified_diff(diff)
 
