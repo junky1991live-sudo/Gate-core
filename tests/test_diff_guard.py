@@ -662,6 +662,289 @@ class TestParseUnifiedDiff:
         assert change.change_type == "renamed"
         assert change.file_class == "secret_like"
 
+    # --- Kimi review round (PR #3 follow-up): structural cross-validation ---
+    # Added BEFORE the matching implementation changes. The pre-fix run was
+    # red on 23 of these 26; the three marked (lock) pin existing behaviour.
+
+    def test_diff_git_header_contradicts_minus_path(self) -> None:
+        diff = (
+            "diff --git a/src/A.py b/src/A.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/B.py\n"
+            "+++ b/src/A.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="contradicts"):
+            parse_unified_diff(diff)
+
+    def test_diff_git_header_contradicts_plus_path(self) -> None:
+        diff = (
+            "diff --git a/src/A.py b/src/B.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/A.py\n"
+            "+++ b/src/A.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="contradicts"):
+            parse_unified_diff(diff)
+
+    def test_diff_git_header_contradicts_rename_from(self) -> None:
+        diff = (
+            "diff --git a/src/A.py b/src/C.py\n"
+            "similarity index 90%\n"
+            "rename from src/B.py\n"
+            "rename to src/C.py\n"
+        )
+        with pytest.raises(DiffParseError, match="contradicts"):
+            parse_unified_diff(diff)
+
+    def test_diff_git_header_contradicts_rename_to(self) -> None:
+        diff = (
+            "diff --git a/src/A.py b/src/C.py\n"
+            "similarity index 90%\n"
+            "rename from src/A.py\n"
+            "rename to src/D.py\n"
+        )
+        with pytest.raises(DiffParseError, match="contradicts"):
+            parse_unified_diff(diff)
+
+    def test_new_file_header_must_reference_new_path(self) -> None:
+        diff = (
+            "diff --git a/src/A.py b/src/B.py\n"
+            "new file mode 100644\n"
+            "index 0000000..2222222\n"
+            "--- /dev/null\n"
+            "+++ b/src/B.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+line\n"
+        )
+        with pytest.raises(DiffParseError, match="contradicts"):
+            parse_unified_diff(diff)
+
+    def test_deleted_file_header_must_reference_old_path(self) -> None:
+        diff = (
+            "diff --git a/src/A.py b/src/B.py\n"
+            "deleted file mode 100644\n"
+            "index 1111111..0000000\n"
+            "--- a/src/A.py\n"
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-line\n"
+        )
+        with pytest.raises(DiffParseError, match="contradicts"):
+            parse_unified_diff(diff)
+
+    def test_duplicate_minus_plus_pair_rejected(self) -> None:
+        # (lock) a second '---' line was already rejected by the code.
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="duplicate"):
+            parse_unified_diff(diff)
+
+    def test_stray_plus_plus_plus_line_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "+++ b/src/core.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="stray"):
+            parse_unified_diff(diff)
+
+    def test_duplicate_new_file_mode_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/new.py b/src/new.py\n"
+            "new file mode 100644\n"
+            "new file mode 100644\n"
+            "index 0000000..2222222\n"
+            "--- /dev/null\n"
+            "+++ b/src/new.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+line\n"
+        )
+        with pytest.raises(DiffParseError, match="duplicate"):
+            parse_unified_diff(diff)
+
+    def test_duplicate_rename_from_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "similarity index 90%\n"
+            "rename from src/old.py\n"
+            "rename from src/old.py\n"
+            "rename to src/new.py\n"
+        )
+        with pytest.raises(DiffParseError, match="duplicate"):
+            parse_unified_diff(diff)
+
+    def test_duplicate_index_line_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="duplicate"):
+            parse_unified_diff(diff)
+
+    def test_truncated_git_binary_patch_rejected(self) -> None:
+        diff = "diff --git a/assets/logo.png b/assets/logo.png\nGIT binary patch\n"
+        with pytest.raises(DiffParseError, match="truncated"):
+            parse_unified_diff(diff)
+
+    def test_git_binary_patch_junk_payload_header_rejected(self) -> None:
+        diff = (
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "GIT binary patch\n"
+            "not-a-payload-header\n"
+            "\n"
+        )
+        with pytest.raises(DiffParseError, match="malformed"):
+            parse_unified_diff(diff)
+
+    def test_git_binary_patch_missing_terminator_rejected(self) -> None:
+        diff = (
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "GIT binary patch\n"
+            "literal 10\n"
+            "zcmZQzKWFyIwQaG\n"
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="terminator"):
+            parse_unified_diff(diff)
+
+    def test_git_binary_patch_control_char_in_payload_rejected(self) -> None:
+        diff = (
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "GIT binary patch\n"
+            "literal 10\n"
+            "zcmZQzKWFyIw\x00\n"
+            "\n"
+        )
+        with pytest.raises(DiffParseError, match="non-printable"):
+            parse_unified_diff(diff)
+
+    def test_git_binary_patch_delta_form_parses(self) -> None:
+        # (lock) the delta payload form is as valid as the literal form.
+        diff = (
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "GIT binary patch\n"
+            "delta 10\n"
+            "zcmZQzKWFyIwQaG\n"
+            "\n"
+        )
+        change = parse_unified_diff(diff)[0]
+        assert change.is_binary is True
+
+    def test_binary_marker_after_text_paths_rejected(self) -> None:
+        diff = (
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/assets/logo.png\n"
+            "+++ b/assets/logo.png\n"
+            "Binary files a/assets/logo.png and b/assets/logo.png differ\n"
+        )
+        with pytest.raises(DiffParseError, match="binary marker"):
+            parse_unified_diff(diff)
+
+    def test_ambiguous_b_split_in_diff_git_header_rejected(self) -> None:
+        diff = (
+            "diff --git a/dir b/file.py b/dir b/file.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/whatever.py\n"
+            "+++ b/whatever.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="ambiguous"):
+            parse_unified_diff(diff)
+
+    def test_control_char_in_diff_git_header_line_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/core.py\x00 b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="non-printable"):
+            parse_unified_diff(diff)
+
+    def test_control_char_in_index_line_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\x00\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="non-printable"):
+            parse_unified_diff(diff)
+
+    def test_control_char_in_hunk_header_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1 +1 @@ \x00\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="non-printable"):
+            parse_unified_diff(diff)
+
+    def test_backslash_in_diff_path_rejected(self) -> None:
+        diff = modified_file("src\\core.py", [build_hunk(1, 1, 1)])
+        with pytest.raises(DiffParseError, match="backslash"):
+            parse_unified_diff(diff)
+
+    def test_no_newline_marker_variant_trailing_space_rejected(self) -> None:
+        hunk = build_hunk(0, 1, 1) + "\n\\ No newline at end of file "
+        diff = modified_file("src/core.py", [hunk])
+        with pytest.raises(DiffParseError, match="No newline"):
+            parse_unified_diff(diff)
+
+    def test_no_newline_marker_variant_wording_rejected(self) -> None:
+        hunk = build_hunk(0, 1, 1) + "\n\\ No newline at end of both files"
+        diff = modified_file("src/core.py", [hunk])
+        with pytest.raises(DiffParseError, match="No newline"):
+            parse_unified_diff(diff)
+
+    def test_no_newline_marker_prefix_variant_rejected(self) -> None:
+        hunk = build_hunk(0, 1, 1) + "\n\\ no newline at end of file"
+        diff = modified_file("src/core.py", [hunk])
+        with pytest.raises(DiffParseError, match="No newline"):
+            parse_unified_diff(diff)
+
+    def test_exact_no_newline_marker_between_sides_accepted(self) -> None:
+        # (lock) the exact marker inside a hunk is real git output and stays
+        # uncounted content.
+        hunk = "@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new"
+        diff = modified_file("src/core.py", [hunk])
+        change = parse_unified_diff(diff)[0]
+        assert change.additions == 1
+        assert change.deletions == 1
+
 
 class TestClassifyPath:
     @pytest.mark.parametrize(
