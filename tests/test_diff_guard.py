@@ -16,6 +16,20 @@ documented case-insensitive / any-depth policy for pyproject.toml and
 uv.lock. The pre-fix run was red on exactly the new expectations; the
 post-fix run was green.
 
+Consolidated fix round (DeepSeek + Claude FAIL on the rename/copy
+cross-check): extended once more BEFORE the implementation. New
+coverage: duplicate rename/copy markers of every kind (identical values
+and rename+copy mixtures), ``/dev/null`` valid only beside the matching
+new/deleted mode marker and never masking a header or rename mismatch,
+extended-header markers rejected after the '---'/'+++' lines (marker
+order is grammar), classification unioned over every path source
+(defence in depth), huge hunk counts and lone surrogates raising
+``DiffParseError`` exactly (never a leaked ``ValueError`` or
+``UnicodeEncodeError``), and casefold-based path classification with
+sharp-s / long-s spoof tests. Items already covered by the Kimi round
+are pinned as (lock) tests. The pre-fix run was red on the genuinely
+uncovered items; the post-fix run was green.
+
 Run: ``uv run pytest``
 """
 
@@ -945,6 +959,241 @@ class TestParseUnifiedDiff:
         assert change.additions == 1
         assert change.deletions == 1
 
+    # --- Consolidated round (DeepSeek + Claude FAIL): rename/copy -------
+    # grammar, /dev/null purity, marker order, exact exception types, and
+    # casefold classification. Added BEFORE the fixes; (lock) items pin
+    # behaviour the Kimi round already covered.
+
+    # Item 1: duplicate rename/copy markers of every kind (identical
+    # values and rename+copy mixtures) must raise, never overwrite.
+
+    def test_duplicate_rename_to_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "similarity index 90%\n"
+            "rename from src/old.py\n"
+            "rename to src/new.py\n"
+            "rename to src/new.py\n"
+        )
+        with pytest.raises(DiffParseError, match="duplicate"):
+            parse_unified_diff(diff)
+
+    def test_duplicate_copy_from_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "similarity index 90%\n"
+            "copy from src/old.py\n"
+            "copy from src/old.py\n"
+            "copy to src/new.py\n"
+        )
+        with pytest.raises(DiffParseError, match="duplicate"):
+            parse_unified_diff(diff)
+
+    def test_duplicate_copy_to_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "similarity index 90%\n"
+            "copy from src/old.py\n"
+            "copy to src/new.py\n"
+            "copy to src/new.py\n"
+        )
+        with pytest.raises(DiffParseError, match="duplicate"):
+            parse_unified_diff(diff)
+
+    def test_rename_from_plus_copy_from_mixture_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\nrename from src/old.py\ncopy from src/old.py\n"
+        )
+        with pytest.raises(DiffParseError, match="contradictory"):
+            parse_unified_diff(diff)
+
+    def test_rename_to_plus_copy_to_mixture_rejected(self) -> None:
+        diff = "diff --git a/src/old.py b/src/new.py\nrename to src/new.py\ncopy to src/new.py\n"
+        with pytest.raises(DiffParseError, match="contradictory"):
+            parse_unified_diff(diff)
+
+    # Item 2: /dev/null is valid only on the '---' side of a genuinely new
+    # file and the '+++' side of a genuinely deleted file, must agree with
+    # the corresponding mode marker, and must never mask a mismatch.
+
+    def test_minus_dev_null_without_new_file_mode_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/new.py b/src/new.py\n"
+            "index 0000000..2222222\n"
+            "--- /dev/null\n"
+            "+++ b/src/new.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+line\n"
+        )
+        with pytest.raises(DiffParseError, match="new file mode"):
+            parse_unified_diff(diff)
+
+    def test_minus_dev_null_cannot_mask_header_mismatch(self) -> None:
+        # The header's a/ side (.env) cannot be cross-checked against
+        # /dev/null; without the mode-marker requirement the protected old
+        # side is masked away entirely and the section parses green.
+        diff = (
+            "diff --git a/.env b/src/benign.py\n"
+            "--- /dev/null\n"
+            "+++ b/src/benign.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+line\n"
+        )
+        with pytest.raises(DiffParseError, match="new file mode"):
+            parse_unified_diff(diff)
+
+    def test_plus_dev_null_without_deleted_file_mode_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/old.py\n"
+            "index 1111111..0000000\n"
+            "--- a/src/old.py\n"
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-line\n"
+        )
+        with pytest.raises(DiffParseError, match="deleted file mode"):
+            parse_unified_diff(diff)
+
+    def test_minus_dev_null_with_deleted_file_mode_rejected(self) -> None:
+        # (lock) /dev/null must agree with the corresponding mode marker.
+        diff = (
+            "diff --git a/src/old.py b/src/old.py\n"
+            "deleted file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/src/old.py\n"
+            "@@ -1 +0,0 @@\n"
+            "-line\n"
+        )
+        with pytest.raises(DiffParseError, match="inconsistent"):
+            parse_unified_diff(diff)
+
+    def test_dev_null_cannot_mask_rename_markers(self) -> None:
+        # (lock) a rename cannot smuggle /dev/null past the change-type
+        # consistency rules.
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "similarity index 90%\n"
+            "rename from src/old.py\n"
+            "rename to src/new.py\n"
+            "--- /dev/null\n"
+            "+++ b/src/new.py\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+        )
+        with pytest.raises(DiffParseError, match="inconsistent"):
+            parse_unified_diff(diff)
+
+    # Item 3: extended-header markers after the '---'/'+++' lines violate
+    # the grammar; marker order fails closed.
+
+    def test_rename_markers_after_path_lines_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/old.py\n"
+            "+++ b/src/new.py\n"
+            "rename from src/old.py\n"
+            "rename to src/new.py\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+        )
+        with pytest.raises(DiffParseError, match="after"):
+            parse_unified_diff(diff)
+
+    def test_copy_markers_after_path_lines_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/original.py b/src/copy.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/original.py\n"
+            "+++ b/src/copy.py\n"
+            "copy from src/original.py\n"
+            "copy to src/copy.py\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+        )
+        with pytest.raises(DiffParseError, match="after"):
+            parse_unified_diff(diff)
+
+    @pytest.mark.parametrize("marker", ["old mode 100644", "new mode 100755"])
+    def test_mode_markers_after_path_lines_rejected(self, marker: str) -> None:
+        diff = (
+            "diff --git a/scripts/run.sh b/scripts/run.sh\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/scripts/run.sh\n"
+            "+++ b/scripts/run.sh\n"
+            f"{marker}\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="after"):
+            parse_unified_diff(diff)
+
+    @pytest.mark.parametrize("marker", ["new file mode 100644", "deleted file mode 100644"])
+    def test_new_deleted_file_mode_after_path_lines_rejected(self, marker: str) -> None:
+        # (lock) already rejected via old-path/new-path purity; the order
+        # rule now fails closed on every marker kind in that position.
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            f"{marker}\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError):
+            parse_unified_diff(diff)
+
+    @pytest.mark.parametrize("marker", ["index 1111111..2222222 100644", "similarity index 90%"])
+    def test_other_extended_headers_after_path_lines_rejected(self, marker: str) -> None:
+        # The whole extended-header grammar fails closed after the path
+        # lines, not only the rename/copy/mode kinds named by the review.
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            f"{marker}\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="after"):
+            parse_unified_diff(diff)
+
+    def test_marker_between_minus_and_plus_lines_rejected(self) -> None:
+        # (lock) only a '+++' line may directly follow a '---' line.
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/old.py\n"
+            "rename from src/old.py\n"
+            "rename to src/new.py\n"
+            "+++ b/src/new.py\n"
+            "@@ -1 +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError, match="after a '---' line"):
+            parse_unified_diff(diff)
+
+    # Item 5: a huge hunk count must raise DiffParseError exactly, never a
+    # leaked ValueError (Python's int-string conversion limit).
+
+    def test_huge_hunk_count_raises_diff_parse_error_exactly(self) -> None:
+        huge = "9" * 5000
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            f"@@ -1,{huge} +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError) as excinfo:
+            parse_unified_diff(diff)
+        assert type(excinfo.value) is DiffParseError
+
 
 class TestClassifyPath:
     @pytest.mark.parametrize(
@@ -1154,6 +1403,29 @@ class TestClassifyPath:
 
     def test_policy_exact_path_case_variant_fail_closed(self) -> None:
         assert classify_path(".github/codeowners") == "policy"
+
+    # --- Consolidated round: casefold (not lower) for classification ----
+
+    def test_casefold_sharp_s_matches_ssh_directory(self) -> None:
+        # 'ß'.casefold() == 'ss', so '.ßh' folds to the secret-like '.ssh'
+        # directory; str.lower() keeps 'ß' and used to miss it.
+        assert classify_path("config/.ßh/notes.txt") == "secret_like"
+
+    def test_casefold_capital_sharp_s_matches_ssh_directory(self) -> None:
+        # 'ẞ'.casefold() == 'ss' likewise (lower() only yields 'ß').
+        assert classify_path("config/.ẞh/notes.txt") == "secret_like"
+
+    def test_casefold_long_s_matches_secrets_directory(self) -> None:
+        # The long s (U+017F) casefolds to 's', spoofing 'secrets'.
+        assert classify_path("deploy/\u017fecrets/data.txt") == "secret_like"
+
+    def test_casefold_ordinary_uppercase_variants_fail_closed(self) -> None:
+        # Ordinary upper-case variants of protected/secret/workflow paths.
+        assert classify_path(".ENV") == "secret_like"
+        assert classify_path("ID_RSA") == "secret_like"
+        assert classify_path(".GITHUB/WORKFLOWS/DEPLOY.YML") == "workflow"
+        assert classify_path("CONFIG/SECRETS/DATA.TXT") == "secret_like"
+        assert classify_path("UV.LOCK") == "tool_config"
 
 
 class TestRunDiffGuard:
@@ -1463,6 +1735,81 @@ class TestRunDiffGuard:
         diff = modified_file("AGENTS.md", [build_hunk(0, 1, 1)]) + binary_file("a.bin")
         result = run_diff_guard(diff)
         assert all(finding.status == "new" for finding in result.findings)
+
+    # --- Consolidated round: defence-in-depth union and exact types ----
+
+    def test_added_secret_file_fails_stage(self) -> None:
+        # (lock) /dev/null on the minus side never dilutes the union class.
+        diff = added_file(".env", build_hunk(0, 0, 1))
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-004"]
+        assert result.findings[0].path == ".env"
+        assert result.stage_result.outcome == "failed"
+
+    def test_deleted_secret_file_fails_stage(self) -> None:
+        # (lock) the plus side's /dev/null likewise.
+        diff = deleted_file(".env", build_hunk(0, 1, 0))
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-004"]
+        assert result.stage_result.outcome == "failed"
+
+    def test_mode_only_section_union_classifies_secret_side(self) -> None:
+        # (lock) no '---'/'+++' to cross-check here: the header a/ side is
+        # '.env', the b/ side is benign; the union over every path source
+        # must catch the protected side.
+        diff = "diff --git a/.env b/src/benign.txt\nold mode 100644\nnew mode 100755\n"
+        change = parse_unified_diff(diff)[0]
+        assert change.file_class == "secret_like"
+        result = run_diff_guard(diff)
+        assert result.stage_result.outcome == "failed"
+
+    def test_casefold_spoofed_ssh_directory_fails_stage(self) -> None:
+        # 'config/.ßh/notes.txt' casefolds into the '.ssh' directory: with
+        # str.lower() this diff used to pass green.
+        diff = modified_file("config/.ßh/notes.txt", [build_hunk(0, 1, 1)])
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-004"]
+        assert result.findings[0].path == "config/.ßh/notes.txt"
+        assert result.stage_result.outcome == "failed"
+
+    def test_casefold_uppercase_workflow_variant_fails_stage(self) -> None:
+        # (lock) ordinary upper-case workflow path still fails the stage.
+        diff = modified_file(".GITHUB/WORKFLOWS/DEPLOY.YML", [build_hunk(0, 1, 1)])
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-002"]
+        assert result.stage_result.outcome == "failed"
+
+    def test_lone_surrogate_raises_diff_parse_error_exactly(self) -> None:
+        # A lone surrogate in hunk body content is not UTF-8 encodable; the
+        # stage must fail closed with DiffParseError, not leak
+        # UnicodeEncodeError (or any other exception type).
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " same\n"
+            "-old\n"
+            "+new\udcff\n"
+        )
+        with pytest.raises(DiffParseError) as excinfo:
+            run_diff_guard(diff)
+        assert type(excinfo.value) is DiffParseError
+
+    def test_huge_hunk_count_run_raises_diff_parse_error_exactly(self) -> None:
+        huge = "9" * 5000
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            f"@@ -1,{huge} +1 @@\n"
+            " same\n"
+        )
+        with pytest.raises(DiffParseError) as excinfo:
+            run_diff_guard(diff)
+        assert type(excinfo.value) is DiffParseError
 
 
 class TestProperties:
