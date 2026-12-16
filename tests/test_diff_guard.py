@@ -4,6 +4,18 @@ Written BEFORE the implementation (test-first rule in AGENTS.md): the first
 run of this suite was red (missing module ``gate_core.diff_guard``), then
 green after ``src/gate_core/diff_guard.py`` was implemented.
 
+Review-fix round (PR #3, DeepSeek + Claude findings): this suite was
+extended BEFORE the fixes. New coverage: rename/copy classification of
+BOTH sides, non-canonical paths (``//``, ``./`` segments, trailing
+tab/whitespace/control characters), empty and bare ``diff --git``
+sections failing closed, secret-like directory components
+(``secrets/``, ``.aws/``), ``Binary files ... differ`` path validation and
+contradiction rejection, splitting the diff on ``\\n`` only, contradictory
+markers raising, ``.github/actions/**`` as workflow, and the documented
+case-insensitive / any-depth policy for pyproject.toml and
+uv.lock. The pre-fix run was red on exactly the new expectations; the
+post-fix run was green.
+
 Run: ``uv run pytest``
 """
 
@@ -22,7 +34,6 @@ from pydantic import ValidationError
 from gate_core.contracts import Finding
 from gate_core.diff_guard import (
     DiffGuardConfig,
-    DiffGuardResult,
     DiffParseError,
     classify_path,
     parse_unified_diff,
@@ -31,7 +42,6 @@ from gate_core.diff_guard import (
 
 START: datetime = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 END: datetime = START + timedelta(minutes=1)
-EMPTY_SHA256: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 DEFAULT_CONFIG_DIGEST: str = (
     "sha256:4b32a19959b20af1cc2e140d26e954e259dcb66fee6918b4ab8e2b8ea3e42bf1"
 )
@@ -173,8 +183,14 @@ def mode_only_file(path: str) -> str:
 
 
 class TestParseUnifiedDiff:
-    def test_empty_diff_returns_no_changes(self) -> None:
-        assert parse_unified_diff("") == ()
+    def test_empty_diff_fails_closed(self) -> None:
+        # An empty diff must never parse into a green result (PR review P2).
+        with pytest.raises(DiffParseError, match="empty diff"):
+            parse_unified_diff("")
+
+    def test_whitespace_only_diff_fails_closed(self) -> None:
+        with pytest.raises(DiffParseError, match="diff --git"):
+            parse_unified_diff("   \n  \n")
 
     def test_single_modified_file(self) -> None:
         diff = modified_file("src/core.py", [build_hunk(1, 1, 1)])
@@ -420,6 +436,238 @@ class TestParseUnifiedDiff:
         with pytest.raises(DiffParseError, match="differ without rename"):
             parse_unified_diff(diff)
 
+    # --- Review round (PR #3): fail-closed parsing -----------------------
+
+    def test_bare_diff_git_section_fails_closed(self) -> None:
+        with pytest.raises(DiffParseError, match="bare"):
+            parse_unified_diff("diff --git a/src/core.py b/src/core.py\n")
+
+    def test_bare_section_before_valid_section_fails_closed(self) -> None:
+        diff = "diff --git a/one.py b/one.py\n" + modified_file(
+            "src/core.py", [build_hunk(1, 1, 1)]
+        )
+        with pytest.raises(DiffParseError, match="bare"):
+            parse_unified_diff(diff)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            # Empty segments: bypass attempt against path-prefix rules.
+            ".github//workflows/ci.yml",
+            "src//core.py",
+            "docs/notes.md/",
+            # Current-directory segments.
+            "./pyproject.toml",
+            "src/./core.py",
+            # Control and non-printable characters (git quotes these; a raw
+            # occurrence means the path was crafted).
+            "pyproject.toml\t",
+            "config\x00.yaml",
+            "src/notes\x0c.md",
+            "src/core\r.py",
+            "x\x0by.py",
+            "x\u2028y.py",
+            "x\u0085y.py",
+            "file\u200bname.py",
+            # Leading / trailing whitespace.
+            " leading.py",
+            "pyproject.toml ",
+        ],
+    )
+    def test_non_canonical_diff_paths_fail_closed(self, path: str) -> None:
+        with pytest.raises(DiffParseError):
+            parse_unified_diff(modified_file(path, [build_hunk(1, 1, 1)]))
+
+    def test_form_feed_inside_hunk_body_is_content(self) -> None:
+        # The diff must be split on \n only: a form feed inside a content
+        # line is data, not a line boundary (str.splitlines disagrees).
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " same\n"
+            "-old\x0cline\n"
+            "+new\x0cline\n"
+        )
+        change = parse_unified_diff(diff)[0]
+        assert change.additions == 1
+        assert change.deletions == 1
+        assert change.hunk_count == 1
+
+    def test_vertical_tab_inside_hunk_body_is_content(self) -> None:
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " same\n"
+            "-old\x0bline\n"
+            "+new\x0bline\n"
+        )
+        change = parse_unified_diff(diff)[0]
+        assert change.additions == 1
+        assert change.deletions == 1
+
+    def test_carriage_return_inside_hunk_body_is_content(self) -> None:
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " same\n"
+            "-old\rline\n"
+            "+new\rline\n"
+        )
+        change = parse_unified_diff(diff)[0]
+        assert change.additions == 1
+        assert change.deletions == 1
+
+    def test_nel_and_line_separators_inside_hunk_body_are_content(self) -> None:
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/core.py\n"
+            "+++ b/src/core.py\n"
+            "@@ -1,2 +1,3 @@\n"
+            " same\n"
+            "-old\u0085line\n"
+            "+new\u2028line\n"
+            "+extra\u2029bit\n"
+        )
+        change = parse_unified_diff(diff)[0]
+        assert change.additions == 2
+        assert change.deletions == 1
+
+    def test_new_file_plus_deleted_file_markers_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/core.py b/src/core.py\n"
+            "new file mode 100644\n"
+            "deleted file mode 100644\n"
+            "index 0000000..2222222\n"
+        )
+        with pytest.raises(DiffParseError, match="contradictory"):
+            parse_unified_diff(diff)
+
+    def test_rename_plus_copy_markers_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "similarity index 90%\n"
+            "rename from src/old.py\n"
+            "rename to src/new.py\n"
+            "copy from src/old.py\n"
+            "copy to src/new.py\n"
+        )
+        with pytest.raises(DiffParseError, match="contradictory"):
+            parse_unified_diff(diff)
+
+    def test_new_file_plus_rename_markers_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "new file mode 100644\n"
+            "rename from src/old.py\n"
+            "rename to src/new.py\n"
+        )
+        with pytest.raises(DiffParseError, match="contradictory"):
+            parse_unified_diff(diff)
+
+    def test_deleted_file_plus_rename_markers_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "deleted file mode 100644\n"
+            "rename from src/old.py\n"
+            "rename to src/new.py\n"
+        )
+        with pytest.raises(DiffParseError, match="contradictory"):
+            parse_unified_diff(diff)
+
+    def test_incomplete_rename_pair_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "similarity index 90%\n"
+            "rename from src/old.py\n"
+        )
+        with pytest.raises(DiffParseError, match="rename"):
+            parse_unified_diff(diff)
+
+    def test_incomplete_copy_pair_rejected(self) -> None:
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\n"
+            "similarity index 90%\n"
+            "copy from src/old.py\n"
+        )
+        with pytest.raises(DiffParseError, match="copy"):
+            parse_unified_diff(diff)
+
+    def test_binary_differ_paths_contradicting_section_rejected(self) -> None:
+        diff = (
+            "diff --git a/assets/one.png b/assets/two.png\n"
+            "index 1111111..2222222 100644\n"
+            "Binary files a/assets/three.png and b/assets/three.png differ\n"
+        )
+        with pytest.raises(DiffParseError, match="contradict"):
+            parse_unified_diff(diff)
+
+    def test_binary_differ_dev_null_mismatch_rejected(self) -> None:
+        # A modified file whose differ line claims /dev/null on the old side.
+        diff = (
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "index 1111111..2222222 100644\n"
+            "Binary files /dev/null and b/assets/logo.png differ\n"
+        )
+        with pytest.raises(DiffParseError, match="contradict"):
+            parse_unified_diff(diff)
+
+    def test_binary_differ_dev_null_both_sides_rejected(self) -> None:
+        diff = (
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "index 1111111..2222222 100644\n"
+            "Binary files /dev/null and /dev/null differ\n"
+        )
+        with pytest.raises(DiffParseError, match="/dev/null"):
+            parse_unified_diff(diff)
+
+    def test_binary_differ_path_without_ab_prefix_rejected(self) -> None:
+        diff = (
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "index 1111111..2222222 100644\n"
+            "Binary files assets/logo.png and b/assets/logo.png differ\n"
+        )
+        with pytest.raises(DiffParseError, match="Binary files"):
+            parse_unified_diff(diff)
+
+    def test_binary_differ_non_canonical_path_rejected(self) -> None:
+        diff = (
+            "diff --git a/assets/x.png b/assets/x.png\n"
+            "index 1111111..2222222 100644\n"
+            "Binary files a/assets//x.png and b/assets/x.png differ\n"
+        )
+        with pytest.raises(DiffParseError, match="empty path segment"):
+            parse_unified_diff(diff)
+
+    def test_rename_union_class_covers_either_side(self) -> None:
+        change = parse_unified_diff(renamed_file("src/benign.py", ".env"))[0]
+        assert change.file_class == "secret_like"  # new side protected
+        change = parse_unified_diff(renamed_file(".env", "src/benign.py"))[0]
+        assert change.file_class == "secret_like"  # old side protected
+
+    def test_binary_differ_validates_and_cross_checks_paths(self) -> None:
+        # Consistent paths parse; the sides are validated and classified.
+        diff = (
+            "diff --git a/.env b/docs/env.bin\n"
+            "similarity index 100%\n"
+            "rename from .env\n"
+            "rename to docs/env.bin\n"
+            "Binary files a/.env and b/docs/env.bin differ\n"
+        )
+        change = parse_unified_diff(diff)[0]
+        assert change.is_binary is True
+        assert change.change_type == "renamed"
+        assert change.file_class == "secret_like"
+
 
 class TestClassifyPath:
     @pytest.mark.parametrize(
@@ -478,9 +726,6 @@ class TestClassifyPath:
     )
     def test_tool_config_paths(self, path: str) -> None:
         assert classify_path(path) == "tool_config"
-
-    def test_nested_tool_config_not_matched(self) -> None:
-        assert classify_path("pkg/pyproject.toml") == "other"
 
     @pytest.mark.parametrize(
         "path",
@@ -557,30 +802,95 @@ class TestClassifyPath:
         # 'token' is deliberately not a secret-like token (tokenizer.py etc.).
         assert classify_path("src/tokenizer.py") == "other"
 
-    def test_secret_directory_component_is_not_inspected(self) -> None:
-        # The heuristic inspects the basename only, not directory components.
-        assert classify_path("secrets/config.yaml") == "other"
+    # --- Review round (PR #3): directory, case, and depth policy --------
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "secrets/config.yaml",
+            "secrets/notes.md",
+            "src/secrets/module.py",
+            ".aws/config",
+            "deploy/.ssh/config",
+            ".gnupg/pubring.kbx",
+            "SECRETS/backup.txt",
+        ],
+    )
+    def test_secret_directory_components_signal(self, path: str) -> None:
+        # Fail closed: secret-like DIRECTORIES signal even when the
+        # basename itself looks benign (secrets/, .aws/, .ssh/, .gnupg/).
+        assert classify_path(path) == "secret_like"
+
+    def test_secret_directory_case_insensitive_and_wins_over_policy(self) -> None:
+        # Order: secret_like comes before policy, so a policy basename
+        # inside a secrets/ directory is reported as the stronger class.
+        assert classify_path(".AWS/AGENTS.md") == "secret_like"
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ".github/actions/deploy/action.yml",
+            ".github/actions/setup/action.yml",
+            ".github/actions/ci.yml",
+        ],
+    )
+    def test_github_actions_paths_are_workflow(self, path: str) -> None:
+        # Composites and reusable actions re-run CI logic: hard signal.
+        assert classify_path(path) == "workflow"
+
+    @pytest.mark.parametrize("path", ["PYPROJECT.TOML", "Pyproject.Toml", "pkg/PYPROJECT.TOML"])
+    def test_pyproject_case_variants_fail_closed(self, path: str) -> None:
+        assert classify_path(path) == "tool_config"
+
+    def test_uv_lock_case_and_nested_variants_fail_closed(self) -> None:
+        assert classify_path("UV.LOCK") == "tool_config"
+        assert classify_path("vendor/uv.lock") == "tool_config"
+
+    def test_nested_pyproject_fails_closed(self) -> None:
+        # Documented decision: a subdirectory manifest still gates that
+        # subtree's build and dependencies, so it is tool_config.
+        assert classify_path("pkg/pyproject.toml") == "tool_config"
+
+    def test_nested_inert_tool_configs_stay_other_documented(self) -> None:
+        # Documented decision: nested .gitignore / .pre-commit-config.yaml
+        # are ordinary or inert, so only the root files are tool_config.
+        assert classify_path("docs/.gitignore") == "other"
+        assert classify_path("pkg/.pre-commit-config.yaml") == "other"
+        assert classify_path("pkg/.github/dependabot.yml") == "other"
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "agents.md",
+            "now.md",
+            "Docs/AGENTS.MD",
+        ],
+    )
+    def test_policy_case_variants_fail_closed(self, path: str) -> None:
+        # Case-insensitive: on case-insensitive filesystems these are the
+        # policy files themselves.
+        assert classify_path(path) == "policy"
+
+    def test_workflow_case_variants_fail_closed(self) -> None:
+        assert classify_path(".GITHUB/WORKFLOWS/ci.yml") == "workflow"
+        assert classify_path(".GitHub/Actions/deploy/action.yml") == "workflow"
+
+    def test_policy_exact_path_case_variant_fail_closed(self) -> None:
+        assert classify_path(".github/codeowners") == "policy"
 
 
 class TestRunDiffGuard:
-    def test_empty_diff_passes_with_sha256_of_empty_input(self) -> None:
-        result = run_diff_guard("")
-        assert isinstance(result, DiffGuardResult)
-        assert result.file_changes == ()
-        assert result.findings == ()
-        assert result.events == ()
-        stage = result.stage_result
-        assert stage.stage == "diff_guard"
-        assert stage.required is True
-        assert stage.outcome == "passed"
-        assert stage.tool_digest is None
-        assert stage.baseline_ref is None
-        assert stage.started is None
-        assert stage.ended is None
-        assert stage.evidence_hashes == (EMPTY_SHA256,)
+    def test_empty_diff_fails_closed(self) -> None:
+        # An empty diff must fail closed, never produce a green stage.
+        with pytest.raises(DiffParseError, match="empty diff"):
+            run_diff_guard("")
+
+    def test_whitespace_only_diff_fails_closed(self) -> None:
+        with pytest.raises(DiffParseError):
+            run_diff_guard("  \n \n")
 
     def test_default_stage_config_digest_literal(self) -> None:
-        result = run_diff_guard("")
+        result = run_diff_guard(modified_file("src/core.py", [build_hunk(1, 0, 0)]))
         assert result.stage_result.stage_config_digest == DEFAULT_CONFIG_DIGEST
         assert result.stage_result.runtime_config_digest == DEFAULT_CONFIG_DIGEST
 
@@ -632,6 +942,13 @@ class TestRunDiffGuard:
         assert finding.message == "CI workflow path changed: .github/workflows/ci.yml"
         assert result.events[0].kind == "workflow_path_changed"
 
+    def test_github_actions_change_emits_workflow_signal(self) -> None:
+        diff = modified_file(".github/actions/setup/action.yml", [build_hunk(0, 1, 1)])
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-002"]
+        assert result.findings[0].path == ".github/actions/setup/action.yml"
+        assert result.events[0].kind == "workflow_path_changed"
+
     def test_tool_config_change_emits_hard_signal(self) -> None:
         diff = modified_file("pyproject.toml", [build_hunk(0, 1, 1)])
         result = run_diff_guard(diff)
@@ -654,6 +971,13 @@ class TestRunDiffGuard:
         assert finding.severity == "critical"
         assert finding.message == "secret-like path changed: .env.local"
         assert result.events[0].kind == "secret_like_path_changed"
+
+    def test_secret_directory_change_is_critical(self) -> None:
+        diff = modified_file(".aws/config", [build_hunk(0, 1, 1)])
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-004"]
+        assert result.findings[0].severity == "critical"
+        assert result.findings[0].path == ".aws/config"
 
     def test_binary_change_emits_hard_signal(self) -> None:
         diff = binary_file("assets/logo.png")
@@ -713,6 +1037,76 @@ class TestRunDiffGuard:
         assert finding.rule_id == "GATE-DG-001"
         assert finding.path == "AGENTS.md"
         assert result.file_changes[0].change_type == "renamed"
+
+    def test_renamed_secret_like_file_flagged_on_old_path(self) -> None:
+        # P1: renaming .env away to a benign name still signals on .env.
+        diff = renamed_file(".env", "docs/env-notes.md")
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-004"]
+        finding = result.findings[0]
+        assert finding.severity == "critical"
+        assert finding.path == ".env"
+        assert finding.fingerprint == "GATE-DG-004:.env"
+        assert result.file_changes[0].file_class == "secret_like"
+        assert result.stage_result.outcome == "failed"
+
+    def test_renamed_workflow_file_flagged_on_old_path(self) -> None:
+        diff = renamed_file(".github/workflows/ci.yml", "docs/ci.md")
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-002"]
+        assert result.findings[0].path == ".github/workflows/ci.yml"
+
+    def test_renamed_policy_file_flagged_on_old_path(self) -> None:
+        diff = renamed_file("AGENTS.md", "docs/history.md")
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-001"]
+        assert result.findings[0].path == "AGENTS.md"
+
+    def test_renamed_tool_config_flagged_on_old_path(self) -> None:
+        diff = renamed_file("pyproject.toml", "docs/pyproject-notes.md")
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-003"]
+        assert result.findings[0].path == "pyproject.toml"
+
+    def test_renamed_tool_config_uv_lock_nested_flagged(self) -> None:
+        # Nested uv.lock: documented any-depth decision (fail closed).
+        diff = renamed_file("vendor/uv.lock", "vendor/lockfile.txt")
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-003"]
+        assert result.findings[0].path == "vendor/uv.lock"
+
+    def test_copied_policy_file_flagged_on_old_path(self) -> None:
+        diff = copied_file("AGENTS.md", "docs/AGENTS-copy.md", build_hunk(0, 1, 1))
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-001"]
+        assert result.findings[0].path == "AGENTS.md"
+
+    def test_renamed_benign_paths_stay_clean(self) -> None:
+        diff = renamed_file("src/old.py", "src/new.py")
+        result = run_diff_guard(diff)
+        assert result.findings == ()
+        assert result.events == ()
+        assert result.file_changes[0].file_class == "other"
+        assert result.stage_result.outcome == "passed"
+
+    def test_binary_differ_rename_from_secret_signals_both_rules(self) -> None:
+        diff = (
+            "diff --git a/.env b/docs/env.bin\n"
+            "similarity index 100%\n"
+            "rename from .env\n"
+            "rename to docs/env.bin\n"
+            "Binary files a/.env and b/docs/env.bin differ\n"
+        )
+        result = run_diff_guard(diff)
+        assert [f.rule_id for f in result.findings] == ["GATE-DG-004", "GATE-DG-005"]
+        assert result.findings[0].path == ".env"
+        assert result.findings[0].severity == "critical"
+        assert result.findings[1].path == "docs/env.bin"
+        assert result.findings[1].severity == "high"
+        assert [e.kind for e in result.events] == [
+            "secret_like_path_changed",
+            "binary_change",
+        ]
 
     def test_deleted_tool_config_flagged(self) -> None:
         diff = deleted_file("uv.lock", build_hunk(0, 2, 0, new_start=0))
