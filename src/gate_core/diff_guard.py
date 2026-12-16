@@ -9,30 +9,61 @@ contract data (see ``gate_core.contracts``).
 Documented interpretation of the Session 2 (frozen v5.2) brief
 ===============================================================
 
-File classification (one class per changed file, first match wins):
+File classification (one class per changed file, first match wins; the
+order is workflow, secret_like, policy, tool_config, other):
 
-1. ``workflow``     any path under ``.github/workflows/`` (location
-                    beats naming: any change there alters CI).
-2. ``secret_like``  basename heuristic, case-insensitive: contains one
-                    of secret/credential/passwd/password/private_key/
+1. ``workflow``     any path under ``.github/workflows/`` or
+                    ``.github/actions/**`` (location beats naming: any
+                    change there alters CI or re-runs pinned logic).
+2. ``secret_like``  any directory component named ``secrets``, ``.aws``,
+                    ``.ssh`` or ``.gnupg`` (fail closed: such directories
+                    hold credentials even when the basename is benign),
+                    or a basename heuristic: contains one of
+                    secret/credential/passwd/password/private_key/
                     id_rsa/id_ed25519/id_ecdsa; equals ``.env`` or starts
                     with ``.env.``; equals ``.htpasswd``, ``.netrc``,
                     ``.npmrc`` or ``.pypirc``; or ends with
                     .pem/.key/.p12/.pfx/.jks/.keystore. ``token`` is
                     deliberately excluded to avoid false positives on
-                    files such as ``tokenizer.py``. Directory components
-                    are not inspected. Content-level secret scanning is
-                    out of M0 scope (gitleaks covers content in CI).
+                    files such as ``tokenizer.py``. Content-level secret
+                    scanning is out of M0 scope (gitleaks covers content
+                    in CI).
 3. ``policy``       basename equals AGENTS.md, CLAUDE.md, GEMINI.md,
                     NOW.md, REVIEW_REQUEST.md or SECURITY.md (in any
-                    directory, case-sensitive), or exact path equals
+                    directory), or exact path equals
                     ``.github/CODEOWNERS``,
                     ``.github/PULL_REQUEST_TEMPLATE.md`` or
                     ``.github/copilot-instructions.md``.
-4. ``tool_config``  exact path equals pyproject.toml, uv.lock,
+4. ``tool_config``  basename equals pyproject.toml or uv.lock (in any
+                    directory), or exact path equals
                     .pre-commit-config.yaml, .gitignore, ``.github/
                     dependabot.yml`` or ``.devcontainer/devcontainer.json``.
 5. ``other``        everything else (source, tests, docs, assets).
+
+Case and depth policy (documented decision, fail closed)
+--------------------------------------------------------
+All classification comparisons are case-insensitive: on case-insensitive
+filesystems (macOS, Windows) ``PYPROJECT.TOML`` or
+``.GITHUB/WORKFLOWS/ci.yml`` resolve to the same protected locations, so
+case variants are classified as their protected class, never as
+``other``. Depth: policy basenames match at any depth (they govern
+wherever they sit); pyproject.toml and uv.lock match at any depth
+because a nested manifest or lockfile still gates dependency resolution
+for that subtree (fail closed); .pre-commit-config.yaml, .gitignore,
+.github/dependabot.yml and .devcontainer/devcontainer.json stay
+root-exact because nested instances are either inert (pre-commit and
+dependabot only read the root configuration) or ordinary git behaviour
+(per-directory .gitignore files) and would only add noise.
+
+Renames and copies (documented decision)
+----------------------------------------
+Both the old and the new side of a rename/copy are classified; the
+file class is the earliest match in the order above across the two
+sides, and the finding anchors to the side that produced that class
+(``FileChange.signal_path``), so renaming ``.env`` away to a benign
+name still signals on ``.env``. When both sides are protected with
+different classes, the earlier class in the order is reported and the
+other side is subsumed (the stage fails either way).
 
 Hard signals (each emits one ``Finding`` plus one hard ``IntegrityEvent``;
 findings use status ``new`` and line 1 because M0 signals are path-level,
@@ -76,19 +107,45 @@ Parsing rules (fail closed)
 ===========================
 
 Only git-style unified diffs are supported: each section starts with
-``diff --git a/<old> b/<new>``. Recognised extended headers are index,
-old mode, new mode, new file mode, deleted file mode, similarity index,
-dissimilarity index, rename from/to and copy from/to. ``---``/``+++``
-pairs (with ``/dev/null``) carry the authoritative paths; hunks use
+``diff --git a/<old> b/<new>``. The input is split on ``\n`` only: CR,
+vertical tab, form feed, NEL (U+0085) and the Unicode line separators
+(U+2028, U+2029) are ordinary characters inside lines, never line
+boundaries; the trailing empty line produced by a final newline is
+ignored. An empty diff (empty after dropping that trailing newline)
+raises ``DiffParseError`` — an empty input must never parse into a
+green result. A ``diff --git`` header with no lines at all after it
+(a bare section) also raises; mode-only and pure rename/copy sections
+remain valid.
+
+Recognised extended headers are index, old mode, new mode, new file
+mode, deleted file mode, similarity index, dissimilarity index, rename
+from/to and copy from/to. Contradictory marker combinations raise:
+``new file mode`` with ``deleted file mode``, rename with copy,
+creation or deletion combined with rename/copy, and a ``rename from``
+without ``rename to`` (likewise for copies). ``---``/``+++`` pairs
+(with ``/dev/null``) carry the authoritative paths; hunks use
 ``@@ -a[,b] +c[,d] @@`` headers whose line counts are strictly
 enforced. ``\\ No newline at end of file`` markers are ignored for
-counting. Binary changes are detected via ``Binary files ... differ``
-or ``GIT binary patch`` (the payload is skipped). Any structural
-deviation, contradictory change markers, or a diff path that is
-absolute, drive-prefixed, empty, or contains a ``..`` segment raises
-``DiffParseError`` (git never emits such paths, so they are treated as
-malformed). Hunk start positions are parsed but not cross-validated
-between hunks. C-quoted paths containing spaces are out of M0 scope.
+counting.
+
+Diff paths must be canonical: every character must be printable (no
+control characters such as tab, CR, NUL or NEL anywhere, no zero-width
+or unassigned code points — git quotes such paths, and quoted paths
+are out of M0 scope), no empty ``/`` segment (``//``, leading or
+trailing slash), no ``.`` or ``..`` segment, no leading or trailing
+space, and no absolute or Windows-drive prefix. Non-canonical paths
+raise ``DiffParseError``: they are rejected, never silently normalised,
+so ``.github//workflows/ci.yml`` or ``pyproject.toml`` followed by an
+actual TAB can never pass as ``other``.
+
+Binary changes are detected via ``Binary files <a/old> and <b/new>
+differ`` or ``GIT binary patch`` (the payload is skipped). For the
+``differ`` form both referenced paths are parsed, validated for
+canonicality and cross-checked against the section's own paths
+(including ``/dev/null`` sides matching the new/deleted markers); any
+contradiction raises. Hunk start positions are parsed but not
+cross-validated between hunks. C-quoted paths containing spaces are
+out of M0 scope.
 
 ``DiffParseError`` propagates out of ``run_diff_guard``; mapping it to
 a ``StageResult`` with outcome ``error`` is the future CLI's job (no
@@ -134,7 +191,7 @@ POLICY_EXACT_PATHS: frozenset[str] = frozenset(
         ".github/copilot-instructions.md",
     }
 )
-WORKFLOW_PREFIX: str = ".github/workflows/"
+WORKFLOW_PREFIXES: tuple[str, ...] = (".github/workflows/", ".github/actions/")
 TOOL_CONFIG_PATHS: frozenset[str] = frozenset(
     {
         "pyproject.toml",
@@ -145,6 +202,8 @@ TOOL_CONFIG_PATHS: frozenset[str] = frozenset(
         ".devcontainer/devcontainer.json",
     }
 )
+TOOL_CONFIG_BASENAMES: frozenset[str] = frozenset({"pyproject.toml", "uv.lock"})
+SECRET_DIR_NAMES: frozenset[str] = frozenset({"secrets", ".aws", ".ssh", ".gnupg"})
 SECRET_NAME_TOKENS: frozenset[str] = frozenset(
     {
         "secret",
@@ -161,6 +220,17 @@ SECRET_EXACT_BASENAMES: frozenset[str] = frozenset(
     {".env", ".htpasswd", ".netrc", ".npmrc", ".pypirc"}
 )
 SECRET_EXTENSIONS: frozenset[str] = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
+
+_POLICY_BASENAMES_LOWER: frozenset[str] = frozenset(name.lower() for name in POLICY_BASENAMES)
+_POLICY_EXACT_PATHS_LOWER: frozenset[str] = frozenset(path.lower() for path in POLICY_EXACT_PATHS)
+_TOOL_CONFIG_PATHS_LOWER: frozenset[str] = frozenset(path.lower() for path in TOOL_CONFIG_PATHS)
+_CLASS_ORDER: tuple[FileClass, ...] = (
+    "workflow",
+    "secret_like",
+    "policy",
+    "tool_config",
+    "other",
+)
 
 _DIFF_GIT_PREFIX: str = "diff --git "
 _HUNK_HEADER: re.Pattern[str] = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$")
@@ -219,6 +289,20 @@ class FileChange:
             raise ValueError("FileChange has neither old_path nor new_path")
         return path
 
+    @property
+    def signal_path(self) -> str:
+        """The path anchoring hard signals: the side whose class won.
+
+        Equals ``primary_path`` except for renames/copies where only the
+        old side is protected; then it is the protected old side.
+        """
+        if self.new_path is not None and classify_path(self.new_path) == self.file_class:
+            return self.new_path
+        path = self.old_path if self.old_path is not None else self.new_path
+        if path is None:
+            raise ValueError("FileChange has neither old_path nor new_path")
+        return path
+
 
 def _require_positive_int(name: str, value: object) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -257,16 +341,39 @@ def _is_secret_like_basename(basename: str) -> bool:
     return any(basename.endswith(extension) for extension in SECRET_EXTENSIONS)
 
 
+def _union_file_class(*paths: str | None) -> FileClass:
+    """First-match-wins class across both sides of a change."""
+    best: FileClass | None = None
+    best_rank = len(_CLASS_ORDER)
+    for path in paths:
+        if path is None:
+            continue
+        candidate = classify_path(path)
+        rank = _CLASS_ORDER.index(candidate)
+        if best is None or rank < best_rank:
+            best = candidate
+            best_rank = rank
+    return "other" if best is None else best
+
+
 def classify_path(path: str) -> FileClass:
-    """Classify a repository-relative path (first match wins)."""
-    if path.startswith(WORKFLOW_PREFIX):
+    """Classify a repository-relative path (first match wins).
+
+    Comparisons are case-insensitive and ``pyproject.toml``/``uv.lock``
+    match at any depth; see the module docstring for the full policy.
+    """
+    lowered = path.replace("\\", "/").lower()
+    if lowered.startswith(WORKFLOW_PREFIXES):
         return "workflow"
-    raw_basename = path.replace("\\", "/").rsplit("/", 1)[-1]
-    if _is_secret_like_basename(raw_basename.lower()):
+    segments = lowered.split("/")
+    if len(segments) > 1 and any(segment in SECRET_DIR_NAMES for segment in segments[:-1]):
         return "secret_like"
-    if raw_basename in POLICY_BASENAMES or path in POLICY_EXACT_PATHS:
+    basename = segments[-1]
+    if _is_secret_like_basename(basename):
+        return "secret_like"
+    if basename in _POLICY_BASENAMES_LOWER or lowered in _POLICY_EXACT_PATHS_LOWER:
         return "policy"
-    if path in TOOL_CONFIG_PATHS:
+    if basename in TOOL_CONFIG_BASENAMES or lowered in _TOOL_CONFIG_PATHS_LOWER:
         return "tool_config"
     return "other"
 
@@ -278,8 +385,17 @@ def _validate_diff_path(path: str) -> None:
         raise DiffParseError(f"absolute path in diff: {path[:60]!r}")
     if _WINDOWS_DRIVE.match(path) is not None:
         raise DiffParseError(f"Windows drive path in diff: {path[:60]!r}")
-    if ".." in path.replace("\\", "/").split("/"):
+    if path[0] == " " or path[-1] == " ":
+        raise DiffParseError(f"leading or trailing space in diff path: {path[:60]!r}")
+    segments = path.replace("\\", "/").split("/")
+    if any(segment == "" for segment in segments):
+        raise DiffParseError(f"empty path segment in diff: {path[:60]!r}")
+    if ".." in segments:
         raise DiffParseError(f"parent-directory segment in diff path: {path[:60]!r}")
+    if "." in segments:
+        raise DiffParseError(f"current-directory segment in diff path: {path[:60]!r}")
+    if not path.isprintable():
+        raise DiffParseError(f"non-printable character in diff path: {path[:60]!r}")
 
 
 def _strip_ab_prefix(value: str, prefix: str) -> str:
@@ -344,6 +460,10 @@ class _DiffParser:
         binary = False
         ended_by_binary = False
         saw_paths = False
+        content_lines = 0
+        differ_old: str | None = None
+        differ_new: str | None = None
+        saw_differ_line = False
         minus_path: str | None = None
         minus_null = False
         plus_path: str | None = None
@@ -362,12 +482,16 @@ class _DiffParser:
                 binary = True
                 ended_by_binary = True
                 self._advance()
+                content_lines += 1
                 self._skip_binary_payload()
                 break
             if line.startswith("Binary files ") and line.endswith(" differ"):
                 binary = True
                 ended_by_binary = True
+                differ_old, differ_new = self._parse_binary_differ_line(line)
+                saw_differ_line = True
                 self._advance()
+                content_lines += 1
                 break
             if line.startswith("--- "):
                 if saw_paths:
@@ -381,6 +505,7 @@ class _DiffParser:
                 plus_null = plus_line == "+++ /dev/null"
                 plus_path = None if plus_null else _strip_ab_prefix(plus_line[4:], "b")
                 saw_paths = True
+                content_lines += 2
                 continue
             if line.startswith("new file mode "):
                 added_marker = True
@@ -407,6 +532,21 @@ class _DiffParser:
             ):
                 raise self._error(f"unexpected extended header line: {line[:60]!r}")
             self._advance()
+            content_lines += 1
+
+        if content_lines == 0:
+            raise self._error("bare 'diff --git' section (no lines after the header)")
+
+        if added_marker and deleted_marker:
+            raise self._error("contradictory markers: 'new file mode' with 'deleted file mode'")
+        if rename_marker and copy_marker:
+            raise self._error("contradictory markers: rename with copy")
+        if (rename_marker or copy_marker) and (added_marker or deleted_marker):
+            raise self._error("contradictory markers: creation or deletion with rename/copy")
+        if rename_marker and (rename_old is None or rename_new is None):
+            raise self._error("incomplete rename: 'rename from' and 'rename to' must be paired")
+        if copy_marker and (rename_old is None or rename_new is None):
+            raise self._error("incomplete copy: 'copy from' and 'copy to' must be paired")
 
         if not ended_by_binary:
             next_line = self._peek()
@@ -484,6 +624,8 @@ class _DiffParser:
             _validate_diff_path(rename_old)
         if rename_new is not None:
             _validate_diff_path(rename_new)
+        if saw_differ_line and (differ_old != old_path or differ_new != new_path):
+            raise self._error("binary differ paths contradict the section paths")
         primary_path = new_path if new_path is not None else old_path
         if primary_path is None:
             raise self._error("diff section without any file path")
@@ -492,12 +634,42 @@ class _DiffParser:
             old_path=old_path,
             new_path=new_path,
             change_type=change_type,
-            file_class=classify_path(primary_path),
+            file_class=_union_file_class(old_path, new_path),
             is_binary=binary,
             additions=additions,
             deletions=deletions,
             hunk_count=hunk_count,
         )
+
+    def _parse_binary_differ_line(self, line: str) -> tuple[str | None, str | None]:
+        body = line[len("Binary files ") : -len(" differ")]
+        parts = body.split(" and ")
+        if len(parts) != 2:
+            raise self._error(f"malformed 'Binary files' line: {line[:60]!r}")
+        old_raw, new_raw = parts
+        if old_raw == "/dev/null":
+            differ_old: str | None = None
+        else:
+            if not old_raw.startswith("a/"):
+                raise self._error(
+                    f"'Binary files' source must be 'a/...' or /dev/null: {line[:60]!r}"
+                )
+            differ_old = old_raw[2:]
+        if new_raw == "/dev/null":
+            differ_new: str | None = None
+        else:
+            if not new_raw.startswith("b/"):
+                raise self._error(
+                    f"'Binary files' destination must be 'b/...' or /dev/null: {line[:60]!r}"
+                )
+            differ_new = new_raw[2:]
+        if differ_old is None and differ_new is None:
+            raise self._error("'Binary files' line references /dev/null on both sides")
+        if differ_old is not None:
+            _validate_diff_path(differ_old)
+        if differ_new is not None:
+            _validate_diff_path(differ_new)
+        return differ_old, differ_new
 
     def _skip_binary_payload(self) -> None:
         while True:
@@ -555,9 +727,15 @@ class _DiffParser:
 def parse_unified_diff(diff_text: str) -> tuple[FileChange, ...]:
     """Parse git-style unified diff text into per-file changes.
 
-    Raises ``DiffParseError`` on any structural deviation (fail closed).
+    Raises ``DiffParseError`` on any structural deviation (fail closed),
+    including empty input and bare ``diff --git`` sections.
     """
-    parser = _DiffParser(diff_text.splitlines())
+    lines = diff_text.split("\n")
+    while lines and lines[-1] == "":
+        lines.pop()
+    if not lines:
+        raise DiffParseError("empty diff")
+    parser = _DiffParser(lines)
     return parser.parse()
 
 
@@ -612,17 +790,23 @@ def run_diff_guard(
     findings: list[Finding] = []
     events: list[IntegrityEvent] = []
     for change in file_changes:
-        path = change.primary_path
+        signal_path = change.signal_path
         class_signal = _CLASS_SIGNALS.get(change.file_class)
         if class_signal is not None:
             rule_id, kind, severity, message_prefix = class_signal
-            findings.append(_finding(rule_id, severity, path, f"{message_prefix}{path}"))
-            events.append(_event(rule_id, kind, path, f"class={change.file_class}"))
+            findings.append(
+                _finding(rule_id, severity, signal_path, f"{message_prefix}{signal_path}")
+            )
+            events.append(_event(rule_id, kind, signal_path, f"class={change.file_class}"))
         if change.is_binary:
-            findings.append(_finding("GATE-DG-005", "high", path, f"binary file changed: {path}"))
-            events.append(_event("GATE-DG-005", "binary_change", path, "binary=true"))
+            binary_path = change.primary_path
+            findings.append(
+                _finding("GATE-DG-005", "high", binary_path, f"binary file changed: {binary_path}")
+            )
+            events.append(_event("GATE-DG-005", "binary_change", binary_path, "binary=true"))
         changed_lines = change.additions + change.deletions
         if changed_lines > applied_config.max_file_changes:
+            path = change.primary_path
             message = (
                 f"oversized change: {path} has {changed_lines} changed lines "
                 f"(limit {applied_config.max_file_changes})"
