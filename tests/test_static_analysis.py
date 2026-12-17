@@ -765,7 +765,7 @@ class TestRealToolSamples:
             {
               "file": "typed.py",
               "severity": "error",
-              "message": "Type \\\"Literal['a']\\\" is not assignable to declared type \\\"int\\\"",
+              "message": "Type \\"Literal['a']\\" is not assignable to declared type \\"int\\"",
               "range": {"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 12}},
               "rule": "reportAssignmentType"
             }
@@ -926,7 +926,10 @@ class TestParserHardening:
     A bare 5 000-digit int literal trips CPython's int conversion limit
     inside ``json.loads`` (plain ``ValueError``) and deeply nested arrays
     trip ``RecursionError``; both must surface as
-    ``StaticAnalysisParseError``.
+    ``StaticAnalysisParseError``. Which layer rejects deep nesting is a
+    CPython-version detail (<= 3.13: ``RecursionError``; 3.14: the
+    iterative array scanner parses it and shape validation rejects it);
+    the fail-closed outcome is not.
     """
 
     def test_huge_integer_raises_parse_error_not_valueerror(self) -> None:
@@ -936,13 +939,24 @@ class TestParserHardening:
             run_static_analysis(payload, tool="ruff")
 
     def test_deep_nesting_raises_parse_error_not_recursionerror(self) -> None:
+        # Version-robust: on CPython <= 3.13 ``json.loads`` raises
+        # RecursionError (converted to a parse error); on 3.14 the
+        # iterative array scanner parses the payload and entry validation
+        # rejects it ("entry 0 is not a JSON object"). Assert the contract
+        # that holds on every version: StaticAnalysisParseError, never a
+        # leaked RecursionError.
         payload = "[" * 20000 + "]" * 20000
-        with pytest.raises(StaticAnalysisParseError, match="malformed"):
+        with pytest.raises(StaticAnalysisParseError):
             run_static_analysis(payload, tool="ruff")
 
     def test_deep_nesting_bandit_rejected(self) -> None:
+        # Same fail-closed contract through the bandit dialect: nested
+        # objects trip ``RecursionError`` on <= 3.13 and a
+        # ``JSONDecodeError`` on 3.14, both converted to
+        # ``StaticAnalysisParseError``. The rejecting layer is
+        # version-dependent; the outcome must not be.
         payload = '{"a": {"a": ' * 20000 + "1" + "}" * 20000
-        with pytest.raises(StaticAnalysisParseError, match="malformed"):
+        with pytest.raises(StaticAnalysisParseError):
             run_static_analysis(payload, tool="bandit")
 
     def test_huge_integer_in_bandit_metrics_rejected(self) -> None:
