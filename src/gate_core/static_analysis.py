@@ -12,6 +12,7 @@ Documented interpretation of the Session 3 (frozen v5.2) brief
 
 Supported tools and input formats (fail closed on anything else)
 -----------------------------------------------------------------
+
 Exactly three tools are supported, each selected by the ``tool``
 keyword (``"ruff"``, ``"bandit"``, ``"pyright"``); any other value
 raises. The input is the tool's stdout only (stderr, exit codes and
@@ -37,7 +38,13 @@ Parsing is fail-closed: non-JSON input, a wrong top-level shape, an
 entry that is not a JSON object, a missing required field, a field of
 the wrong type, a line number outside ``1 .. 10**12``, an unknown
 severity, or an unknown tool all raise ``StaticAnalysisParseError`` — a
-parse error must never silently pass. Empty output (or whitespace only)
+parse error must never silently pass. A duplicate JSON object key at any
+nesting depth is likewise rejected (``json.loads`` would otherwise keep
+the last value, letting a repeated key shadow findings, downgrade a
+severity or launder a path); a huge integer literal (CPython's int
+conversion limit) and pathologically deep nesting are converted rather
+than leaked as ``ValueError`` / ``RecursionError``. Empty output (or
+whitespace only)
 is malformed — a tool that printed nothing did not emit JSON — while a
 JSON document ``[]`` or an empty diagnostics list is a genuine clean
 result. Extra fields in entries (ruff's ``fix``/``url``/``noqa_row``,
@@ -49,6 +56,7 @@ the evidence hash uncomputable, so it raises
 
 Cross-validation (tamper detection)
 -----------------------------------
+
 bandit's ``metrics._totals`` per-severity counts must equal the number
 of results of that severity, and a non-empty ``errors`` list fails
 closed. pyright's ``summary`` error/warning/information counts must
@@ -58,6 +66,7 @@ with the results body is a parse error, not a green pass.
 
 Exit-code vs output mismatch
 ----------------------------
+
 When ``tool_exit_code`` is supplied, it is cross-checked against the
 parsed output: the accepted codes are 0 and 1; a non-zero exit with
 zero findings, a zero exit with findings, or any other code raises
@@ -70,6 +79,7 @@ exit status is exactly the evidence-tampering Gate exists to catch.
 
 Paths (fail closed, never normalised)
 -------------------------------------
+
 All paths must be relative, POSIX and canonical: no leading ``/``, no
 Windows drive prefix, no backslash anywhere (rejected, not rewritten),
 no empty ``//`` segment, no ``.`` or ``..`` segment, no leading or
@@ -84,6 +94,7 @@ non-canonical form raises.
 
 Severity mapping (documented decision)
 --------------------------------------
+
 Tool severities map onto the contract's five levels conservatively:
 
 - ruff ``error`` -> ``low``; ruff ``warning``/``info`` -> ``info``.
@@ -100,6 +111,7 @@ session can re-tune it without re-deriving the tables.
 
 Fingerprints and duplicates
 ----------------------------
+
 ``fingerprint`` = ``"<TOOL>-<rule>:<path>:<line>"`` (for ruff
 ``RUF-F401:src/a.py:1``), deterministic across runs. Two findings
 with the same fingerprint are *duplicates*: both are kept (never
@@ -109,6 +121,7 @@ show them twice) and exactly one extra ``IntegrityEvent`` of kind
 
 Baseline vs new status (documented decision)
 ---------------------------------------------
+
 M0 has no baseline store, so every finding carries ``status="new"``.
 The contract keeps ``"baseline"`` for the later sessions that will
 compare against a persisted baseline; pinning ``"new"`` now keeps the
@@ -116,6 +129,7 @@ adapter honest about what it actually knows.
 
 Events
 ------
+
 One ``IntegrityEvent`` (``event_class="hard"``) per finding with kind
 ``"finding"``, plus one per duplicated fingerprint with kind
 ``duplicate_finding``. Their ``evidence_hash`` is sha256 over
@@ -124,6 +138,7 @@ duplicate variant).
 
 StageResult
 -----------
+
 ``stage`` = ``"static_analysis"``; ``required`` = ``True`` (the M0
 stage is mandatory); ``outcome`` = ``"failed"`` iff any finding was
 emitted, else ``"passed"``; ``tool_digest`` = ``"sha256:" + sha256(tool
@@ -139,6 +154,7 @@ stage stays deterministic and testable.
 
 Size limits (documented decision)
 ---------------------------------
+
 At most ``DEFAULT_MAX_FINDINGS`` (10 000) findings per tool output:
 more raises ``StaticAnalysisParseError``. Unbounded input normalisation
 is a resource-exhaustion vector; the limit is generous (the largest
@@ -201,6 +217,24 @@ class StaticAnalysisParseError(ValueError):
     """Raised when a tool's output fails closed validation."""
 
 
+class _DuplicateJSONKeyError(ValueError):
+    """Internal: a repeated JSON object key, raised at any nesting depth."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(f"duplicate key {key!r}")
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """``object_pairs_hook`` for ``json.loads``: no repeated keys, ever."""
+    seen: set[str] = set()
+    for key, _value in pairs:
+        if key in seen:
+            raise _DuplicateJSONKeyError(key)
+        seen.add(key)
+    return dict(pairs)
+
+
 class _Entry(NamedTuple):
     """One validated tool finding, pre-contract."""
 
@@ -260,13 +294,28 @@ def _config_digest(config: StaticAnalysisConfig) -> str:
 
 
 def _parse_json(text: str, tool: str) -> object:
-    """Parse the tool output, failing closed on malformed JSON."""
+    """Parse the tool output, failing closed on malformed JSON.
+
+    Duplicate JSON keys are rejected at any nesting depth: ``json.loads``
+    otherwise keeps the last value for a repeated key, letting crafted
+    output shadow findings, downgrade severities or launder paths. The
+    int conversion limit (a plain ``ValueError``) and deeply nested input
+    (``RecursionError``) are likewise converted, so malformed output can
+    never leak a non-contract exception from the parser.
+    """
     if not text or not text.strip():
         raise StaticAnalysisParseError(f"{tool}: empty tool output")
     try:
-        parsed: object = json.loads(text)
+        parsed: object = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
     except json.JSONDecodeError as exc:
         raise StaticAnalysisParseError(f"{tool}: malformed JSON output: {exc.msg}") from exc
+    except _DuplicateJSONKeyError as exc:
+        raise StaticAnalysisParseError(f"{tool}: duplicate JSON key: {exc.key}") from exc
+    except RecursionError as exc:
+        raise StaticAnalysisParseError(f"{tool}: malformed JSON output: nesting too deep") from exc
+    except ValueError as exc:
+        # CPython's int conversion limit (huge integer literals) lands here.
+        raise StaticAnalysisParseError(f"{tool}: malformed JSON output: {exc}") from exc
     return parsed
 
 
