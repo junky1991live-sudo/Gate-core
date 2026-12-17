@@ -794,3 +794,164 @@ class TestContractsIntegration:
         assert all(isinstance(f, Finding) for f in result.findings)
         assert all(isinstance(e, IntegrityEvent) for e in result.events)
         assert isinstance(result.stage_result, StageResult)
+
+
+class TestDuplicateKeysRejected:
+    """Review round 1 (R1-R4): duplicate JSON keys must fail closed.
+
+    ``json.loads`` keeps the last value for a repeated key, so crafted
+    output can shadow findings, downgrade severity, empty a diagnostics
+    list or launder an absolute path into a clean one. Duplicated keys at
+    any nesting level are a parse error. The payloads below splice a
+    genuine repeated key into valid JSON text (Python dicts cannot hold
+    duplicate keys, so ``json.dumps`` alone can never produce them).
+    """
+
+    def _splice(self, template: str, needle: str, replacement: str) -> str:
+        """Insert ``replacement`` right before ``needle`` in ``template``."""
+        assert template.count(needle) == 1
+        return template.replace(needle, replacement + needle)
+
+    def test_ruff_duplicate_severity_key_rejected(self) -> None:
+        # R2: severity "error" then duplicate severity "info" in one finding.
+        payload = self._splice(
+            ruff_json([ruff_diagnostic()]),
+            '"severity": "error"',
+            '"severity": "info", ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            normalise_ruff_json(payload)
+
+    def test_ruff_duplicate_severity_survives_exit_code_check(self) -> None:
+        # R2 variant: the laundered severity also survives tool_exit_code=1.
+        payload = self._splice(
+            ruff_json([ruff_diagnostic()]),
+            '"severity": "error"',
+            '"severity": "info", ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            run_static_analysis(payload, tool="ruff", tool_exit_code=1)
+
+    def test_ruff_absolute_path_laundered_by_duplicate_filename(self) -> None:
+        # R4: filename "/etc/passwd" then duplicate filename "src/a.py".
+        payload = self._splice(
+            ruff_json([ruff_diagnostic()]),
+            '"filename": "src/leak.py"',
+            '"filename": "/etc/passwd", ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            normalise_ruff_json(payload)
+
+    def test_ruff_duplicate_key_inside_nested_location(self) -> None:
+        # Duplicate key inside a nested object (location) at depth 2.
+        payload = self._splice(
+            ruff_json([ruff_diagnostic()]),
+            '"column": 8',
+            '"row": 1, ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            normalise_ruff_json(payload)
+
+    def test_pyright_duplicate_generaldiagnostics_rejected(self) -> None:
+        # R1: one error, then duplicate "generalDiagnostics": [] shadows it.
+        payload = self._splice(
+            pyright_json([pyright_diagnostic()]),
+            '"generalDiagnostics": [',
+            '"generalDiagnostics": [], ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            normalise_pyright_json(payload)
+
+    def test_pyright_duplicate_generaldiagnostics_default_exit_code(self) -> None:
+        # R1 variant: laundered empty list under default tool_exit_code=None.
+        payload = self._splice(
+            pyright_json([pyright_diagnostic()]),
+            '"generalDiagnostics": [',
+            '"generalDiagnostics": [], ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            run_static_analysis(payload, tool="pyright")
+
+    def test_pyright_duplicate_key_inside_nested_range(self) -> None:
+        # Duplicate key inside a nested range object at depth 3.
+        payload = self._splice(
+            pyright_json([pyright_diagnostic()]),
+            '"character": 9',
+            '"line": 1, ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            normalise_pyright_json(payload)
+
+    def test_bandit_duplicate_results_key_rejected(self) -> None:
+        # R3: duplicate "results" key shadows the finding list.
+        payload = self._splice(
+            bandit_json([bandit_finding()], bandit_metrics(tally={"MEDIUM": 1})),
+            '"results": [',
+            '"results": [], ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            normalise_bandit_json(payload)
+
+    def test_bandit_duplicate_key_inside_metrics_totals(self) -> None:
+        # Duplicate key inside the metrics cross-check object at depth 2.
+        payload = self._splice(
+            bandit_json([], bandit_metrics(tally={"MEDIUM": 1})),
+            '"SEVERITY.MEDIUM": 1',
+            '"SEVERITY.MEDIUM": 0, ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="duplicate"):
+            normalise_bandit_json(payload)
+
+    def test_ruff_duplicate_entry_is_not_a_duplicate_key(self) -> None:
+        # ruff's top level is a list: a duplicated ENTRY is not a duplicated
+        # KEY; it is a legitimate duplicate finding (kept and flagged).
+        result = normalise_ruff_json(ruff_json([ruff_diagnostic(), ruff_diagnostic()]))
+        assert len(result.findings) == 2
+        assert any(e.kind == "duplicate_finding" for e in result.events)
+
+    def test_duplicate_key_error_message_names_the_key(self) -> None:
+        # The parse error names the offending key for triage.
+        payload = self._splice(
+            ruff_json([ruff_diagnostic()]),
+            '"severity": "error"',
+            '"severity": "info", ',
+        )
+        with pytest.raises(StaticAnalysisParseError, match="severity"):
+            normalise_ruff_json(payload)
+
+
+class TestParserHardening:
+    """Malformed input must never leak a non-contract exception.
+
+    A bare 5 000-digit int literal trips CPython's int conversion limit
+    inside ``json.loads`` (plain ``ValueError``) and deeply nested arrays
+    trip ``RecursionError``; both must surface as
+    ``StaticAnalysisParseError``.
+    """
+
+    def test_huge_integer_raises_parse_error_not_valueerror(self) -> None:
+        # The digit limit applies to int literals, not digit strings.
+        payload = '[{"location": {"row": ' + "1" * 5000 + "}}]"
+        with pytest.raises(StaticAnalysisParseError, match="malformed"):
+            run_static_analysis(payload, tool="ruff")
+
+    def test_deep_nesting_raises_parse_error_not_recursionerror(self) -> None:
+        payload = "[" * 20000 + "]" * 20000
+        with pytest.raises(StaticAnalysisParseError, match="malformed"):
+            run_static_analysis(payload, tool="ruff")
+
+    def test_deep_nesting_bandit_rejected(self) -> None:
+        payload = '{"a": {"a": ' * 20000 + "1" + "}" * 20000
+        with pytest.raises(StaticAnalysisParseError, match="malformed"):
+            run_static_analysis(payload, tool="bandit")
+
+    def test_huge_integer_in_bandit_metrics_rejected(self) -> None:
+        payload = json.dumps(
+            {
+                "errors": [],
+                "results": [],
+                "metrics": {"_totals": {"SEVERITY.MEDIUM": 1}},
+            }
+        ).replace("1", "1" * 5000, 1)
+        with pytest.raises(StaticAnalysisParseError, match="malformed"):
+            normalise_bandit_json(payload)
