@@ -6,7 +6,9 @@ human-readable decision trace, and summary counts) from an ordered list of
 findings each stage produced. No network, no LLM, no filesystem access, no
 clock, no randomness: the same inputs always render an identical verdict.
 Non-contract input objects raise ``TypeError``/``ValueError``; every valid
-input renders a verdict (nothing valid raises).
+input renders a verdict (nothing valid raises). Includes the Session 4.1
+review-round-1 hardening (input container rejection, one-pass snapshots,
+fail-closed model construction).
 
 Documented interpretation of the Session 4 (frozen v5.2) brief
 ===============================================================
@@ -67,6 +69,42 @@ tool output there (bandit ``HIGH``; nothing else). Findings for a
 duplicated stage name are attributed once, to the first result carrying
 that name — the duplicate itself already forces needs_human.
 
+Baseline status
+---------------
+``Finding.status`` never modulates severity: a ``baseline`` high/critical
+finding blocks exactly like a ``new`` one — intended, and fail closed. M0
+has no baseline store, so a self-declared ``baseline`` label has been
+vetted by nothing: honouring the label would let a run relabel a real
+hard finding out of its block. Soft ``baseline`` findings are counted and
+cited like any other soft finding and never block.
+
+Input handling (Session 4.1 hardening)
+--------------------------------------
+``required_stages`` and every ``findings_by_stage`` value are rejected with
+``TypeError`` when given as ``str``/``bytes``, empty or not: element-wise
+iteration would launder a string's characters as stage names (``"lint"``
+would become four required stages), and an empty string would silently
+pass as a findings-free container. Stage results, each findings sequence,
+and the findings mapping itself are snapshotted in ONE pass (``tuple()``
+and a plain dict) BEFORE validation, and the snapshots — not the
+caller's objects — are validated and rendered: a sequence or mapping that
+changes content between the validation pass and the render pass (TOCTOU)
+cannot make the verdict describe data that was never validated. Any
+iterable of stage results is accepted and consumed exactly once, by the
+snapshot.
+
+Model construction (Session 4.1 hardening)
+------------------------------------------
+``Verdict`` and ``VerdictSummary`` cannot be constructed unvalidated:
+``model_construct`` validates exactly like ``__init__``, so invalid input
+— unknown decision values, wrong types, extra fields, missing required
+fields — raises the documented ``TypeError``/``ValueError`` (pydantic's
+``ValidationError`` subclasses ``ValueError``) instead of producing a
+broken instance that fails later with ``AttributeError``/``KeyError`` or
+silently passing around. ``_fields_set`` is accepted for signature
+compatibility: it must be ``None`` or a set of field names (else
+``TypeError``); the tracked field set is always the provided keys.
+
 Determinism
 -----------
 Stage entries follow input order; duplicate names are reported in
@@ -92,7 +130,7 @@ wiring, and report rendering beyond this model.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Literal
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict
 
@@ -125,7 +163,28 @@ _SEVERITY_ORDER: tuple[str, ...] = ("info", "low", "medium", "high", "critical")
 _SEVERITY_DESCENDING: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
 
 
-class VerdictSummary(BaseModel):
+class _ValidatedModel(BaseModel):
+    """Shared base for the verdict models: construction never skips validation.
+
+    pydantic's default ``model_construct`` bypasses validation, which turns
+    invalid input into broken instances: unknown decision values, wrong
+    types and extra fields are stored as-is, and missing required fields
+    only surface later as ``AttributeError``/``KeyError``. The override
+    makes ``model_construct`` validate exactly like ``__init__``, so invalid
+    input raises the documented ``TypeError``/``ValueError`` (pydantic
+    ``ValidationError`` subclasses ``ValueError``) and a valid call always
+    returns a fully valid, frozen instance. ``_fields_set`` is accepted for
+    signature compatibility: it must be ``None`` or a set of field names
+    (else ``TypeError``); the tracked field set is always the provided keys.
+    """
+
+    @classmethod
+    def model_construct(cls, _fields_set: set[str] | None = None, **values: Any) -> Self:
+        _check_fields_set(_fields_set)
+        return cls(**values)
+
+
+class VerdictSummary(_ValidatedModel):
     """Aggregate counts that accompany a :class:`Verdict`.
 
     ``duplicate_stage_names`` counts distinct duplicated names (not extra
@@ -146,7 +205,7 @@ class VerdictSummary(BaseModel):
     trace_entries: int
 
 
-class Verdict(BaseModel):
+class Verdict(_ValidatedModel):
     """Final gate verdict: decision, ordered trace, summary counts."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -194,16 +253,53 @@ def _check_stage_result(index: int, value: object) -> None:
         raise TypeError(f"stage_results[{index}] must be a StageResult, got {type(value).__name__}")
 
 
+def _check_fields_set(value: object) -> None:
+    """Fail closed on a _fields_set that is neither None nor a set of names.
+
+    The declared ``set[str] | None`` parameter type is trusted statically;
+    dynamically-typed callers can still pass anything, so the runtime check
+    takes the value as plain ``object``.
+    """
+    if value is not None and not isinstance(value, set):
+        raise TypeError(
+            f"_fields_set must be a set of field names or None, not {type(value).__name__}"
+        )
+
+
 def _normalise_required(required_stages: Iterable[str]) -> tuple[str, ...]:
-    """Validate the required-stage names; return them sorted and deduplicated."""
+    """Validate the required-stage names; return them sorted and deduplicated.
+
+    ``str``/``bytes`` containers are rejected up front: iterating a string
+    element-wise would launder its characters as stage names (and an empty
+    string would silently mean "nothing is required").
+    """
+    if isinstance(required_stages, (str, bytes)):
+        raise TypeError(
+            "required_stages must be an iterable of stage names, "
+            f"not {type(required_stages).__name__}"
+        )
     names = [_check_required_name(index, name) for index, name in enumerate(required_stages)]
     return tuple(sorted(set(names)))
 
 
-def _validated_findings(
+def _check_not_str_bytes(key: str, value: object) -> None:
+    """Reject str/bytes findings containers: type confusion, not sequences."""
+    if isinstance(value, (str, bytes)):
+        raise TypeError(
+            f"findings_by_stage[{key!r}] must be a sequence of Finding, not {type(value).__name__}"
+        )
+
+
+def _snapshot_findings(
     findings_by_stage: Mapping[str, Sequence[Finding]] | None,
-) -> Mapping[str, Sequence[Finding]]:
-    """Return the mapping (or an empty one), validating shape and entries.
+) -> dict[str, tuple[Finding, ...]]:
+    """Snapshot and validate the per-stage findings in one pass.
+
+    Each stage's sequence is frozen with ``tuple()`` BEFORE its elements are
+    validated, and the snapshot — not the caller's objects — is what the
+    verdict renders: a sequence or mapping that changes content between the
+    validation pass and the render pass (TOCTOU) cannot make the verdict
+    describe data that was never validated.
 
     Each runtime check runs inside a helper that takes the value as plain
     ``object``: the declared types are trusted statically, but callers may
@@ -212,12 +308,16 @@ def _validated_findings(
     if findings_by_stage is None:
         return {}
     _check_mapping(findings_by_stage)
+    snapshot: dict[str, tuple[Finding, ...]] = {}
     for key, value in findings_by_stage.items():
         _check_str_key(key)
+        _check_not_str_bytes(key, value)
         _check_findings_sequence(key, value)
-        for index, finding in enumerate(value):
+        entries = tuple(value)
+        for index, finding in enumerate(entries):
             _check_finding(key, index, finding)
-    return findings_by_stage
+        snapshot[key] = entries
+    return snapshot
 
 
 def _format_severity_counts(counts: Mapping[str, int]) -> str:
@@ -252,10 +352,14 @@ def render_verdict(
     full rule set. ``stage_results`` are processed in input order (the
     trace follows that order), ``required_stages`` is normalised by
     validation + deduplication + sorting, and ``findings_by_stage``
-    attributes findings to stage names.
+    attributes findings to stage names. Inputs are snapshotted in one
+    pass before validation — a one-shot iterator of stage results is
+    consumed exactly once, and the validated data is exactly the data
+    that is rendered.
     """
-    findings = _validated_findings(findings_by_stage)
-    for index, result in enumerate(stage_results):
+    findings = _snapshot_findings(findings_by_stage)
+    stages = tuple(stage_results)
+    for index, result in enumerate(stages):
         _check_stage_result(index, result)
     required = _normalise_required(required_stages)
     required_set = frozenset(required)
@@ -271,13 +375,13 @@ def render_verdict(
     name_occurrences: dict[str, int] = {}
     duplicate_names: list[str] = []
     seen: set[str] = set()
-    for result in stage_results:
+    for result in stages:
         name_occurrences[result.stage] = name_occurrences.get(result.stage, 0) + 1
         if result.stage in seen and result.stage not in duplicate_names:
             duplicate_names.append(result.stage)
         seen.add(result.stage)
 
-    if not stage_results:
+    if not stages:
         trace.append("stage result list is empty: fail-closed -> needs_human")
         needs_human = True
     for name in duplicate_names:
@@ -288,7 +392,7 @@ def render_verdict(
         needs_human = True
 
     findings_attributed: set[str] = set()
-    for result in stage_results:
+    for result in stages:
         stage = result.stage
         externally_required = stage in required_set
         role = "required" if externally_required else "optional"
@@ -402,12 +506,12 @@ def render_verdict(
             )
         else:
             trace.append(
-                f"no required stages; {len(stage_results)} stage result(s) processed; "
+                f"no required stages; {len(stages)} stage result(s) processed; "
                 f"no blocking conditions -> pass"
             )
 
     summary = VerdictSummary(
-        total_stages=len(stage_results),
+        total_stages=len(stages),
         required_stages=len(required),
         required_missing=len(missing),
         duplicate_stage_names=len(duplicate_names),
