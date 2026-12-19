@@ -16,14 +16,21 @@ sequence and mapping (TOCTOU), fail-closed ``model_construct`` on both
 models, and pins that a ``baseline``-status hard finding blocks by
 documented intent.
 
+Extended in Session 4.1 (review round 2, owner notes): 8 more tests for
+the two owner-note fixes, written BEFORE the fixes (red first) — the
+``render_verdict`` ``stage_results`` annotation widened from ``Sequence``
+to ``Iterable`` (the runtime already accepted any one-shot iterable),
+and ``model_construct``'s ``_fields_set`` accepting ``frozenset``
+alongside ``set``.
+
 Run: ``uv run pytest``
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
-from typing import Any
+from collections.abc import Iterable, Iterator, Mapping
+from typing import Any, get_type_hints
 
 import pytest
 from hypothesis import given
@@ -947,3 +954,92 @@ class TestBaselineStatusBlocking:
         result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
         assert result.decision == "block"
         assert result.summary.hard_findings == 2
+
+
+# ---------------------------------------------------------------------------
+# Session 4.1 (review round 2, owner notes): tests first, red before fixes
+# ---------------------------------------------------------------------------
+
+
+class TestIterableStageResults:
+    """Owner note 1: ``stage_results`` is ``Iterable[StageResult]``.
+
+    The runtime already accepts any one-shot iterable (the one-pass
+    ``tuple()`` snapshot); the annotation now says so, so statically-typed
+    callers can pass generators and iterators without an ``Any`` cast.
+    """
+
+    def test_stage_results_annotation_is_iterable(self) -> None:
+        hints: dict[str, Any] = get_type_hints(verdict.render_verdict)
+        assert hints["stage_results"] == Iterable[StageResult]
+
+    def test_iterator_stage_results_renders_verdict(self) -> None:
+        stages: Iterator[StageResult] = iter(
+            [make_stage_result(), make_stage_result(stage="tests")]
+        )
+        result = verdict.render_verdict(stages, REQUIRED)
+        assert result.decision == "pass"
+        assert result.summary.total_stages == 2
+
+    def test_generator_stage_results_renders_verdict(self) -> None:
+        def stage_stream() -> Iterator[StageResult]:
+            yield make_stage_result()
+            yield make_stage_result(stage="tests")
+
+        result = verdict.render_verdict(stage_stream(), REQUIRED)
+        assert result.decision == "pass"
+        assert result.summary.total_stages == 2
+
+
+class TestFieldsSetFrozenset:
+    """Owner note 2: ``model_construct`` accepts a frozenset ``_fields_set``.
+
+    A frozenset of field names is a valid, immutable field set; rejecting
+    it forced dynamically-typed callers to copy into a mutable ``set``
+    first. ``set`` remains accepted; anything else still fails closed with
+    ``TypeError``.
+    """
+
+    def test_frozenset_of_field_names_accepted(self) -> None:
+        values: dict[str, Any] = {
+            "decision": "pass",
+            "decision_trace": (),
+            "summary": make_summary(),
+        }
+        instance = verdict.Verdict.model_construct(_fields_set=frozenset({"decision"}), **values)
+        assert instance.decision == "pass"
+
+    def test_positional_frozenset_of_field_names_accepted(self) -> None:
+        values: dict[str, Any] = {
+            "decision": "block",
+            "decision_trace": ("stage 'lint' (required): outcome=failed -> block",),
+            "summary": make_summary(),
+        }
+        instance = verdict.Verdict.model_construct(frozenset({"decision"}), **values)
+        assert instance.decision == "block"
+
+    def test_empty_frozenset_accepted(self) -> None:
+        values: dict[str, Any] = {
+            "decision": "pass",
+            "decision_trace": (),
+            "summary": make_summary(),
+        }
+        instance = verdict.Verdict.model_construct(_fields_set=frozenset(), **values)
+        assert instance.decision == "pass"
+
+    def test_summary_model_accepts_frozenset(self) -> None:
+        summary = make_summary()
+        instance = verdict.VerdictSummary.model_construct(
+            _fields_set=frozenset({"total_stages"}), **summary.model_dump()
+        )
+        assert instance == summary
+
+    def test_non_set_rejection_message_names_frozenset(self) -> None:
+        bad_fields_set: Any = ["decision"]
+        values: dict[str, Any] = {
+            "decision": "pass",
+            "decision_trace": (),
+            "summary": make_summary(),
+        }
+        with pytest.raises(TypeError, match="set or frozenset of field names or None"):
+            verdict.Verdict.model_construct(bad_fields_set, **values)

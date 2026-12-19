@@ -8,7 +8,9 @@ clock, no randomness: the same inputs always render an identical verdict.
 Non-contract input objects raise ``TypeError``/``ValueError``; every valid
 input renders a verdict (nothing valid raises). Includes the Session 4.1
 review-round-1 hardening (input container rejection, one-pass snapshots,
-fail-closed model construction).
+fail-closed model construction) and the round-2 owner-note fixes (the
+``render_verdict`` ``stage_results`` annotation widened to ``Iterable``
+and ``_fields_set`` accepting ``frozenset``).
 
 Documented interpretation of the Session 4 (frozen v5.2) brief
 ===============================================================
@@ -102,8 +104,8 @@ fields — raises the documented ``TypeError``/``ValueError`` (pydantic's
 ``ValidationError`` subclasses ``ValueError``) instead of producing a
 broken instance that fails later with ``AttributeError``/``KeyError`` or
 silently passing around. ``_fields_set`` is accepted for signature
-compatibility: it must be ``None`` or a set of field names (else
-``TypeError``); the tracked field set is always the provided keys.
+compatibility: it must be ``None`` or a set or frozenset of field names
+(else ``TypeError``); the tracked field set is always the provided keys.
 
 Determinism
 -----------
@@ -174,12 +176,15 @@ class _ValidatedModel(BaseModel):
     input raises the documented ``TypeError``/``ValueError`` (pydantic
     ``ValidationError`` subclasses ``ValueError``) and a valid call always
     returns a fully valid, frozen instance. ``_fields_set`` is accepted for
-    signature compatibility: it must be ``None`` or a set of field names
-    (else ``TypeError``); the tracked field set is always the provided keys.
+    signature compatibility: it must be ``None`` or a set or frozenset of
+    field names (else ``TypeError``); the tracked field set is always the
+    provided keys.
     """
 
     @classmethod
-    def model_construct(cls, _fields_set: set[str] | None = None, **values: Any) -> Self:
+    def model_construct(
+        cls, _fields_set: set[str] | frozenset[str] | None = None, **values: Any
+    ) -> Self:
         _check_fields_set(_fields_set)
         return cls(**values)
 
@@ -254,15 +259,16 @@ def _check_stage_result(index: int, value: object) -> None:
 
 
 def _check_fields_set(value: object) -> None:
-    """Fail closed on a _fields_set that is neither None nor a set of names.
+    """Fail closed on a _fields_set that is neither None nor a set or frozenset.
 
-    The declared ``set[str] | None`` parameter type is trusted statically;
-    dynamically-typed callers can still pass anything, so the runtime check
-    takes the value as plain ``object``.
+    The declared ``set[str] | frozenset[str] | None`` parameter type is
+    trusted statically; dynamically-typed callers can still pass anything,
+    so the runtime check takes the value as plain ``object``.
     """
-    if value is not None and not isinstance(value, set):
+    if value is not None and not isinstance(value, (set, frozenset)):
         raise TypeError(
-            f"_fields_set must be a set of field names or None, not {type(value).__name__}"
+            f"_fields_set must be a set or frozenset of field names or None, "
+            f"not {type(value).__name__}"
         )
 
 
@@ -342,7 +348,7 @@ def _count_findings(findings: Sequence[Finding]) -> tuple[dict[str, int], int]:
 
 
 def render_verdict(
-    stage_results: Sequence[StageResult],
+    stage_results: Iterable[StageResult],
     required_stages: Iterable[str] = (),
     findings_by_stage: Mapping[str, Sequence[Finding]] | None = None,
 ) -> Verdict:
