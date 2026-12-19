@@ -163,9 +163,11 @@ realistic ruff JSON on this repo is ~200 entries) and configurable via
 M0 scope: the entry-count limit bounds the work done per output.
 
 Out of M0 scope (documented decision): running the tools, capture of
-exit codes/stderr, baseline persistence, CLI, config files, report
-writing, sarif/other formats, text (non-JSON) output of the three
-tools, and any tool beyond ruff/bandit/pyright.
+exit codes/stderr, baseline persistence, config files, sarif/other
+formats, text (non-JSON) output of the three tools, and any tool
+beyond ruff/bandit/pyright. (The CLI and report writer landed in
+Session 5: ``gate_core.cli`` consumes this module and
+``gate_core.report`` renders the run report.)
 """
 
 from __future__ import annotations
@@ -742,8 +744,8 @@ def run_static_analysis(
     ``"pyright"``); ``tool_exit_code``, when the caller captured it, is
     cross-checked against the parsed output and a mismatch fails closed.
     Raises ``StaticAnalysisParseError`` on malformed or inconsistent
-    input; mapping it to a ``StageResult`` with outcome ``error`` is the
-    future CLI's responsibility.
+    input; the Session 5 CLI (``gate_core.cli``) maps that to a
+    ``StageResult`` with outcome ``error``.
     """
     if tool not in TOOL_IDS:
         raise StaticAnalysisParseError(f"unknown tool: {tool!r}")

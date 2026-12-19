@@ -125,8 +125,10 @@ counts inside a line are the non-zero severities in descending order. A
 pass closes the trace with one summary line.
 
 Out of M0 scope (documented decision): integrity-event aggregation
-(``IntegrityEvent`` is consumed elsewhere), baseline comparison, CLI
-wiring, and report rendering beyond this model.
+(``IntegrityEvent`` is consumed elsewhere) and baseline comparison.
+(CLI wiring and report writing landed in Session 5:
+``gate_core.cli`` consumes this module and ``gate_core.report``
+renders the run report.)
 """
 
 from __future__ import annotations
