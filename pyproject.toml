@@ -24,6 +24,9 @@ dev = [
 requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
+[project.scripts]
+gate = "gate_core.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/gate_core"]
 
