@@ -183,9 +183,9 @@ header or a non-printable payload line raises). Hunk start positions
 are parsed but not cross-validated between hunks. C-quoted paths
 containing spaces are out of M0 scope.
 
-``DiffParseError`` propagates out of ``run_diff_guard``; mapping it to
-a ``StageResult`` with outcome ``error`` is the future CLI's job (no
-CLI exists in M0). ``FileChange`` is an internal frozen dataclass, not
+``DiffParseError`` propagates out of ``run_diff_guard``; the Session 5
+CLI (``gate_core.cli``) maps it to a ``StageResult`` with outcome
+``error``. ``FileChange`` is an internal frozen dataclass, not
 a wire contract; only the three models in ``gate_core.contracts`` are
 contracts.
 """
@@ -931,8 +931,8 @@ def run_diff_guard(
 ) -> DiffGuardResult:
     """Run the Diff Guard stage over one unified diff.
 
-    Raises ``DiffParseError`` when the diff is malformed; converting that
-    into an ``error`` StageResult is the future CLI's responsibility.
+    Raises ``DiffParseError`` when the diff is malformed; the Session 5
+    CLI (``gate_core.cli``) converts that into an ``error`` StageResult.
     """
     applied_config = config if config is not None else DiffGuardConfig()
     file_changes = parse_unified_diff(diff_text)
