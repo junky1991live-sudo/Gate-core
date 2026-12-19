@@ -8,12 +8,21 @@ The module is imported as ``from gate_core import verdict`` and used
 qualified, so the import block stays isort-stable whether or not the
 implementation file exists yet.
 
+Extended in Session 4.1 (cross-model review round 1): 32 new tests for
+the five review fixes, written BEFORE the fixes (red first) — str/bytes
+container rejection for ``required_stages`` and findings containers
+(empty ones included), one-pass ``tuple()`` snapshots of every input
+sequence and mapping (TOCTOU), fail-closed ``model_construct`` on both
+models, and pins that a ``baseline``-status hard finding blocks by
+documented intent.
+
 Run: ``uv run pytest``
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 import pytest
@@ -631,3 +640,310 @@ class TestProperties:
             verdict.DECISION_STRICTNESS[after.decision]
             >= verdict.DECISION_STRICTNESS[before.decision]
         )
+
+
+# ---------------------------------------------------------------------------
+# Session 4.1 (review round 1): tests for the five fixes, red first
+# ---------------------------------------------------------------------------
+
+
+def make_summary(**overrides: Any) -> verdict.VerdictSummary:
+    """Return a valid one-stage VerdictSummary (one passed stage)."""
+    data: dict[str, Any] = {
+        "total_stages": 1,
+        "required_stages": 1,
+        "required_missing": 0,
+        "duplicate_stage_names": 0,
+        "stages_by_outcome": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "error": 0,
+            "not_required": 0,
+        },
+        "findings_by_severity": {"info": 0, "low": 0, "medium": 0, "high": 0, "critical": 0},
+        "hard_findings": 0,
+        "soft_findings": 0,
+        "trace_entries": 1,
+    }
+    data.update(overrides)
+    return verdict.VerdictSummary(**data)
+
+
+class _FlippingIterable:
+    """Iterates over ``first`` once, then over ``rest`` on every later pass."""
+
+    def __init__(self, first: list[Any], rest: list[Any]) -> None:
+        self._first = first
+        self._rest = rest
+        self._flipped = False
+
+    def __iter__(self) -> Iterator[Any]:
+        if self._flipped:
+            return iter(self._rest)
+        self._flipped = True
+        return iter(self._first)
+
+
+class _FlippingList(list[Any]):
+    """A list whose iterations after the first yield ``rest`` instead."""
+
+    def __init__(self, first: list[Any], rest: list[Any]) -> None:
+        super().__init__(first)
+        self._rest = rest
+        self._flipped = False
+
+    def __iter__(self) -> Iterator[Any]:
+        if self._flipped:
+            return iter(self._rest)
+        self._flipped = True
+        return super().__iter__()
+
+
+class _FlippingMapping(Mapping[str, Any]):
+    """A mapping whose key iteration flips to ``rest`` after the first pass."""
+
+    def __init__(self, first: Mapping[str, Any], rest: Mapping[str, Any]) -> None:
+        self._values: dict[str, Any] = {**first, **rest}
+        self._first_keys: list[str] = list(first)
+        self._rest_keys: list[str] = list(rest)
+        self._flipped = False
+
+    def __getitem__(self, key: str) -> Any:
+        return self._values[key]
+
+    def __iter__(self) -> Iterator[str]:
+        if self._flipped:
+            return iter(self._rest_keys)
+        self._flipped = True
+        return iter(self._first_keys)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+
+class TestRequiredStagesContainerRejection:
+    """Fix 1: a str/bytes required_stages container is type confusion."""
+
+    @pytest.mark.parametrize("container", ["lint", "ab", ""])
+    def test_string_required_stages_rejected(self, container: str) -> None:
+        required: Any = container
+        with pytest.raises(
+            TypeError, match="required_stages must be an iterable of stage names, not str"
+        ):
+            verdict.render_verdict([make_stage_result()], required)
+
+    @pytest.mark.parametrize("container", [b"lint", b""])
+    def test_bytes_required_stages_rejected(self, container: bytes) -> None:
+        required: Any = container
+        with pytest.raises(
+            TypeError, match="required_stages must be an iterable of stage names, not bytes"
+        ):
+            verdict.render_verdict([make_stage_result()], required)
+
+    def test_required_stages_set_still_accepted(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], {"lint"})
+        assert result.decision == "pass"
+
+
+class TestFindingsContainerRejection:
+    """Fixes 1 and 5: str/bytes findings containers, empty ones included."""
+
+    def test_string_findings_container_rejected(self) -> None:
+        findings: Any = {"lint": "not-a-finding"}
+        with pytest.raises(
+            TypeError,
+            match=r"findings_by_stage\['lint'\] must be a sequence of Finding, not str",
+        ):
+            verdict.render_verdict([make_stage_result()], ("lint",), findings)
+
+    def test_bytes_findings_container_rejected(self) -> None:
+        findings: Any = {"lint": b"xy"}
+        with pytest.raises(
+            TypeError,
+            match=r"findings_by_stage\['lint'\] must be a sequence of Finding, not bytes",
+        ):
+            verdict.render_verdict([make_stage_result()], ("lint",), findings)
+
+    def test_empty_string_findings_container_rejected(self) -> None:
+        findings: Any = {"lint": ""}
+        with pytest.raises(
+            TypeError,
+            match=r"findings_by_stage\['lint'\] must be a sequence of Finding, not str",
+        ):
+            verdict.render_verdict([make_stage_result()], ("lint",), findings)
+
+    def test_empty_bytes_findings_container_rejected(self) -> None:
+        findings: Any = {"lint": b""}
+        with pytest.raises(
+            TypeError,
+            match=r"findings_by_stage\['lint'\] must be a sequence of Finding, not bytes",
+        ):
+            verdict.render_verdict([make_stage_result()], ("lint",), findings)
+
+    def test_string_findings_mapping_rejected(self) -> None:
+        findings: Any = "lint"
+        with pytest.raises(TypeError, match="mapping"):
+            verdict.render_verdict([make_stage_result()], ("lint",), findings)
+
+    def test_empty_tuple_findings_still_accepted(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",), {"lint": ()})
+        assert result.decision == "pass"
+
+
+class TestSequenceSnapshot:
+    """Fix 2: inputs are snapshotted once, before validation (no TOCTOU)."""
+
+    def test_stage_results_validated_and_rendered_from_one_snapshot(self) -> None:
+        good = [make_stage_result(), make_stage_result(stage="tests")]
+        bad = [
+            make_stage_result(outcome="failed"),
+            make_stage_result(stage="tests", outcome="skipped"),
+        ]
+        stages: Any = _FlippingIterable(good, bad)
+        result = verdict.render_verdict(stages, REQUIRED)
+        assert result.decision == "pass"
+        assert result.summary.total_stages == 2
+
+    def test_findings_validated_and_rendered_from_one_snapshot(self) -> None:
+        findings_value: Any = _FlippingList([make_finding()], [make_finding(severity="critical")])
+        findings: Any = {"lint": findings_value}
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        assert result.decision == "pass"
+        assert result.summary.soft_findings == 1
+        assert result.summary.hard_findings == 0
+
+    def test_findings_mapping_validated_and_rendered_from_one_snapshot(self) -> None:
+        findings: Any = _FlippingMapping({"lint": ()}, {"ghost": (make_finding(severity="high"),)})
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        assert result.decision == "pass"
+        assert result.summary.hard_findings == 0
+
+    def test_one_shot_iterator_stage_results_consumed_once(self) -> None:
+        stages: Any = iter([make_stage_result(), make_stage_result(stage="tests")])
+        result = verdict.render_verdict(stages, REQUIRED)
+        assert result.decision == "pass"
+        assert result.summary.total_stages == 2
+
+
+class TestModelConstructFailClosed:
+    """Fix 3: model_construct never bypasses validation on the models."""
+
+    def test_missing_required_field_raises_instead_of_breaking_later(self) -> None:
+        values: dict[str, Any] = {"decision": "pass", "decision_trace": ("x",)}
+        with pytest.raises((TypeError, ValueError)):
+            verdict.Verdict.model_construct(**values)
+
+    def test_unknown_decision_literal_rejected(self) -> None:
+        values: dict[str, Any] = {
+            "decision": "banana",
+            "decision_trace": (),
+            "summary": make_summary(),
+        }
+        with pytest.raises((TypeError, ValueError)):
+            verdict.Verdict.model_construct(**values)
+
+    def test_extra_field_rejected(self) -> None:
+        values: dict[str, Any] = {
+            "decision": "pass",
+            "decision_trace": (),
+            "summary": make_summary(),
+            "surprise": 1,
+        }
+        with pytest.raises((TypeError, ValueError)):
+            verdict.Verdict.model_construct(**values)
+
+    def test_wrong_field_type_rejected(self) -> None:
+        values: dict[str, Any] = {
+            "decision": 123,
+            "decision_trace": (),
+            "summary": make_summary(),
+        }
+        with pytest.raises((TypeError, ValueError)):
+            verdict.Verdict.model_construct(**values)
+
+    def test_wrong_summary_type_rejected(self) -> None:
+        values: dict[str, Any] = {
+            "decision": "pass",
+            "decision_trace": (),
+            "summary": "nope",
+        }
+        with pytest.raises((TypeError, ValueError)):
+            verdict.Verdict.model_construct(**values)
+
+    def test_summary_missing_fields_raise(self) -> None:
+        with pytest.raises((TypeError, ValueError)):
+            verdict.VerdictSummary.model_construct()
+
+    def test_summary_wrong_field_type_rejected(self) -> None:
+        values: dict[str, Any] = {"total_stages": "x"}
+        with pytest.raises((TypeError, ValueError)):
+            verdict.VerdictSummary.model_construct(**values)
+
+    def test_fields_set_wrong_type_rejected(self) -> None:
+        bad_fields_set: Any = ["decision"]
+        values: dict[str, Any] = {
+            "decision": "pass",
+            "decision_trace": (),
+            "summary": make_summary(),
+        }
+        with pytest.raises(TypeError, match="set of field names or None"):
+            verdict.Verdict.model_construct(bad_fields_set, **values)
+
+    def test_fields_set_of_names_accepted(self) -> None:
+        values: dict[str, Any] = {
+            "decision": "pass",
+            "decision_trace": (),
+            "summary": make_summary(),
+        }
+        instance = verdict.Verdict.model_construct(_fields_set={"decision"}, **values)
+        assert instance.decision == "pass"
+
+    def test_valid_model_construct_matches_init(self) -> None:
+        values: dict[str, Any] = {
+            "decision": "pass",
+            "decision_trace": ("stage 'lint' (required): outcome=passed",),
+            "summary": make_summary(),
+        }
+        assert verdict.Verdict.model_construct(**values) == verdict.Verdict(**values)
+
+
+class TestBaselineStatusBlocking:
+    """Fix 4: baseline status never downgrades severity (documented intent)."""
+
+    @pytest.mark.parametrize("severity", ["high", "critical"])
+    def test_baseline_hard_finding_blocks(self, severity: str) -> None:
+        findings = {"lint": (make_finding(severity=severity, status="baseline"),)}
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        assert result.decision == "block"
+        assert result.summary.hard_findings == 1
+
+    def test_baseline_hard_finding_on_optional_stage_blocks(self) -> None:
+        optional = make_stage_result(stage="audit", required=False)
+        findings = {"audit": (make_finding(severity="high", status="baseline"),)}
+        result = verdict.render_verdict([optional], (), findings)
+        assert result.decision == "block"
+        assert result.summary.hard_findings == 1
+
+    def test_baseline_hard_orphan_finding_blocks(self) -> None:
+        findings = {"ghost": (make_finding(severity="critical", status="baseline"),)}
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        assert result.decision == "block"
+        assert result.summary.hard_findings == 1
+
+    def test_baseline_soft_finding_never_blocks(self) -> None:
+        findings = {"lint": (make_finding(severity="medium", status="baseline"),)}
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        assert result.decision == "pass"
+        assert result.summary.soft_findings == 1
+
+    def test_new_and_baseline_hard_findings_both_count_and_block(self) -> None:
+        findings = {
+            "lint": (
+                make_finding(severity="high"),
+                make_finding(severity="high", status="baseline"),
+            )
+        }
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        assert result.decision == "block"
+        assert result.summary.hard_findings == 2
