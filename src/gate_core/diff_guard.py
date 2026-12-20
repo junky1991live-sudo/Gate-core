@@ -901,6 +901,88 @@ def _config_digest(config: DiffGuardConfig) -> str:
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def config_digest(config: DiffGuardConfig | None = None) -> str:
+    """sha256 stage-config digest of a config (the default when ``None``).
+
+    Single source of truth: ``run_diff_guard`` embeds this digest in
+    every stage result, and the Session 5 CLI imports it for its
+    fail-closed error stages, so an error stage always carries the same
+    ``stage_config_digest`` the real stage would have carried — the two
+    can never drift apart because there is exactly one spelling.
+    """
+    return _config_digest(config if config is not None else DiffGuardConfig())
+
+
+def _oversized_signals(total_bytes: int, config: DiffGuardConfig) -> tuple[Finding, IntegrityEvent]:
+    """The GATE-DG-007 byte-limit finding and event (one implementation)."""
+    message = (
+        f"oversized diff: total {total_bytes} bytes (limit {config.max_diff_bytes})"
+    )
+    detail = f"bytes={total_bytes};limit={config.max_diff_bytes}"
+    return (
+        _finding("GATE-DG-007", "high", OVERSIZED_DIFF_PATH, message),
+        _event("GATE-DG-007", "oversized_diff", OVERSIZED_DIFF_PATH, detail),
+    )
+
+
+def _oversized_total_bytes(total_bytes: object, limit: int) -> None:
+    """Fail closed on a ``total_bytes`` that cannot be an oversize signal.
+
+    The value arrives as plain ``object`` — the same discipline the
+    verdict engine applies to its runtime checks — because
+    dynamically-typed callers can pass anything despite the public
+    signature's ``int`` annotation.
+    """
+    if isinstance(total_bytes, bool) or not isinstance(total_bytes, int) or total_bytes <= limit:
+        raise ValueError(
+            "total_bytes must be an integer above the configured max_diff_bytes "
+            f"({limit}), got {total_bytes!r}"
+        )
+
+
+def oversized_diff_result(
+    total_bytes: int,
+    *,
+    evidence_hashes: tuple[str, ...] = (),
+    config: DiffGuardConfig | None = None,
+    started: datetime | None = None,
+    ended: datetime | None = None,
+) -> DiffGuardResult:
+    """The GATE-DG-007 block signal for an oversized diff, without parsing it.
+
+    Emits exactly the byte-limit finding, event and stage digests that
+    ``run_diff_guard`` produces when its in-stage check fires, so a
+    caller that bounded its read at the same limit (the Session 5 CLI)
+    maps an oversized file to the identical block signal without
+    loading it. ``total_bytes`` is the honest size reported by the
+    caller (exact for regular files; a truthful lower bound for
+    devices), and ``evidence_hashes`` anchors what was actually
+    inspected — the bounded head, not the unread remainder. Fail closed:
+    a ``total_bytes`` at or under the configured limit can never be an
+    oversize signal, so it raises ``ValueError``.
+    """
+    applied_config = config if config is not None else DiffGuardConfig()
+    _oversized_total_bytes(total_bytes, applied_config.max_diff_bytes)
+    finding, event = _oversized_signals(total_bytes, applied_config)
+    return DiffGuardResult(
+        file_changes=(),
+        findings=(finding,),
+        events=(event,),
+        stage_result=StageResult(
+            stage=STAGE_NAME,
+            required=True,
+            outcome="failed",
+            tool_digest=None,
+            stage_config_digest=config_digest(),
+            runtime_config_digest=_config_digest(applied_config),
+            baseline_ref=None,
+            evidence_hashes=evidence_hashes,
+            started=started,
+            ended=ended,
+        ),
+    )
+
+
 def _finding(rule_id: str, severity: _SignalSeverity, path: str, message: str) -> Finding:
     return Finding(
         fingerprint=f"{rule_id}:{path}",
@@ -968,12 +1050,9 @@ def run_diff_guard(
 
     byte_length = len(diff_bytes)
     if byte_length > applied_config.max_diff_bytes:
-        message = (
-            f"oversized diff: total {byte_length} bytes (limit {applied_config.max_diff_bytes})"
-        )
-        detail = f"bytes={byte_length};limit={applied_config.max_diff_bytes}"
-        findings.append(_finding("GATE-DG-007", "high", OVERSIZED_DIFF_PATH, message))
-        events.append(_event("GATE-DG-007", "oversized_diff", OVERSIZED_DIFF_PATH, detail))
+        finding, event = _oversized_signals(byte_length, applied_config)
+        findings.append(finding)
+        events.append(event)
 
     outcome: Literal["passed", "failed"] = "failed" if findings else "passed"
     stage_result = StageResult(
@@ -981,7 +1060,7 @@ def run_diff_guard(
         required=True,
         outcome=outcome,
         tool_digest=None,
-        stage_config_digest=_config_digest(DiffGuardConfig()),
+        stage_config_digest=config_digest(),
         runtime_config_digest=_config_digest(applied_config),
         baseline_ref=None,
         evidence_hashes=(hashlib.sha256(diff_bytes).hexdigest(),),
