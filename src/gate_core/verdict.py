@@ -95,8 +95,8 @@ cannot make the verdict describe data that was never validated. Any
 iterable of stage results is accepted and consumed exactly once, by the
 snapshot.
 
-Model construction (Session 4.1 hardening)
-------------------------------------------
+Model construction (Session 4.1 hardening; Session 5 review round)
+-------------------------------------------------------------------
 ``Verdict`` and ``VerdictSummary`` cannot be constructed unvalidated:
 ``model_construct`` validates exactly like ``__init__``, so invalid input
 — unknown decision values, wrong types, extra fields, missing required
@@ -106,6 +106,13 @@ broken instance that fails later with ``AttributeError``/``KeyError`` or
 silently passing around. ``_fields_set`` is accepted for signature
 compatibility: it must be ``None`` or a set or frozenset of field names
 (else ``TypeError``); the tracked field set is always the provided keys.
+The Session 5 consolidated review round added the same guarantee for
+``model_copy``: pydantic's default copies write ``update`` fields without
+any validation, so the override rebuilds through ``__init__`` and an
+update can never launder an unknown decision or a wrong type into a
+frozen verdict. ``DECISION_STRICTNESS`` is likewise a read-only mapping
+now: it is shared state consulted by every render, and runtime mutation
+could silently change every later run's ranking.
 
 Determinism
 -----------
@@ -133,7 +140,9 @@ renders the run report.)
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable, Mapping, Sequence
+from types import MappingProxyType
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict
@@ -144,13 +153,15 @@ Decision = Literal["pass", "block", "needs_human"]
 
 #: Strictness ranking of the three decisions: pass < needs_human < block.
 #: The rendered decision is the maximum strictness over all reasons, so
-#: extra reasons can only make the verdict stricter, never looser.
+#: extra reasons can only make the verdict stricter, never looser. A
+#: read-only mapping: it is shared state consulted by every render, and
+#: runtime mutation could silently change every later run's ranking.
 _DECISION_RANKS: tuple[tuple[Decision, int], ...] = (
     ("pass", 0),
     ("needs_human", 1),
     ("block", 2),
 )
-DECISION_STRICTNESS: dict[Decision, int] = dict(_DECISION_RANKS)
+DECISION_STRICTNESS: Mapping[Decision, int] = MappingProxyType(dict(_DECISION_RANKS))
 
 #: Finding severities that block: the top two rungs of the contract's
 #: five-level ladder. Re-tune here if the adapters' severity mapping moves.
@@ -189,6 +200,32 @@ class _ValidatedModel(BaseModel):
     ) -> Self:
         _check_fields_set(_fields_set)
         return cls(**values)
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Validated copy: pydantic's default bypasses validation.
+
+        pydantic's ``model_copy`` writes ``update`` fields straight into
+        the instance without any validation, letting an unknown decision
+        value or a wrong type into a frozen, already-validated model —
+        exactly the laundering the hardened ``model_construct`` prevents.
+        The override rebuilds through ``__init__`` so every validator
+        runs again. Without ``update``, the already-validated frozen
+        value is its own copy; ``deep`` only deep-copies the nested
+        mutable containers (revalidation reconstructs them anyway).
+        """
+        if not update and not deep:
+            return self
+        base = copy.deepcopy(self) if deep else self
+        if not update:
+            return base
+        merged: dict[str, Any] = {name: getattr(base, name) for name in type(base).model_fields}
+        merged.update(update)
+        return type(base)(**merged)
 
 
 class VerdictSummary(_ValidatedModel):

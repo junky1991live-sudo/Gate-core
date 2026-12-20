@@ -106,8 +106,10 @@ Rationale: Gate's M0 signals are advisory evidence, not verdicts; a
 tool "error" is the ordinary severity of a lint diagnostic (ruff emits
 ``error`` for everything from F401 unused-import up), so mapping it
 straight to ``critical`` would make severity meaningless. The mapping
-is exposed as module constants (``RUFF_SEVERITY_MAP`` etc.) so a later
-session can re-tune it without re-deriving the tables.
+is exposed as module constants (``RUFF_SEVERITY_MAP`` etc.) — read-only
+mappings, so no in-process caller can corrupt the severity table every
+later run consults — and a later session re-tunes them by editing the
+source, not by mutating them at runtime.
 
 Fingerprints and duplicates
 ----------------------------
@@ -175,8 +177,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import Literal, NamedTuple, cast
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
@@ -193,22 +197,28 @@ TOOL_IDS: frozenset[str] = frozenset({"ruff", "bandit", "pyright"})
 MAX_LINE_NUMBER: int = 10**12
 DEFAULT_MAX_FINDINGS: int = 10_000
 
-RUFF_SEVERITY_MAP: dict[str, FindingSeverity] = {
-    "error": "low",
-    "warning": "info",
-    "info": "info",
-}
-BANDIT_SEVERITY_MAP: dict[str, FindingSeverity] = {
-    "UNDEFINED": "info",
-    "LOW": "info",
-    "MEDIUM": "medium",
-    "HIGH": "high",
-}
-PYRIGHT_SEVERITY_MAP: dict[str, FindingSeverity] = {
-    "error": "low",
-    "warning": "info",
-    "information": "info",
-}
+RUFF_SEVERITY_MAP: Mapping[str, FindingSeverity] = MappingProxyType(
+    {
+        "error": "low",
+        "warning": "info",
+        "info": "info",
+    }
+)
+BANDIT_SEVERITY_MAP: Mapping[str, FindingSeverity] = MappingProxyType(
+    {
+        "UNDEFINED": "info",
+        "LOW": "info",
+        "MEDIUM": "medium",
+        "HIGH": "high",
+    }
+)
+PYRIGHT_SEVERITY_MAP: Mapping[str, FindingSeverity] = MappingProxyType(
+    {
+        "error": "low",
+        "warning": "info",
+        "information": "info",
+    }
+)
 BANDIT_SEVERITY_NAMES: tuple[str, ...] = ("UNDEFINED", "LOW", "MEDIUM", "HIGH")
 PYRIGHT_MISSING_RULE_ID: str = "unknown"
 
@@ -383,7 +393,7 @@ def _validate_line(tool: str, field: str, value: object) -> int:
 
 def _severity_key(
     tool: str,
-    mapping: dict[str, FindingSeverity],
+    mapping: Mapping[str, FindingSeverity],
     value: object,
 ) -> str:
     """Return the validated raw severity string (a key of ``mapping``)."""
