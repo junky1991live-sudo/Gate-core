@@ -13,19 +13,37 @@ to stdout, and writing the JSON report. The runtime clock is injected
 (``run_id`` / timestamps) so every run is deterministic and testable;
 no network, no LLM, no tool execution (callers capture tool output).
 
+Extended in the Session 5 consolidated review round (Claude 10 +
+DeepSeek 13 + adversarial 6): 23 new tests written BEFORE the fixes
+(red first). New coverage: the library boundary (``run_gate`` raises
+``GateArgumentError``, a ``ValueError`` — never ``SystemExit``, never a
+stderr print — while ``parse_arguments`` still exits 2 with the argparse
+convention), naive injected clocks rejected as a controlled error
+(never a pydantic traceback, never local-time guessing), bounded
+evidence reads (an oversized diff maps to the identical GATE-DG-007
+block signal with evidence hashed over the bounded head; an oversized
+static file maps to an error stage; invalid UTF-8 and directories stay
+error stages; at-cap files still parse), report-write failures mapped
+to a controlled stderr message and exit 2 (never a traceback), the
+static stage re-anchored through full ``StageResult`` validation (never
+``model_copy``), and the diff-guard stage digest single-sourced from
+``diff_guard.config_digest()``.
+
 Run: ``uv run pytest``
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 
-from gate_core import cli
+from gate_core import cli, diff_guard
+from gate_core.contracts import StageResult
 
 HEX64_RE: re.Pattern[str] = re.compile(r"[0-9a-f]{64}")
 DIGEST_RE: re.Pattern[str] = re.compile(r"sha256:[0-9a-f]{64}")
@@ -403,3 +421,381 @@ class TestMainEntryPoint:
         argv = ["gate", "--diff", diff, "--report", str(tmp_path / "r.json")]
         monkeypatch.setattr("sys.argv", argv)
         assert cli.main() == 0
+
+
+def clean_diff_of_exact_size(total_bytes: int) -> str:
+    """A parseable clean diff whose UTF-8 length is exactly ``total_bytes``.
+
+    The hunk counts (``-1,2 +1,2``) stay consistent: one padded context
+    line plus the ``-old``/``+new`` pair, so the text parses for any
+    padding width. ASCII-only, so ``len(text)`` equals the byte length.
+    """
+    prefix = (
+        "diff --git a/src/pad.py b/src/pad.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/src/pad.py\n"
+        "+++ b/src/pad.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " context"
+    )
+    suffix = "\n-old\n+new\n"
+    pad = total_bytes - len(prefix) - len(suffix)
+    assert pad >= 0
+    return prefix + "x" * pad + suffix
+
+
+class TestLibraryBoundary:
+    """Review fix: the library never exits and never prints on bad specs.
+
+    ``run_gate`` is library code: malformed ``--static`` specs raise a
+    ``GateArgumentError`` (a ``ValueError``) that the caller can catch —
+    not ``SystemExit`` (which only the CLI boundary, ``parse_arguments``
+    and ``main``, converts to the documented exit 2 with a stderr
+    message).
+    """
+
+    def test_run_gate_rejects_malformed_static_spec_with_value_error(self, tmp_path: Any) -> None:
+        with pytest.raises(cli.GateArgumentError) as excinfo:
+            cli.run_gate(
+                diff_path=write(tmp_path, "d.diff", clean_diff()),
+                static_paths=("ruff.json",),
+                report_path=str(tmp_path / "r.json"),
+                now=FIXED_NOW,
+            )
+        assert isinstance(excinfo.value, ValueError)
+
+    def test_run_gate_rejects_unknown_tool_with_value_error(self, tmp_path: Any) -> None:
+        with pytest.raises(cli.GateArgumentError):
+            cli.run_gate(
+                diff_path=write(tmp_path, "d.diff", clean_diff()),
+                static_paths=("flake8=f.json",),
+                report_path=str(tmp_path / "r.json"),
+                now=FIXED_NOW,
+            )
+
+    def test_run_gate_rejects_duplicate_tool_with_value_error(self, tmp_path: Any) -> None:
+        with pytest.raises(cli.GateArgumentError):
+            cli.run_gate(
+                diff_path=write(tmp_path, "d.diff", clean_diff()),
+                static_paths=("ruff=a.json", "ruff=b.json"),
+                report_path=str(tmp_path / "r.json"),
+                now=FIXED_NOW,
+            )
+
+    def test_run_gate_spec_error_prints_nothing_to_stderr(
+        self, tmp_path: Any, capsys: Any
+    ) -> None:
+        with pytest.raises(cli.GateArgumentError):
+            cli.run_gate(
+                diff_path=write(tmp_path, "d.diff", clean_diff()),
+                static_paths=("nope=f.json",),
+                report_path=str(tmp_path / "r.json"),
+                now=FIXED_NOW,
+            )
+        assert capsys.readouterr().err == ""
+
+    def test_parse_arguments_spec_error_reports_on_stderr(self, capsys: Any) -> None:
+        with pytest.raises(SystemExit) as excinfo:
+            cli.parse_arguments(["--diff", "d.txt", "--static", "ruff.json"])
+        assert excinfo.value.code == 2
+        assert capsys.readouterr().err.startswith("gate: error:")
+
+    def test_main_exits_two_on_bad_spec(self, tmp_path: Any, capsys: Any) -> None:
+        diff = write(tmp_path, "d.diff", clean_diff())
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main(["--diff", diff, "--static", "ruff.json"])
+        assert excinfo.value.code == 2
+        assert capsys.readouterr().err.startswith("gate: error:")
+
+
+class TestClockValidation:
+    """Review fix: naive clocks are a controlled error, never a traceback.
+
+    A naive ``datetime`` would otherwise crash deep inside ``StageResult``
+    construction with a pydantic ``ValidationError``, and ``astimezone``
+    would silently reinterpret it as local time, making ``run_id`` depend
+    on the machine's timezone.
+    """
+
+    def test_naive_now_is_rejected_as_a_value_error(self, tmp_path: Any) -> None:
+        with pytest.raises(cli.GateArgumentError):
+            cli.run_gate(
+                diff_path=write(tmp_path, "d.diff", clean_diff()),
+                static_paths=(),
+                report_path=str(tmp_path / "r.json"),
+                now=datetime(2026, 12, 19, 12, 0, 0),
+            )
+
+    def test_naive_now_is_rejected_before_any_file_io(self, tmp_path: Any) -> None:
+        # A missing diff file would otherwise map to an error stage; the
+        # clock error must surface first (entry validation ordering).
+        with pytest.raises(cli.GateArgumentError):
+            cli.run_gate(
+                diff_path=str(tmp_path / "missing.diff"),
+                static_paths=(),
+                report_path=str(tmp_path / "r.json"),
+                now=datetime(2026, 12, 19, 12, 0, 0),
+            )
+
+    def test_non_utc_aware_clock_converts_to_utc_run_id(self, tmp_path: Any) -> None:
+        five_east = timezone(timedelta(hours=5))
+        now = datetime(2026, 12, 19, 17, 0, 0, tzinfo=five_east)  # 12:00 UTC
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(),
+            report_path=str(tmp_path / "r.json"),
+            now=now,
+            stdout=False,
+        )
+        assert outcome == 0
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert document["run_id"] == "2026-12-19T12:00:00Z"
+
+
+class TestBoundedEvidenceReads:
+    """Review fixes: reads are bounded; taxonomy is preserved.
+
+    The whole-file ``read_text`` was an unbounded read: a hostile huge
+    evidence file was fully loaded (a ``MemoryError`` traceback) before
+    the stage's own 512 KiB byte limit could refuse it. Reads are now
+    capped at the stage's own limit for diffs and at a documented CLI
+    cap for static output, and the oversize mapping keeps each stage's
+    documented taxonomy: an oversized diff still emits the identical
+    GATE-DG-007 block signal (evidence hashed over the bounded head,
+    because that is what was actually inspected), and an oversized
+    static file maps to the stage's error outcome (needs_human).
+    """
+
+    def test_oversized_diff_file_blocks_with_byte_limit_signal(self, tmp_path: Any) -> None:
+        cap = diff_guard.DEFAULT_MAX_DIFF_BYTES
+        path = write(tmp_path, "big.diff", clean_diff_of_exact_size(cap + 1024))
+        outcome = cli.run_gate(
+            diff_path=path,
+            static_paths=(),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 1
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        stage = document["stage_results"][0]
+        assert stage["stage"] == "diff_guard"
+        assert stage["outcome"] == "failed"
+        finding = document["findings_by_stage"]["diff_guard"][0]
+        assert finding["rule_id"] == "GATE-DG-007"
+        assert finding["severity"] == "high"
+        assert finding["message"] == f"oversized diff: total {cap + 1024} bytes (limit {cap})"
+        assert document["verdict"]["decision"] == "block"
+
+    def test_oversized_diff_evidence_hash_covers_only_the_bounded_head(
+        self, tmp_path: Any
+    ) -> None:
+        cap = diff_guard.DEFAULT_MAX_DIFF_BYTES
+        path = write(tmp_path, "big.diff", clean_diff_of_exact_size(cap + 1024))
+        cli.run_gate(
+            diff_path=path,
+            static_paths=(),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        with open(path, "rb") as handle:
+            head = handle.read(cap + 1)
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        stage = document["stage_results"][0]
+        assert stage["evidence_hashes"] == [hashlib.sha256(head).hexdigest()]
+
+    def test_diff_file_exactly_at_cap_parses_normally(self, tmp_path: Any) -> None:
+        cap = diff_guard.DEFAULT_MAX_DIFF_BYTES
+        path = write(tmp_path, "edge.diff", clean_diff_of_exact_size(cap))
+        outcome = cli.run_gate(
+            diff_path=path,
+            static_paths=(),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 0
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert document["stage_results"][0]["outcome"] == "passed"
+
+    def test_oversized_static_file_maps_to_error_stage(self, tmp_path: Any) -> None:
+        cap = cli.MAX_STATIC_EVIDENCE_BYTES
+        path = write(tmp_path, "huge.json", "[]" + " " * cap)
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(f"ruff={path}",),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 2
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        stage = document["stage_results"][1]
+        assert stage["stage"] == "static_analysis_ruff"
+        assert stage["outcome"] == "error"
+        assert document["verdict"]["decision"] == "needs_human"
+
+    def test_static_file_exactly_at_cap_parses_normally(self, tmp_path: Any) -> None:
+        cap = cli.MAX_STATIC_EVIDENCE_BYTES
+        path = write(tmp_path, "edge.json", "[]" + " " * (cap - 2))
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(f"ruff={path}",),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 0
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert document["stage_results"][1]["outcome"] == "passed"
+
+    def test_invalid_utf8_diff_maps_to_error_stage(self, tmp_path: Any) -> None:
+        target = tmp_path / "bad.diff"
+        target.write_bytes(b"diff --git a/x.py b/x.py\nindex 1111111..2222222 100644\n\xff\xfe\n")
+        outcome = cli.run_gate(
+            diff_path=str(target),
+            static_paths=(),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 2
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        stage = document["stage_results"][0]
+        assert stage["stage"] == "diff_guard"
+        assert stage["outcome"] == "error"
+        assert document["verdict"]["decision"] == "needs_human"
+
+    def test_directory_as_diff_path_maps_to_error_stage(self, tmp_path: Any) -> None:
+        outcome = cli.run_gate(
+            diff_path=str(tmp_path),
+            static_paths=(),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 2
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        stage = document["stage_results"][0]
+        assert stage["stage"] == "diff_guard"
+        assert stage["outcome"] == "error"
+
+
+class TestReportWriteFailures:
+    """Review fix: report-write failures are a controlled exit, not a crash.
+
+    A directory target, a missing parent directory and the ``..`` path
+    policy all used to escape ``run_gate`` as an uncaught traceback. They
+    now map to a stderr message and exit 2 (needs_human): the run reached
+    a verdict but no evidence record was persisted, which is exactly a
+    human decision point.
+    """
+
+    def test_report_target_is_a_directory_returns_two(self, tmp_path: Any, capsys: Any) -> None:
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(),
+            report_path=str(tmp_path),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 2
+        assert "cannot write report" in capsys.readouterr().err
+
+    def test_report_path_with_parent_segment_returns_two(
+        self, tmp_path: Any, capsys: Any
+    ) -> None:
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(),
+            report_path=str(tmp_path / ".." / "escape.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 2
+        assert "cannot write report" in capsys.readouterr().err
+
+    def test_missing_report_parent_directory_returns_two(
+        self, tmp_path: Any, capsys: Any
+    ) -> None:
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(),
+            report_path=str(tmp_path / "no-such-dir" / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 2
+        assert "cannot write report" in capsys.readouterr().err
+
+
+class TestStaticStageAnchoring:
+    """Review fix: re-anchoring goes through full contract validation.
+
+    ``model_copy(update=...)`` bypasses every pydantic validator (digest
+    formats, invariants, strict types); the anchored ``StageResult`` must
+    be rebuilt through the constructor instead, carrying every field.
+    """
+
+    def test_anchoring_never_calls_model_copy(self, tmp_path: Any, monkeypatch: Any) -> None:
+        def boom(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("StageResult.model_copy must not be used by the CLI")
+
+        monkeypatch.setattr(StageResult, "model_copy", boom)
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(f"ruff={write(tmp_path, 'r.json', findings_ruff())}",),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 1
+
+    def test_anchored_stage_keeps_every_adapter_field(self, tmp_path: Any) -> None:
+        from gate_core import static_analysis
+
+        source = write(tmp_path, "ruff.json", findings_ruff())
+        output = (tmp_path / "ruff.json").read_text(encoding="utf-8")
+        adapter = static_analysis.run_static_analysis(
+            output, tool="ruff", started=FIXED_NOW, ended=FIXED_NOW
+        )
+        cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(f"ruff={source}",),
+            report_path=str(tmp_path / "report.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+        anchored = document["stage_results"][1]
+        expected = json.loads(adapter.stage_result.model_dump_json())
+        assert anchored == {**expected, "stage": "static_analysis_ruff"}
+
+
+class TestDigestSingleSourcing:
+    """Review fix: the diff-guard stage digest has one source of truth.
+
+    The CLI used to hand-roll the default-config digest JSON; any drift
+    between the two spellings would desynchronise error-stage digests
+    from real stage digests. The digest now comes from
+    ``diff_guard.config_digest()`` and the equality is pinned.
+    """
+
+    def test_diff_guard_exposes_public_config_digest(self) -> None:
+        digest = diff_guard.config_digest()
+        assert DIGEST_RE.fullmatch(digest) is not None
+        result = diff_guard.run_diff_guard(clean_diff(), started=FIXED_NOW, ended=FIXED_NOW)
+        assert digest == result.stage_result.stage_config_digest
+
+    def test_error_stage_digest_equals_real_stage_digest(self, tmp_path: Any) -> None:
+        cli.run_gate(
+            diff_path=str(tmp_path / "missing.diff"),
+            static_paths=(),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        stage = document["stage_results"][0]
+        assert stage["stage_config_digest"] == diff_guard.config_digest()
