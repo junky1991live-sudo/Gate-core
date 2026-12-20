@@ -33,7 +33,9 @@ import pytest
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 from gate_core.static_analysis import (
+    BANDIT_SEVERITY_MAP,
     DEFAULT_MAX_FINDINGS,
+    PYRIGHT_SEVERITY_MAP,
     RUFF_SEVERITY_MAP,
     STATIC_ANALYSIS_CONFIG_DIGEST,
     STATIC_ANALYSIS_STAGE_NAME,
@@ -734,7 +736,7 @@ class TestRealToolSamples:
           },
           "results": [
             {
-              "code": "3 def f(password):\\n4     eval(\\"1+1\\")\\n5     return password\\n",
+              "code": "3 def f(password):\\n4     eval(\"1+1\")\\n5     return password\\n",
               "col_offset": 4,
               "end_col_offset": 15,
               "filename": "./sample.py",
@@ -969,3 +971,31 @@ class TestParserHardening:
         ).replace("1", "1" * 5000, 1)
         with pytest.raises(StaticAnalysisParseError, match="malformed"):
             normalise_bandit_json(payload)
+
+
+class TestSeverityMapsReadOnly:
+    """Review fix: the severity mappings are shared read-only state.
+
+    RUFF/BANDIT/PYRIGHT_SEVERITY_MAP are module constants consulted on
+    every normalisation run; a runtime mutation of a plain dict would
+    corrupt every later run in-process. They are now read-only mappings,
+    and the documented tables are unchanged.
+    """
+
+    def test_severity_maps_reject_item_assignment(self) -> None:
+        for mapping in (RUFF_SEVERITY_MAP, BANDIT_SEVERITY_MAP, PYRIGHT_SEVERITY_MAP):
+            with pytest.raises(TypeError):
+                mapping["error"] = "critical"  # type: ignore[index]
+
+    def test_bandit_and_pyright_maps_keep_documented_tables(self) -> None:
+        assert BANDIT_SEVERITY_MAP == {
+            "UNDEFINED": "info",
+            "LOW": "info",
+            "MEDIUM": "medium",
+            "HIGH": "high",
+        }
+        assert PYRIGHT_SEVERITY_MAP == {
+            "error": "low",
+            "warning": "info",
+            "information": "info",
+        }
