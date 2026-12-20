@@ -28,11 +28,16 @@ RunReport invariants
   string (the CLI injects a UTC ISO-8601 timestamp); ``schema_version``
   is the pinned literal ``gate-report/1``.
 
-Model construction (Session 4.1 hardening carried forward)
-----------------------------------------------------------
+Model construction (Session 4.1 hardening carried forward; Session 5
+review round)
+-----------------------------------------------------------------------------
 ``model_construct`` validates exactly like ``__init__`` (see
 ``gate_core.verdict._ValidatedModel``), so no code path can produce an
-unvalidated ``RunReport``.
+unvalidated ``RunReport``. The Session 5 consolidated review round
+added the same guarantee for ``model_copy``: pydantic's default copies
+write ``update`` fields without any validation, so the override rebuilds
+through ``__init__`` and an update can never launder an empty ``run_id``
+or an unknown field into a built report.
 
 JSON shape
 ----------
@@ -40,24 +45,32 @@ JSON shape
 sorted keys, so the same run always serialises to the identical string —
 byte-identical reports for identical inputs, comparable by digest. The
 stage order is the run order; findings keep the order their stage
-produced; the verdict trace keeps its documented order.
+produced; the verdict trace keeps its documented order. ``started`` and
+``ended`` timestamps are aware-UTC and serialise with the ``Z`` suffix,
+so reports are comparable across machines and timezone settings.
 
 dump_report
 -----------
 Writes ``report_json`` text to the target path (UTF-8, newline-terminated)
-and returns the path. The target must be a bare file name or a relative
-sub-path without ``..`` segments (fail closed: a report path that
-escapes the caller's output area is a path-traversal vector). Parent
-directories are NOT created implicitly — the CLI passes a path in an
-existing directory.
+and returns the path. The target must not contain ``..`` segments and
+its final component must not be a symlink (the write opens with
+``O_NOFOLLOW``, so a ``gate-report.json`` swapped for a link cannot
+redirect the report outside the caller's output area); absolute
+caller-owned paths are accepted. Parent directories are NOT created
+implicitly — the CLI passes a path in an existing directory. Path-policy
+violations raise ``ValueError``; I/O failures raise ``OSError`` (the CLI
+maps both to a controlled needs_human exit).
 """
 
 from __future__ import annotations
 
+import copy
+import errno
 import json
+import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -131,9 +144,34 @@ class _ValidatedModel(BaseModel):
     @classmethod
     def model_construct(
         cls, _fields_set: set[str] | frozenset[str] | None = None, **values: Any
-    ) -> Any:
+    ) -> Self:
         _check_fields_set(_fields_set)
         return cls(**values)
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Validated copy: pydantic's default bypasses validation.
+
+        pydantic's ``model_copy`` writes ``update`` fields straight into
+        the instance without any validation, letting an empty ``run_id``
+        or an unknown field into a frozen, already-validated report. The
+        override rebuilds through ``__init__`` so every validator runs
+        again. Without ``update``, the already-validated frozen value is
+        its own copy; ``deep`` only deep-copies the nested mutable
+        containers (revalidation reconstructs them anyway).
+        """
+        if not update and not deep:
+            return self
+        base = copy.deepcopy(self) if deep else self
+        if not update:
+            return base
+        merged: dict[str, Any] = {name: getattr(base, name) for name in type(base).model_fields}
+        merged.update(update)
+        return type(base)(**merged)
 
 
 class RunReport(_ValidatedModel):
@@ -226,7 +264,11 @@ def build_report(
 
     findings: dict[str, tuple[Finding, ...]] = {}
     if findings_by_stage is not None:
-        items: Iterable[tuple[str, Iterable[Finding]]] = findings_by_stage.items()
+        # Snapshot the mapping's pairs BEFORE iterating the values: a
+        # value whose iteration mutates the mapping can neither raise
+        # mid-pass (RuntimeError) nor corrupt attribution — the report is
+        # built from exactly the pairs that existed at snapshot time.
+        items: list[tuple[str, Iterable[Finding]]] = list(findings_by_stage.items())
         for key, value in items:
             _check_not_str_bytes(key, value)
             entries = tuple(value)
@@ -268,13 +310,33 @@ def report_json(run: RunReport) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
+# Report writes open with O_NOFOLLOW where the platform provides it, so a
+# symlinked final component can never redirect the report elsewhere.
+_NOFOLLOW: int = getattr(os, "O_NOFOLLOW", 0)
+_ELOOP: int = getattr(errno, "ELOOP", 0)
+
+
 def dump_report(run: RunReport, target: Path | str) -> Path:
     """Write the report JSON to ``target``; return the path written.
 
-    Fail closed on ``..`` segments anywhere in the target path.
+    Fail closed on ``..`` segments anywhere in the target path and on a
+    symlinked final component (the write opens with ``O_NOFOLLOW`` and a
+    link is rejected, never followed). Absolute caller-owned paths are
+    accepted. Path-policy violations raise ``ValueError``; I/O failures
+    (missing parent directory, permissions, a directory target) raise
+    ``OSError`` for the caller — the CLI maps both to a controlled
+    needs_human exit.
     """
     path = Path(target)
     if ".." in path.parts:
         raise ValueError(f"report path must not contain '..' segments: {path}")
-    path.write_text(report_json(run) + "\n", encoding="utf-8")
+    payload = (report_json(run) + "\n").encode("utf-8")
+    try:
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _NOFOLLOW)
+    except OSError as exc:
+        if _ELOOP != 0 and exc.errno == _ELOOP:
+            raise ValueError(f"report path must not be a symlink: {path}") from exc
+        raise
+    with os.fdopen(handle, "wb") as stream:
+        stream.write(payload)
     return path

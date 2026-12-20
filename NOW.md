@@ -21,18 +21,36 @@ Last updated: 2026-12-19, M0 Session 5 (CLI + report) — under review.
   summary counts; hardened per the two Session 4.1 review rounds.
 - CLI: `src/gate_core/cli.py` (Session 5) — `gate --diff <path>
   [--static tool=path ...] [--report path] [--stdout]`. Reads evidence
-  files, runs every stage, maps malformed diff / malformed tool output /
-  unreadable files to `StageResult(outcome="error")` (closing the
+  files (bounded reads: diffs at Diff Guard's 512 KiB byte limit — an
+  oversized diff still blocks with the same `GATE-DG-007` signal — and
+  static-analysis output at the documented 8 MiB CLI cap), runs every
+  stage, maps malformed diff / malformed tool output / unreadable or
+  invalid-UTF-8 files to `StageResult(outcome="error")` (closing the
   Sessions 2-4 "future CLI" notes), renders the verdict, prints the
   trace with `--stdout` and exits 0 (pass) / 1 (block) / 2
-  (needs_human).
+  (needs_human); a report that cannot be written is a controlled
+  stderr message and exit 2, never a traceback. Hardened per the
+  Session 5 consolidated review round: library entry points raise
+  `GateArgumentError` (never `SystemExit`), naive clocks are rejected
+  up front, and the static stage re-anchor goes through full
+  `StageResult` validation.
 - Report writer: `src/gate_core/report.py` (Session 5) — a frozen
   `RunReport` model (schema `gate-report/1`) plus deterministic compact
   sorted-key JSON serialisation (`report_json`, `dump_report`), closing
-  the deferred "report writing" note.
-- Tests: 540 tests across contracts, Diff Guard, static analysis,
+  the deferred "report writing" note. Hardened per the Session 5
+  consolidated review round: `model_copy` validates like `__init__`
+  (report and verdict models), the findings mapping is snapshotted
+  before iteration, and the write refuses `..` segments and symlinked
+  targets (`O_NOFOLLOW`).
+- Shared-state hardening (Session 5 review round): the severity
+  mappings and `DECISION_STRICTNESS` are read-only mappings now, and the
+  Diff Guard byte-limit signal and stage-config digest are exported
+  from the stage module (`oversized_diff_result`, `config_digest`) so
+  the CLI never re-derives them.
+- Tests: 582 tests across contracts, Diff Guard, static analysis,
   verdict, report and CLI — each session's tests written before its
-  implementation (red -> green).
+  implementation (red -> green), including the 42 tests of the Session 5
+  consolidated review round.
 - Tooling: uv project with exact version pins and a committed `uv.lock`,
   ruff, pyright (strict), pytest, hypothesis, bandit, pre-commit,
   devcontainer; console script `gate` registered in `pyproject.toml`.

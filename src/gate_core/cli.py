@@ -7,7 +7,10 @@ analysis adapter, render the verdict, write the JSON run report and
 print the human-readable decision trace to stdout. No network, no LLM,
 no tool execution — the caller runs the tools and hands Gate their
 output, exactly as the Session 3 brief fixed. The clock is injected
-(``now``) so runs are deterministic and testable.
+(``now``) so runs are deterministic and testable, and must be
+timezone-aware: a naive clock is rejected up front with a controlled
+``GateArgumentError`` instead of crashing inside contract construction
+or being silently reinterpreted as local time.
 
 This module closes the recorded future-CLI notes:
 
@@ -30,8 +33,27 @@ Interface
 Each ``--static`` value is ``tool=path`` with tool one of ruff, bandit,
 pyright; a tool may appear at most once (the stage names embed the tool,
 and a duplicate would launder one tool's evidence under another). The
-report defaults to ``gate-report.json`` in the current directory.
-``--stdout`` additionally prints the full decision trace.
+report defaults to ``gate-report.json`` in the current directory and
+must not contain ``..`` segments or a symlinked final component (the
+report writer refuses both). ``--stdout`` additionally prints the full
+decision trace.
+
+Bounded evidence reads
+----------------------
+Every evidence file is read through a bounded read (at most one byte
+over the stage's limit): a hostile oversized file is never fully loaded
+into memory, so no run can be memory-exhausted by a fake evidence file.
+Diff evidence is capped at Diff Guard's own ``DEFAULT_MAX_DIFF_BYTES``
+(the stage's documented byte limit) and static-analysis evidence at the
+documented CLI cap ``MAX_STATIC_EVIDENCE_BYTES``. A diff file over the
+byte limit emits exactly the stage's own GATE-DG-007 block signal (via
+``diff_guard.oversized_diff_result``: same rule, message and evidence
+event the in-stage check produces, with the evidence hash covering the
+bounded head actually inspected) — the block taxonomy is preserved, not
+downgraded to an error. A static file over the CLI cap maps to that
+stage's error outcome (needs_human): the CLI cannot normalise evidence
+it refuses to load, and the adapter's own entry-count limit still
+applies underneath.
 
 Stage naming
 ------------
@@ -45,10 +67,13 @@ mandatory), so an absent stage can never pass silently.
 Error mapping (fail closed)
 ---------------------------
 A malformed diff, a malformed tool output, an unreadable or missing
-evidence file, or a directory passed where a file was expected all map
-to a ``StageResult(outcome="error")`` for that stage — never a crash,
-never a skipped stage. The error stage carries the same digests as the
-real stage would (``stage_config_digest`` from the stage module,
+evidence file, an invalid-UTF-8 file, or a directory passed where a file
+was expected all map to a ``StageResult(outcome="error")`` for that
+stage — never a crash, never a skipped stage. The error stage carries
+the same digests as the real stage would (``stage_config_digest``
+sourced from the stage module itself — ``diff_guard.config_digest()`` /
+``static_analysis.STATIC_ANALYSIS_CONFIG_DIGEST``, a single spelling
+that cannot drift from the real stage's digest — and
 ``runtime_config_digest`` over the CLI's own error config), and
 ``evidence_hashes`` contains the sha256 of the error text (UTF-8,
 surrogate-safe: unencodable text is hashed over its surrogatepass
@@ -56,11 +81,26 @@ encoding so hostile input still produces stable evidence). The verdict
 engine then treats error outcomes as needs_human (required stage
 errored), which is exactly the documented contract.
 
+Library boundary
+----------------
+``run_gate`` and ``parse_arguments`` are library-callable: malformed
+``--static`` specs and naive clocks raise ``GateArgumentError`` (a
+``ValueError``) — never ``SystemExit``, never a stderr print. Only the
+CLI boundary converts it: ``parse_arguments``/``main`` print
+``gate: error: ...`` to stderr and exit 2 (the argparse convention).
+A report that cannot be written (missing parent directory, permission
+denied, directory target, ``..`` or symlinked path) is a controlled
+needs_human outcome too: the run prints ``gate: error: cannot write
+report ...`` to stderr and exits 2 — a verdict whose evidence record
+could not be persisted is exactly a human decision point, and a
+traceback would be the crash the fail-closed contract forbids.
+
 Exit codes
 ----------
 0 = pass, 1 = block, 2 = needs_human (mirrors the verdict; anything
 else would invite callers to script against an unstable convention).
-Argument errors exit 2 via argparse before any stage runs.
+Argument errors exit 2 via argparse before any stage runs, and a failed
+report write also exits 2 (needs_human), as documented above.
 
 Out of M0 scope (documented decision): running the tools, capturing
 exit codes/stderr (the caller supplies ``tool=path`` files; the adapter
@@ -72,17 +112,33 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
+from typing import Any, NoReturn
 
 from gate_core import diff_guard, static_analysis
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
-from gate_core.diff_guard import DiffGuardConfig
 from gate_core.report import build_report, dump_report
 from gate_core.verdict import render_verdict
 
 DEFAULT_REPORT: str = "gate-report.json"
+
+#: Bounded read cap for static-analysis evidence files (bytes). The
+#: adapter deliberately carries no raw byte-size limit (its entry-count
+#: limit bounds the parsing work), but the CLI still refuses to load an
+#: unbounded file into memory: a hostile multi-gigabyte "tool output"
+#: maps to that stage's error outcome instead of exhausting memory.
+MAX_STATIC_EVIDENCE_BYTES: int = 8 * 1024 * 1024
+
+
+class GateArgumentError(ValueError):
+    """Raised on invalid CLI arguments or argument-like inputs.
+
+    Carried by ``run_gate`` and ``parse_arguments`` as a plain
+    ``ValueError`` (library callers catch or propagate it); only the CLI
+    boundary converts it into the documented stderr message and exit 2.
+    """
 
 
 def _decision_status(decision: str) -> int:
@@ -113,30 +169,35 @@ class _Arguments:
 
 
 def _parse_static_specs(values: list[str]) -> list[tuple[str, str]]:
-    """Validate ``tool=path`` specs; return (tool, path) pairs in order."""
+    """Validate ``tool=path`` specs; return (tool, path) pairs in order.
+
+    Raises ``GateArgumentError`` (never ``SystemExit``): this is shared
+    validation, usable from both the library entry point and the CLI
+    boundary.
+    """
     specs: list[tuple[str, str]] = []
     seen: set[str] = set()
     for value in values:
         tool, separator, path = value.partition("=")
         if not separator:
-            _usage_error(
+            raise GateArgumentError(
                 f"--static expects tool=path (one of {', '.join(_STATIC_TOOLS)}): {value!r}"
             )
         if tool not in _STATIC_TOOLS:
-            _usage_error(
+            raise GateArgumentError(
                 f"unknown static analysis tool {tool!r} "
                 f"(expected one of {', '.join(_STATIC_TOOLS)})"
             )
         if tool in seen:
-            _usage_error(f"duplicate --static tool: {tool}")
+            raise GateArgumentError(f"duplicate --static tool: {tool}")
         if not path:
-            _usage_error(f"--static {tool}= requires a path")
+            raise GateArgumentError(f"--static {tool}= requires a path")
         seen.add(tool)
         specs.append((tool, path))
     return specs
 
 
-def _usage_error(message: str) -> None:
+def _usage_error(message: str) -> NoReturn:
     """Print a usage error to stderr and exit 2 (the argparse convention)."""
     print(f"gate: error: {message}", file=sys.stderr)
     raise SystemExit(2)
@@ -172,16 +233,43 @@ def parse_arguments(argv: list[str]) -> _Arguments:
         help="print the full decision trace to stdout",
     )
     args = parser.parse_args(argv)
-    _parse_static_specs(args.static)
+    try:
+        _parse_static_specs(args.static)
+    except GateArgumentError as exc:
+        _usage_error(str(exc))
     return _Arguments(args)
 
 
-def _read_evidence(path: str) -> str:
-    """Read one evidence file, failing closed on anything unusual."""
-    target = Path(path)
-    if target.is_dir():
-        raise IsADirectoryError(f"is a directory: {path}")
-    return target.read_text(encoding="utf-8")
+class _EvidenceTooLargeError(Exception):
+    """Internal: an evidence file exceeded the bounded read cap."""
+
+    def __init__(self, path: str, total_bytes: int, head_bytes: bytes) -> None:
+        self.path = path
+        self.total_bytes = total_bytes
+        self.head_bytes = head_bytes
+        super().__init__(f"evidence file exceeds the read cap: {path}: {total_bytes} bytes")
+
+
+def _read_evidence(path: str, *, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes + 1`` bytes of one evidence file (bounded).
+
+    A file at or under the cap is returned whole; a file over the cap
+    raises ``_EvidenceTooLargeError`` carrying the honest on-disk size
+    (``os.fstat`` of the open handle — exact for regular files; the
+    capped length itself when a device reports a smaller, meaningless
+    size) plus the bounded head actually read, so the caller can emit
+    the stage's own size signal and hash exactly what was inspected,
+    without ever loading the whole file. Anything unreadable raises
+    ``OSError`` (missing file, directory, permissions).
+    """
+    with open(path, "rb") as handle:
+        data = handle.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            size = os.fstat(handle.fileno()).st_size
+            if size < len(data):
+                size = len(data)
+            raise _EvidenceTooLargeError(path=path, total_bytes=int(size), head_bytes=data)
+    return data
 
 
 def _error_evidence_hash(message: str) -> str:
@@ -225,16 +313,9 @@ def _error_runtime_digest(message: str) -> str:
     return "sha256:" + hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _diff_guard_default_digest() -> str:
-    """sha256 over the canonical default DiffGuardConfig JSON (stage digest)."""
-    config = DiffGuardConfig()
-    payload = (
-        f'{{"max_diff_bytes":{config.max_diff_bytes},"max_file_changes":{config.max_file_changes}}}'
-    )
-    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-_DIFF_GUARD_DEFAULT_DIGEST: str = _diff_guard_default_digest()
+#: Stage-config digest the real Diff Guard stage carries (single
+#: spelling, imported from the stage module — never re-derived here).
+_DIFF_GUARD_DEFAULT_DIGEST: str = diff_guard.config_digest()
 
 _STATIC_CONFIG_DIGEST: str = static_analysis.STATIC_ANALYSIS_CONFIG_DIGEST
 
@@ -265,6 +346,20 @@ def _run_diff_stage(
     return result.stage_result, result.findings, result.events
 
 
+def _anchor_stage_result(result: StageResult, stage: str) -> StageResult:
+    """Re-anchor the adapter's fixed stage name to ``static_analysis_<tool>``.
+
+    Rebuilt through the ``StageResult`` constructor — never
+    ``model_copy(update=...)", which bypasses every pydantic validator
+    (digest formats, strict types, the ``ended >= started`` invariant)
+    and so could only be trusted if the update were already known valid.
+    Every other field is carried over unchanged.
+    """
+    fields: dict[str, Any] = {name: getattr(result, name) for name in type(result).model_fields}
+    fields["stage"] = stage
+    return StageResult(**fields)
+
+
 def _run_static_stage(
     tool: str,
     output: str,
@@ -277,11 +372,12 @@ def _run_static_stage(
 ]:
     """Run one static analysis stage, mapping failures to error results.
 
-    The adapter emits the fixed stage name ``static_analysis``; the CLI
-    re-anchors the StageResult to ``static_analysis_<tool>`` so each
+    The adapter emits the fixed stage name ``static_analysis``; the
+    re-anchored StageResult carries ``static_analysis_<tool>`` so each
     tool's evidence stays a distinct stage for the verdict engine (one
     stage per tool: a merged stage could hide one tool's error behind
-    another's findings). Every other field is carried over unchanged.
+    another's findings). Every other field is carried over unchanged,
+    through full validation.
     """
     stage = f"static_analysis_{tool}"
     try:
@@ -304,14 +400,36 @@ def _run_static_stage(
             (),
             (),
         )
-    anchored = result.stage_result.model_copy(update={"stage": stage})
+    anchored = _anchor_stage_result(result.stage_result, stage)
     return anchored, result.findings, result.events
 
 
 def _iso_utc(now: datetime) -> str:
-    """Canonical UTC ISO-8601 run id: ``YYYY-MM-DDTHH:MM:SSZ``."""
+    """Canonical UTC ISO-8601 run id: ``YYYY-MM-DDTHH:MM:SSZ``.
+
+    ``now`` must be timezone-aware (``run_gate`` rejects naive clocks at
+    entry): ``astimezone`` on a naive clock would silently reinterpret it
+    in the machine's local timezone and make the run id machine-dependent.
+    """
     stamp = now.astimezone(UTC)
     return stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _validated_clock(now: datetime | None) -> datetime:
+    """The run clock: injected (must be aware) or the real UTC now.
+
+    A naive ``datetime`` would crash deep inside ``StageResult``
+    construction with a pydantic ``ValidationError`` and be silently
+    reinterpreted as local time by ``astimezone`` — rejected up front
+    with the documented ``GateArgumentError`` instead.
+    """
+    if now is None:
+        return datetime.now(tz=UTC)
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise GateArgumentError(
+            f"now must be a timezone-aware datetime, got a naive one: {now.isoformat()!r}"
+        )
+    return now
 
 
 def run_gate(
@@ -326,9 +444,15 @@ def run_gate(
 
     Every stage failure is contained: the stage reports ``error`` and
     the run continues, so one broken evidence file can never hide
-    another stage's findings. The exit code mirrors the verdict.
+    another stage's findings. Evidence reads are bounded; an oversized
+    diff still blocks with the stage's own byte-limit signal. The exit
+    code mirrors the verdict, and a report that cannot be written maps
+    to exit 2 (needs_human) with a stderr message — never a traceback.
+    Raises ``GateArgumentError`` (a ``ValueError``) for malformed
+    ``--static`` specs or a naive ``now``; it never raises
+    ``SystemExit`` and never prints for spec errors itself.
     """
-    started = now if now is not None else datetime.now(tz=UTC)
+    started = _validated_clock(now)
     specs = _parse_static_specs(list(static_paths))
     ended = started
 
@@ -338,7 +462,19 @@ def run_gate(
 
     diff_text: str
     try:
-        diff_text = _read_evidence(diff_path)
+        diff_text = _read_evidence(
+            diff_path, max_bytes=diff_guard.DEFAULT_MAX_DIFF_BYTES
+        ).decode("utf-8")
+    except _EvidenceTooLargeError as exc:
+        oversized = diff_guard.oversized_diff_result(
+            exc.total_bytes,
+            evidence_hashes=(hashlib.sha256(exc.head_bytes).hexdigest(),),
+            started=started,
+            ended=ended,
+        )
+        stages.append(oversized.stage_result)
+        findings_by_stage[oversized.stage_result.stage] = oversized.findings
+        events.extend(oversized.events)
     except (OSError, UnicodeError) as exc:
         message = f"diff_guard: {type(exc).__name__}: {exc}"
         stages.append(
@@ -361,7 +497,25 @@ def run_gate(
         stage = f"static_analysis_{tool}"
         output: str
         try:
-            output = _read_evidence(path)
+            output = _read_evidence(
+                path, max_bytes=MAX_STATIC_EVIDENCE_BYTES
+            ).decode("utf-8")
+        except _EvidenceTooLargeError as exc:
+            message = (
+                f"{stage}: evidence file exceeds the CLI read cap: "
+                f"{exc.total_bytes} bytes (limit {MAX_STATIC_EVIDENCE_BYTES})"
+            )
+            stages.append(
+                _error_stage(
+                    stage=stage,
+                    message=message,
+                    stage_config_digest=_STATIC_CONFIG_DIGEST,
+                    started=started,
+                    ended=ended,
+                )
+            )
+            findings_by_stage[stage] = ()
+            continue
         except (OSError, UnicodeError) as exc:
             message = f"{stage}: {type(exc).__name__}: {exc}"
             stages.append(
@@ -392,7 +546,11 @@ def run_gate(
         findings_by_stage=findings_by_stage,
         integrity_events=events,
     )
-    dump_report(run, report_path)
+    try:
+        dump_report(run, report_path)
+    except (OSError, ValueError) as exc:
+        print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
+        return 2
     if stdout:
         print(f"gate: decision={verdict.decision}", file=sys.stdout)
         for line in verdict.decision_trace:
@@ -403,12 +561,15 @@ def run_gate(
 def main(argv: list[str] | None = None) -> int:
     """Console entry point; returns the process exit code."""
     arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
-    return run_gate(
-        diff_path=arguments.diff,
-        static_paths=arguments.static,
-        report_path=arguments.report,
-        stdout=arguments.stdout,
-    )
+    try:
+        return run_gate(
+            diff_path=arguments.diff,
+            static_paths=arguments.static,
+            report_path=arguments.report,
+            stdout=arguments.stdout,
+        )
+    except GateArgumentError as exc:
+        _usage_error(str(exc))
 
 
 if __name__ == "__main__":  # pragma: no cover
