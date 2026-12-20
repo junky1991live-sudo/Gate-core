@@ -736,7 +736,7 @@ class TestRealToolSamples:
           },
           "results": [
             {
-              "code": "3 def f(password):\\n4     eval(\"1+1\")\\n5     return password\\n",
+              "code": "3 def f(password):\\n4     eval(\\"1+1\\")\\n5     return password\\n",
               "col_offset": 4,
               "end_col_offset": 15,
               "filename": "./sample.py",
