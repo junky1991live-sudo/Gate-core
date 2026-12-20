@@ -45,6 +45,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from gate_core import diff_guard
 from gate_core.contracts import Finding
 from gate_core.diff_guard import (
     DiffGuardConfig,
@@ -1885,3 +1886,82 @@ class TestProperties:
         )
         with pytest.raises(DiffParseError):
             parse_unified_diff(diff)
+
+
+def padded_clean_diff(total_bytes: int) -> str:
+    """A parseable clean diff whose UTF-8 length is exactly ``total_bytes``.
+
+    One ordinary file, one padded context line, one ``-old``/``+new``
+    pair: the only hard signal such a diff can carry at any size is the
+    GATE-DG-007 byte-limit finding.
+    """
+    prefix = (
+        "diff --git a/src/pad.py b/src/pad.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/src/pad.py\n"
+        "+++ b/src/pad.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " context"
+    )
+    suffix = "\n-old\n+new\n"
+    pad = total_bytes - len(prefix) - len(suffix)
+    assert pad >= 0
+    return prefix + "x" * pad + suffix
+
+
+class TestOversizedDiffResult:
+    """Review fix: the byte-limit signal has one implementation.
+
+    ``oversized_diff_result`` emits exactly the GATE-DG-007 finding, event
+    and stage digests that ``run_diff_guard`` produces when its in-stage
+    byte check fires, so the Session 5 CLI can map an oversized bounded
+    read to the identical block signal without loading the whole file.
+    Fail closed on a ``total_bytes`` that does not exceed the limit.
+    """
+
+    def test_helper_matches_the_in_stage_byte_limit_signal(self) -> None:
+        cap = diff_guard.DEFAULT_MAX_DIFF_BYTES
+        text = padded_clean_diff(cap + 1024)
+        full = run_diff_guard(text, started=START, ended=END)
+        assert [f.rule_id for f in full.findings] == ["GATE-DG-007"]
+        helper = diff_guard.oversized_diff_result(cap + 1024, started=START, ended=END)
+        assert helper.findings == full.findings
+        assert helper.events == full.events
+        assert helper.stage_result.outcome == "failed"
+        assert helper.stage_result.stage == "diff_guard"
+        assert helper.stage_result.stage_config_digest == full.stage_result.stage_config_digest
+        assert helper.stage_result.runtime_config_digest == full.stage_result.runtime_config_digest
+
+    def test_helper_rejects_total_at_or_under_the_limit(self) -> None:
+        cap = diff_guard.DEFAULT_MAX_DIFF_BYTES
+        with pytest.raises(ValueError):
+            diff_guard.oversized_diff_result(cap)
+        with pytest.raises(ValueError):
+            diff_guard.oversized_diff_result(1)
+        with pytest.raises(ValueError):
+            diff_guard.oversized_diff_result(0)
+
+    def test_helper_honours_a_custom_config_limit(self) -> None:
+        config = DiffGuardConfig(max_diff_bytes=10)
+        helper = diff_guard.oversized_diff_result(11, config=config, started=START, ended=END)
+        assert helper.findings[0].rule_id == "GATE-DG-007"
+        assert "limit 10" in helper.findings[0].message
+        assert helper.stage_result.runtime_config_digest == full_runtime_digest(config)
+
+    def test_helper_carries_the_caller_supplied_evidence_hashes(self) -> None:
+        head = b"bounded head bytes"
+        hashes = (hashlib.sha256(head).hexdigest(),)
+        helper = diff_guard.oversized_diff_result(
+            diff_guard.DEFAULT_MAX_DIFF_BYTES + 1,
+            evidence_hashes=hashes,
+            started=START,
+            ended=END,
+        )
+        assert helper.stage_result.evidence_hashes == hashes
+
+
+def full_runtime_digest(config: DiffGuardConfig) -> str:
+    """Runtime digest a real run with this config would carry."""
+    diff = added_file("src/app.py", "@@ -0,0 +1 @@\n+line")
+    probe = run_diff_guard(diff, config=config, started=START, ended=END)
+    return probe.stage_result.runtime_config_digest
