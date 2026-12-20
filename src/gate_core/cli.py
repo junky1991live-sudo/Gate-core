@@ -350,7 +350,7 @@ def _anchor_stage_result(result: StageResult, stage: str) -> StageResult:
     """Re-anchor the adapter's fixed stage name to ``static_analysis_<tool>``.
 
     Rebuilt through the ``StageResult`` constructor — never
-    ``model_copy(update=...)", which bypasses every pydantic validator
+    ``model_copy(update=...)``, which bypasses every pydantic validator
     (digest formats, strict types, the ``ended >= started`` invariant)
     and so could only be trusted if the update were already known valid.
     Every other field is carried over unchanged.
