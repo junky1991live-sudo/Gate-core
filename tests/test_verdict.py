@@ -1043,3 +1043,52 @@ class TestFieldsSetFrozenset:
         }
         with pytest.raises(TypeError, match="set or frozenset of field names or None"):
             verdict.Verdict.model_construct(bad_fields_set, **values)
+
+
+class TestDecisionStrictnessReadOnly:
+    """Review fix: the strictness table is shared read-only state.
+
+    ``DECISION_STRICTNESS`` is a module constant consulted by every
+    verdict render; a mutable dict could be corrupted by one caller and
+    silently change every later run's ranking. It is now a read-only
+    mapping, and the documented table is unchanged.
+    """
+
+    def test_decision_strictness_rejects_item_assignment(self) -> None:
+        with pytest.raises(TypeError):
+            verdict.DECISION_STRICTNESS["pass"] = 99  # type: ignore[index]
+
+    def test_decision_strictness_keeps_documented_table(self) -> None:
+        assert verdict.DECISION_STRICTNESS == {"pass": 0, "needs_human": 1, "block": 2}
+
+
+class TestModelCopyFailClosed:
+    """Review fix: ``model_copy`` never bypasses validation on the models.
+
+    pydantic's default ``model_copy`` writes ``update`` fields into the
+    instance without validation, letting an unknown decision or a wrong
+    type into a frozen verdict — exactly the laundering the hardened
+    ``model_construct`` already prevents. The override rebuilds through
+    ``__init__``.
+    """
+
+    def test_verdict_model_copy_update_is_validated(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        with pytest.raises((TypeError, ValueError)):
+            result.model_copy(update={"decision": "nonsense"})
+
+    def test_summary_model_copy_update_is_validated(self) -> None:
+        summary = make_summary()
+        with pytest.raises((TypeError, ValueError)):
+            summary.model_copy(update={"total_stages": "many"})
+
+    def test_verdict_model_copy_valid_update_round_trips(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        clone = result.model_copy(update={"decision": "needs_human"})
+        assert clone.decision == "needs_human"
+        assert clone.summary == result.summary
+        assert clone.decision_trace == result.decision_trace
+
+    def test_verdict_model_copy_without_update_returns_valid_value(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        assert result.model_copy() == result
