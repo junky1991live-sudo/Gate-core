@@ -1,7 +1,7 @@
 """Tests for the M0 Session 4 verdict engine.
 
 Written BEFORE the implementation (test-first rule in AGENTS.md): the first
-run of this suite is red (missing module ``gate_core.verdict``), then green
+run of this suite was red (missing module ``gate_core.verdict``), then green
 after ``src/gate_core/verdict.py`` is implemented.
 
 The module is imported as ``from gate_core import verdict`` and used
@@ -1154,27 +1154,25 @@ class TestRound2SnapshotItemsRobustness:
         mapping: dict[str, Any] = {}
         stages = [make_stage_result(), make_stage_result(stage="tests")]
 
-        class MutationOnIteration(tuple):  # type: ignore[type-arg]
+        class MutationOnIteration(tuple[Any, ...]):
             """A Sequence whose iteration pops a sibling key."""
 
-            _pending_pops: ClassVar[list[tuple[dict[str, Any], str]]] = []
+            pending_pops: ClassVar[list[tuple[dict[str, Any], str]]] = []
 
-            def __new__(cls, items: tuple[Any, ...]) -> "MutationOnIteration":
+            def __new__(cls, items: tuple[Any, ...]) -> MutationOnIteration:
                 return super().__new__(cls, items)
 
-            def __iter__(self) -> Any:
-                parent, victim = self._pending_pops.pop(0)
+            def __iter__(self) -> Iterator[Any]:
+                parent, victim = self.pending_pops.pop(0)
                 parent.pop(victim, None)
                 return super().__iter__()
 
-        MutationOnIteration._pending_pops.clear()
+        MutationOnIteration.pending_pops.clear()
         mapping["lint"] = MutationOnIteration((finding,))
         mapping["tests"] = MutationOnIteration(())
-        MutationOnIteration._pending_pops.extend([(mapping, "tests"), (mapping, "lint")])
+        MutationOnIteration.pending_pops.extend([(mapping, "tests"), (mapping, "lint")])
 
         result = verdict.render_verdict(stages, ("lint", "tests"), mapping)
         assert result.summary.hard_findings == 1
         assert result.summary.total_stages == 2
-        assert "findings attributed to unknown stage" not in "\n".join(
-            result.decision_trace
-        )
+        assert "findings attributed to unknown stage" not in "\n".join(result.decision_trace)
