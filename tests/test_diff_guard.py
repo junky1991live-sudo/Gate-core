@@ -10,7 +10,7 @@ BOTH sides, non-canonical paths (``//``, ``./`` segments, trailing
 tab/whitespace/control characters), empty and bare ``diff --git``
 sections failing closed, secret-like directory components
 (``secrets/``, ``.aws/``), ``Binary files ... differ`` path validation and
-contradiction rejection, splitting the diff on ``\n`` only, contradictory
+contradiction rejection, splitting the diff on ``\\n`` only, contradictory
 change markers raising, ``.github/actions/**`` as workflow, and the
 documented case-insensitive / any-depth policy for pyproject.toml and
 uv.lock. The pre-fix run was red on exactly the new expectations; the
