@@ -36,8 +36,9 @@ Run: ``uv run pytest``
 from __future__ import annotations
 
 import hashlib
+import json
 import re
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -129,7 +130,7 @@ def deleted_file(path: str, hunk: str) -> str:
         "deleted file mode 100644\n"
         "index 1111111..0000000\n"
         f"--- a/{path}\n"
-        "+++ /dev/null\n"
+        f"+++ /dev/null\n"
         f"{hunk}\n"
     )
 
@@ -851,7 +852,7 @@ class TestParseUnifiedDiff:
             "diff --git a/assets/logo.png b/assets/logo.png\n"
             "GIT binary patch\n"
             "literal 10\n"
-            "zcmZQzKWFyIw\x00\n"
+            "zcmZQzKWFyIwQ\x00\n"
             "\n"
         )
         with pytest.raises(DiffParseError, match="non-printable"):
@@ -1965,3 +1966,57 @@ def full_runtime_digest(config: DiffGuardConfig) -> str:
     diff = added_file("src/app.py", "@@ -0,0 +1 @@\n+line")
     probe = run_diff_guard(diff, config=config, started=START, ended=END)
     return probe.stage_result.runtime_config_digest
+
+
+# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+
+
+class TestRound2ClassSignalsReadOnly:
+    """Review fix (round 2, note 4): the module-level signal table is read-only.
+
+    ``_CLASS_SIGNALS`` was the last plain ``dict`` shared constant: an
+    in-process caller could rewrite the rule ids, kinds, severities or
+    messages every later run consults. The hardening the verdict engine
+    (``DECISION_STRICTNESS``) and the static adapter (severity maps)
+    already carry must cover it too.
+    """
+
+    def test_class_signals_mapping_rejects_mutation(self) -> None:
+        with pytest.raises(TypeError):
+            diff_guard._CLASS_SIGNALS["other"] = ("GATE-X", "x", "high", "m")  # type: ignore[assignment,index]
+
+    def test_class_signals_still_drive_the_documented_rules(self) -> None:
+        diff = added_file("pyproject.toml", "@@ -0,0 +1 @@\n+\"\"")
+        result = run_diff_guard(diff, started=START, ended=END)
+        assert result.findings[0].rule_id == "GATE-DG-003"
+        assert result.findings[0].severity == "high"
+
+
+class TestRound2ConfigDigestCoverage:
+    """Review pin (round 2, note 18): the config digest covers every field.
+
+    ``DiffGuardConfig`` carries exactly two limits; each must participate
+    in the digest (no omission) and the payload must be canonical JSON —
+    sorted keys, compact separators — so no ordering or whitespace
+    ambiguity can produce the same digest for different configs.
+    """
+
+    def test_every_config_field_participates_in_the_digest(self) -> None:
+        base = DiffGuardConfig()
+        for field in ("max_file_changes", "max_diff_bytes"):
+            bumped = replace(base, **{field: getattr(base, field) + 1})
+            assert diff_guard.config_digest(bumped) != diff_guard.config_digest(base)
+
+    def test_digest_is_canonical_sorted_compact_json(self) -> None:
+        config = DiffGuardConfig()
+        payload = json.dumps(
+            {
+                "max_diff_bytes": config.max_diff_bytes,
+                "max_file_changes": config.max_file_changes,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        assert diff_guard.config_digest() == (
+            "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        )
