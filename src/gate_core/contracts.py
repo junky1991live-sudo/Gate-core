@@ -13,12 +13,26 @@ Digest formats (documented interpretation of the Session 1 spec):
   the literal ``sha256:`` prefix followed by 64 lowercase hex characters.
 - ``evidence_hashes`` entries and ``IntegrityEvent.evidence_hash``:
   bare 64 lowercase hex characters (a sha256 hexdigest).
+
+Model construction (Session 5 round-2 review hardening)
+-------------------------------------------------------
+Like the verdict and report models, the contracts cannot be constructed
+or copied unvalidated: ``model_construct`` validates exactly like
+``__init__``, and ``model_copy(update=...)`` rebuilds through
+``__init__`` instead of writing the update fields into the frozen
+instance without validation (pydantic's default would launder an empty
+``stage``, a bogus ``outcome`` or an out-of-range ``line`` past every
+validator — and the CLI/adapter pipeline feeds these models to the
+report, the wire format itself).
 """
 
 from __future__ import annotations
 
+import copy
 import re
-from typing import Literal, Self
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import Any, Literal, Self, cast
 
 from pydantic import (
     AwareDatetime,
@@ -34,7 +48,68 @@ _SHA256_HEX: re.Pattern[str] = re.compile(r"[0-9a-f]{64}")
 _WINDOWS_DRIVE: re.Pattern[str] = re.compile(r"[A-Za-z]:")
 
 
-class StageResult(BaseModel):
+def _check_fields_set(value: object) -> None:
+    """Fail closed on a ``_fields_set`` that is neither None nor a set.
+
+    The declared ``set[str] | frozenset[str] | None`` parameter type is
+    trusted statically; dynamically-typed callers can still pass anything,
+    so the runtime check takes the value as plain ``object`` (the same
+    discipline as the verdict engine).
+    """
+    if value is not None and not isinstance(value, (set, frozenset)):
+        raise TypeError(
+            f"_fields_set must be a set or frozenset of field names or None, "
+            f"not {type(value).__name__}"
+        )
+
+
+class _ValidatedModel(BaseModel):
+    """Shared base for the contract models: construction never skips validation.
+
+    pydantic's default ``model_construct`` bypasses validation and its
+    default ``model_copy(update=...)`` writes the update fields straight
+    into the frozen instance without any validation — either would let
+    invalid data past the digest-format validators, the strict types and
+    the cross-field invariants. The overrides make every construction
+    path validate exactly like ``__init__`` (local copy by design: each
+    module keeps its own private hardening base, like ``verdict`` and
+    ``report`` do; no cross-module private imports).
+    """
+
+    @classmethod
+    def model_construct(
+        cls, _fields_set: set[str] | frozenset[str] | None = None, **values: Any
+    ) -> Self:
+        _check_fields_set(_fields_set)
+        return cls(**values)
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Validated copy: pydantic's default bypasses validation.
+
+        pydantic's ``model_copy`` writes ``update`` fields straight into
+        the instance without any validation, letting an empty ``stage``
+        or a bogus ``outcome`` into a frozen, already-validated contract
+        object. The override rebuilds through ``__init__`` so every
+        validator runs again. Without ``update``, the already-validated
+        frozen value is its own copy; ``deep`` only deep-copies the
+        nested mutable containers.
+        """
+        if not update and not deep:
+            return self
+        base = copy.deepcopy(self) if deep else self
+        if not update:
+            return base
+        merged: dict[str, Any] = {name: getattr(base, name) for name in type(base).model_fields}
+        merged.update(update)
+        return type(base)(**merged)
+
+
+class StageResult(_ValidatedModel):
     """Outcome of one verification stage run.
 
     Invariants (enforced after field validation):
@@ -55,6 +130,40 @@ class StageResult(BaseModel):
     evidence_hashes: tuple[str, ...] = ()
     started: AwareDatetime | None = None
     ended: AwareDatetime | None = None
+
+    @field_validator("evidence_hashes", mode="before")
+    @classmethod
+    def _refreeze_evidence_hashes(cls, value: object) -> object:
+        """Re-freeze a materialised JSON array into the model's tuple.
+
+        Python-mode validators higher up the report tree materialise
+        nested JSON into Python shapes; the round-2 report reload needs
+        the array-as-list form accepted here and re-frozen. This is the
+        one shape conversion permitted (Session 5 round-2 review): every
+        element is still strict-validated (string, sha256 hex) — no
+        value coercion of any kind.
+        """
+        if isinstance(value, list):
+            return tuple(cast("Sequence[str]", value))
+        return value
+
+    @field_validator("started", "ended", mode="before")
+    @classmethod
+    def _parse_wire_datetimes(cls, value: object) -> object:
+        """Accept the ISO-8601 wire form for a materialised JSON datetime.
+
+        Raw JSON input already parses ISO-8601 strings for
+        ``AwareDatetime`` in strict mode; a materialised reload hands the
+        same wire string to this validator as a Python ``str``, so it is
+        parsed here instead (malformed strings still raise — nothing is
+        coerced silently). Non-string values pass through untouched.
+        """
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value)
+            except ValueError as exc:
+                raise ValueError(f"invalid ISO-8601 datetime: {value!r}") from exc
+        return value
 
     @field_validator("tool_digest")
     @classmethod
@@ -92,7 +201,7 @@ class StageResult(BaseModel):
         return self
 
 
-class Finding(BaseModel):
+class Finding(_ValidatedModel):
     """A single issue reported by an analysis stage.
 
     ``path`` must be a relative path without parent-directory (``..``)
@@ -124,7 +233,7 @@ class Finding(BaseModel):
         return value
 
 
-class IntegrityEvent(BaseModel):
+class IntegrityEvent(_ValidatedModel):
     """An integrity-relevant event emitted during a Gate run.
 
     ``event_class`` is named that way (not ``class``) because ``class`` is a
