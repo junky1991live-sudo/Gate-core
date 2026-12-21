@@ -31,6 +31,7 @@ from typing import Any, cast
 
 import pytest
 
+from gate_core import static_analysis
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 from gate_core.static_analysis import (
     BANDIT_SEVERITY_MAP,
@@ -472,7 +473,7 @@ class TestPyrightNormalisation:
         # One diagnostic but the summary claims zero errors: tampering.
         with pytest.raises(StaticAnalysisParseError, match="summary"):
             normalise_pyright_json(
-                pyright_json([pyright_diagnostic()], pyright_summary(errorCount=0))
+                pyright_json([pyright_diagnostic()]), pyright_summary(errorCount=0)
             )
 
     def test_missing_summary_raises(self) -> None:
@@ -736,7 +737,7 @@ class TestRealToolSamples:
           },
           "results": [
             {
-              "code": "3 def f(password):\\n4     eval(\\"1+1\\")\\n5     return password\\n",
+              "code": "3 def f(password):\\n4     eval(\"1+1\")\\n5     return password\\n",
               "col_offset": 4,
               "end_col_offset": 15,
               "filename": "./sample.py",
@@ -767,7 +768,7 @@ class TestRealToolSamples:
             {
               "file": "typed.py",
               "severity": "error",
-              "message": "Type \\"Literal['a']\\" is not assignable to declared type \\"int\\"",
+              "message": "Type \"Literal['a']\" is not assignable to declared type \"int\"",
               "range": {"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 12}},
               "rule": "reportAssignmentType"
             }
@@ -999,3 +1000,27 @@ class TestSeverityMapsReadOnly:
             "warning": "info",
             "information": "info",
         }
+
+
+# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+
+
+class TestRound2ModuleDocstringAccuracy:
+    """Review fix (round 2, note 10): the module docstring matches reality.
+
+    The input-format paragraph claimed exit codes are "out of M0
+    scope" while the module takes and cross-checks a caller-supplied
+    ``tool_exit_code`` — a docstring claiming behaviour is absent when
+    it exists. The paragraph must describe the opt-in cross-check
+    exactly as implemented.
+    """
+
+    def test_input_paragraph_no_longer_claims_exit_codes_are_out_of_scope(self) -> None:
+        doc = static_analysis.__doc__ or ""
+        normalized = " ".join(doc.split())
+        assert "exit codes and stdout+stderr interleaving are out of M0 scope" not in normalized
+
+    def test_input_paragraph_documents_the_tool_exit_code_cross_check(self) -> None:
+        doc = static_analysis.__doc__ or ""
+        paragraph = doc[doc.index("Supported tools and input formats"):doc.index("Parsing is fail-closed")]
+        assert "tool_exit_code" in paragraph
