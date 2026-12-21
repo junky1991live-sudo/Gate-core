@@ -10,7 +10,7 @@ BOTH sides, non-canonical paths (``//``, ``./`` segments, trailing
 tab/whitespace/control characters), empty and bare ``diff --git``
 sections failing closed, secret-like directory components
 (``secrets/``, ``.aws/``), ``Binary files ... differ`` path validation and
-contradiction rejection, splitting the diff on ``\\n`` only, contradictory
+contradiction rejection, splitting the diff on ``\n`` only, contradictory
 change markers raising, ``.github/actions/**`` as workflow, and the
 documented case-insensitive / any-depth policy for pyproject.toml and
 uv.lock. The pre-fix run was red on exactly the new expectations; the
@@ -1986,7 +1986,7 @@ class TestRound2ClassSignalsReadOnly:
             diff_guard._CLASS_SIGNALS["other"] = ("GATE-X", "x", "high", "m")  # type: ignore[assignment,index]
 
     def test_class_signals_still_drive_the_documented_rules(self) -> None:
-        diff = added_file("pyproject.toml", "@@ -0,0 +1 @@\n+\"\"")
+        diff = added_file("pyproject.toml", '@@ -0,0 +1 @@\n+""')
         result = run_diff_guard(diff, started=START, ended=END)
         assert result.findings[0].rule_id == "GATE-DG-003"
         assert result.findings[0].severity == "high"
