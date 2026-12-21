@@ -10,7 +10,11 @@ output, exactly as the Session 3 brief fixed. The clock is injected
 (``now``) so runs are deterministic and testable, and must be
 timezone-aware: a naive clock is rejected up front with a controlled
 ``GateArgumentError`` instead of crashing inside contract construction
-or being silently reinterpreted as local time.
+or being silently reinterpreted as local time; the validated clock is
+normalised to UTC once, at entry, so the run id and every stage
+timestamp carry one canonical form, and a clock near ``datetime``
+min/max whose conversion overflows is the same controlled argument
+error (Session 5 round-2 hardening).
 
 This module closes the recorded future-CLI notes:
 
@@ -34,8 +38,9 @@ Each ``--static`` value is ``tool=path`` with tool one of ruff, bandit,
 pyright; a tool may appear at most once (the stage names embed the tool,
 and a duplicate would launder one tool's evidence under another). The
 report defaults to ``gate-report.json`` in the current directory and
-must not contain ``..`` segments or a symlinked final component (the
-report writer refuses both). ``--stdout`` additionally prints the full
+must not contain ``..`` segments, a NUL byte, or a symlinked component —
+the report writer refuses all of them and writes atomically (Session 5
+round-2 hardening). ``--stdout`` additionally prints the full
 decision trace.
 
 Bounded evidence reads
@@ -43,6 +48,12 @@ Bounded evidence reads
 Every evidence file is read through a bounded read (at most one byte
 over the stage's limit): a hostile oversized file is never fully loaded
 into memory, so no run can be memory-exhausted by a fake evidence file.
+Round-2 path discipline: a NUL byte in the path, a symlinked parent
+directory and non-regular files (FIFOs would hang the run on ``open``;
+directories and devices misbehave) are rejected with a controlled
+``OSError`` that maps to that stage's error outcome — never a crash, a
+hang or a redirected read. A final-component symlink to a regular file
+remains legitimate evidence.
 Diff evidence is capped at Diff Guard's own ``DEFAULT_MAX_DIFF_BYTES``
 (the stage's documented byte limit) and static-analysis evidence at the
 documented CLI cap ``MAX_STATIC_EVIDENCE_BYTES``. A diff file over the
@@ -113,8 +124,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import stat
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NoReturn
 
 from gate_core import diff_guard, static_analysis
@@ -204,7 +217,30 @@ def _usage_error(message: str) -> NoReturn:
 
 
 def parse_arguments(argv: list[str]) -> _Arguments:
-    """Parse and validate the CLI arguments (exit 2 on any error)."""
+    """Parse and validate the CLI arguments; exit 2 on any error.
+
+    Arguments:
+
+    - ``--diff PATH`` (required): a file holding the git unified diff
+      under review.
+    - ``--static TOOL=PATH`` (repeatable, at most once per tool):
+      static-analysis output file; TOOL must be one of ruff, bandit or
+      pyright; a malformed spec or a duplicate tool is rejected.
+    - ``--report PATH``: path for the JSON run report, default
+      ``gate-report.json`` in the current directory. The path must not
+      contain ``..`` segments, a NUL byte, or a symlinked component
+      (the writer rejects all three).
+    - ``--stdout``: additionally print the decision line and the full
+      decision trace to stdout (diagnostics always go to stderr).
+
+    Exit behaviour and error mapping: any argument error prints
+    ``gate: error: ...`` to stderr and exits 2 (the argparse
+    convention: argparse's own parse errors and this module's spec
+    validation both exit 2; a spec error from ``run_gate`` raises
+    ``GateArgumentError`` — a ``ValueError`` — for library callers,
+    and only this boundary converts it to the stderr message and
+    ``SystemExit(2)``).
+    """
     parser = argparse.ArgumentParser(
         prog="gate",
         description="Gate: verify agent-produced evidence locally (M0).",
@@ -250,8 +286,17 @@ class _EvidenceTooLargeError(Exception):
         super().__init__(f"evidence file exceeds the read cap: {path}: {total_bytes} bytes")
 
 
+class _EvidencePathError(OSError):
+    """An evidence path that must never be opened (controlled, fail closed).
+
+    A subtype of ``OSError`` so the existing error mapping — an unreadable
+    evidence file becomes that stage's ``error`` outcome — catches these
+    path rejections exactly like a missing or unreadable file.
+    """
+
+
 def _read_evidence(path: str, *, max_bytes: int) -> bytes:
-    """Read at most ``max_bytes + 1`` bytes of one evidence file (bounded).
+    """Read at most ``max_bytes + 1`` bytes of one REGULAR evidence file.
 
     A file at or under the cap is returned whole; a file over the cap
     raises ``_EvidenceTooLargeError`` carrying the honest on-disk size
@@ -261,14 +306,43 @@ def _read_evidence(path: str, *, max_bytes: int) -> bytes:
     the stage's own size signal and hash exactly what was inspected,
     without ever loading the whole file. Anything unreadable raises
     ``OSError`` (missing file, directory, permissions).
+
+    Round-2 path discipline (fail closed, never hang): a NUL byte in the
+    path, a symlinked parent directory (which would redirect the read
+    outside the intended tree) and non-regular files are rejected up
+    front — a FIFO would otherwise hang the run forever on ``open``, a
+    directory or device misbehaves, and a NUL would crash the run with
+    an uncaught ``ValueError``. The regular-file check re-runs on the
+    open handle (``fstat`` after a non-blocking open), so a file swapped
+    for a FIFO between the check and the open cannot hang the run
+    either. A final-component symlink to a regular file remains
+    legitimate evidence.
     """
-    with open(path, "rb") as handle:
-        data = handle.read(max_bytes + 1)
+    if "\x00" in path:
+        raise _EvidencePathError(f"evidence path contains a NUL byte: {path!r}")
+    for parent in Path(path).parents:
+        if parent.is_symlink():
+            raise _EvidencePathError(f"evidence path traverses a symlinked directory: {parent}")
+    info = os.stat(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise _EvidencePathError(f"evidence path is not a regular file: {path}")
+    handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    stream: Any = None
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise _EvidencePathError(f"evidence path is not a regular file: {path}")
+        stream = os.fdopen(handle, "rb")
+        data = stream.read(max_bytes + 1)
         if len(data) > max_bytes:
-            size = os.fstat(handle.fileno()).st_size
+            size = os.fstat(stream.fileno()).st_size
             if size < len(data):
                 size = len(data)
             raise _EvidenceTooLargeError(path=path, total_bytes=int(size), head_bytes=data)
+    finally:
+        if stream is None:
+            os.close(handle)
+        else:
+            stream.close()
     return data
 
 
@@ -421,7 +495,13 @@ def _validated_clock(now: datetime | None) -> datetime:
     A naive ``datetime`` would crash deep inside ``StageResult``
     construction with a pydantic ``ValidationError`` and be silently
     reinterpreted as local time by ``astimezone`` — rejected up front
-    with the documented ``GateArgumentError`` instead.
+    with the documented ``GateArgumentError`` instead. Round-2
+    hardening: the clock is normalised to UTC HERE, so every timestamp
+    the run emits — the run id and every stage's ``started``/``ended``
+    — carries one canonical UTC form, and an aware clock near
+    ``datetime.min``/``max`` whose UTC conversion overflows is the same
+    controlled ``GateArgumentError`` BEFORE any work, not an uncaught
+    ``OverflowError`` after the stages have run.
     """
     if now is None:
         return datetime.now(tz=UTC)
@@ -429,7 +509,12 @@ def _validated_clock(now: datetime | None) -> datetime:
         raise GateArgumentError(
             f"now must be a timezone-aware datetime, got a naive one: {now.isoformat()!r}"
         )
-    return now
+    try:
+        return now.astimezone(UTC)
+    except (OverflowError, ValueError) as exc:
+        raise GateArgumentError(
+            f"now cannot be represented in UTC ({type(exc).__name__}: {exc}): {now.isoformat()!r}"
+        ) from exc
 
 
 def run_gate(
@@ -462,9 +547,9 @@ def run_gate(
 
     diff_text: str
     try:
-        diff_text = _read_evidence(
-            diff_path, max_bytes=diff_guard.DEFAULT_MAX_DIFF_BYTES
-        ).decode("utf-8")
+        diff_text = _read_evidence(diff_path, max_bytes=diff_guard.DEFAULT_MAX_DIFF_BYTES).decode(
+            "utf-8"
+        )
     except _EvidenceTooLargeError as exc:
         oversized = diff_guard.oversized_diff_result(
             exc.total_bytes,
@@ -497,9 +582,7 @@ def run_gate(
         stage = f"static_analysis_{tool}"
         output: str
         try:
-            output = _read_evidence(
-                path, max_bytes=MAX_STATIC_EVIDENCE_BYTES
-            ).decode("utf-8")
+            output = _read_evidence(path, max_bytes=MAX_STATIC_EVIDENCE_BYTES).decode("utf-8")
         except _EvidenceTooLargeError as exc:
             message = (
                 f"{stage}: evidence file exceeds the CLI read cap: "
