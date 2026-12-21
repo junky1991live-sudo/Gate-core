@@ -37,10 +37,13 @@ unvalidated ``RunReport``. The Session 5 consolidated review round
 added the same guarantee for ``model_copy``: pydantic's default copies
 write ``update`` fields without any validation, so the override rebuilds
 through ``__init__`` and an update can never launder an empty ``run_id``
-or an unknown field into a built report.
+or an unknown field into a built report. The round-2 review added the
+read-only exposure: ``findings_by_stage`` refuses mutation after the
+build, so no caller can add a ghost stage or strip findings past the
+orphan-attribution invariant.
 
-JSON shape
-----------
+JSON shape and reload (Session 5 round-2 review)
+--------------------------------------------------
 ``report_json`` emits compact JSON (``separators=(",", ":")``) with
 sorted keys, so the same run always serialises to the identical string —
 byte-identical reports for identical inputs, comparable by digest. The
@@ -48,31 +51,42 @@ stage order is the run order; findings keep the order their stage
 produced; the verdict trace keeps its documented order. ``started`` and
 ``ended`` timestamps are aware-UTC and serialise with the ``Z`` suffix,
 so reports are comparable across machines and timezone settings.
+``RunReport.model_validate_json`` accepts exactly this serialised form
+(round-2 review fix): the reload is lossless — the reloaded report
+re-serialises to the identical string — and validated; tampered JSON
+(wrong types, extra or missing fields, findings for stages that did
+not run, a foreign schema version) is rejected with pydantic's
+``ValidationError`` under strict mode: no silent coercion, ever.
 
 dump_report
 -----------
 Writes ``report_json`` text to the target path (UTF-8, newline-terminated)
-and returns the path. The target must not contain ``..`` segments and
-its final component must not be a symlink (the write opens with
-``O_NOFOLLOW``, so a ``gate-report.json`` swapped for a link cannot
-redirect the report outside the caller's output area); absolute
-caller-owned paths are accepted. Parent directories are NOT created
-implicitly — the CLI passes a path in an existing directory. Path-policy
-violations raise ``ValueError``; I/O failures raise ``OSError`` (the CLI
-maps both to a controlled needs_human exit).
+and returns the path. The target must not contain ``..`` segments, a NUL
+byte, a symlinked final component, or a symlinked parent directory —
+every component is checked, not just the last, so the write can never
+be redirected outside the caller's output area. The write is atomic: the
+payload goes to a private temporary file in the target's directory
+(mode ``0o600``, fsynced) and is renamed over the target, so a failed
+write leaves the previous report intact, never a partial file, and a
+hardlinked or symlinked target is replaced, never written through.
+Absolute caller-owned paths are accepted. Parent directories are NOT
+created implicitly — the CLI passes a path in an existing directory.
+Path-policy violations raise ``ValueError``; I/O failures raise
+``OSError`` (the CLI maps both to a controlled needs_human exit).
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
-import errno
 import json
 import os
+import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any, Literal, Self, cast
+from typing import Any, Literal, Self, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 from gate_core.verdict import Verdict
@@ -81,6 +95,40 @@ SchemaVersion = Literal["gate-report/1"]
 
 #: Pinned report schema identifier. Bump on any breaking shape change.
 SCHEMA_VERSION: SchemaVersion = "gate-report/1"
+
+_FindingsValue = TypeVar("_FindingsValue")
+
+
+class _ReadOnlyMapping(dict[str, _FindingsValue]):
+    """A dict that refuses every mutation (read-only exposure).
+
+    ``RunReport.findings_by_stage`` is rendered evidence: mutating it
+    after the build would bypass the orphan-attribution invariant and
+    change what a later serialisation reports. A ``dict`` subclass (not
+    a ``MappingProxyType`` field value) keeps pydantic serialisation,
+    strict validation, plain-dict equality and ``copy.deepcopy``
+    working; ``__reduce__`` reconstructs copies through the constructor,
+    so no mutator is ever needed.
+    """
+
+    __slots__ = ()
+
+    def _immutable(self, *args: object, **kwargs: object) -> None:
+        raise TypeError("the report findings mapping is read-only")
+
+    __setitem__ = _immutable  # type: ignore[assignment]
+    __delitem__ = _immutable  # type: ignore[assignment]
+    clear = _immutable  # type: ignore[assignment]
+    pop = _immutable  # type: ignore[assignment, misc]
+    popitem = _immutable  # type: ignore[assignment, misc]
+    setdefault = _immutable  # type: ignore[misc]
+    update = _immutable  # type: ignore[misc]
+    __ior__ = _immutable  # type: ignore[misc, assignment]
+
+    def __reduce__(
+        self,
+    ) -> tuple[type[_ReadOnlyMapping[_FindingsValue]], tuple[dict[str, _FindingsValue]]]:
+        return (self.__class__, (dict(self),))
 
 
 def _check_stage_result(index: int, value: object) -> None:
@@ -193,50 +241,101 @@ class RunReport(_ValidatedModel):
     findings_by_stage: dict[str, tuple[Finding, ...]]
     integrity_events: tuple[IntegrityEvent, ...]
 
-    @model_validator(mode="before")
+    @field_validator("stage_results", mode="before")
     @classmethod
-    def _check_contract_types(cls, data: object) -> object:
-        if not isinstance(data, dict):
-            return data
-        container = cast("dict[str, Any]", data)
-        raw_stages: Any = container.get("stage_results")
-        if isinstance(raw_stages, (list, tuple)):
-            stages_list: list[Any] = cast("list[Any]", raw_stages)
-            for index, value in enumerate(stages_list):
-                if not isinstance(value, StageResult):
+    def _check_stage_entries(cls, value: object) -> object:
+        """Contract types for direct construction; arrays re-frozen for JSON.
+
+        Direct construction must pass contract instances (``TypeError`` on
+        anything else, as documented). The JSON reload path (round-2 review
+        fix) hands this validator plain dicts in a materialised list —
+        exactly what ``model_validate_json`` produces once a Python-mode
+        validator touches the field — and pydantic validates each entry
+        with the model's own strict rules right after, so accepting dicts
+        here cannot launder a wrong type. A materialised list is the one
+        shape conversion permitted (arrays re-freeze into the model's
+        tuples); every value stays strict-checked.
+        """
+        if isinstance(value, (list, tuple)):
+            entries: list[object] | tuple[object] = cast("list[object] | tuple[object]", value)
+            for index, entry in enumerate(entries):
+                if not isinstance(entry, (StageResult, dict)):
                     raise TypeError(
-                        f"stage_results[{index}] must be a StageResult, got {type(value).__name__}"
+                        f"stage_results[{index}] must be a StageResult, got {type(entry).__name__}"
                     )
-        raw_findings: Any = container.get("findings_by_stage")
-        if isinstance(raw_findings, dict):
-            findings_map: dict[Any, Any] = cast("dict[Any, Any]", raw_findings)
-            stage_names = {
-                value.stage
-                for value in cast("list[Any]", raw_stages or [])
-                if isinstance(value, StageResult)
-            }
-            for key, entries in findings_map.items():
+            if isinstance(entries, list):
+                return tuple(entries)
+        return cast("object", value)
+
+    @field_validator("findings_by_stage", mode="before")
+    @classmethod
+    def _check_finding_entries(cls, value: object) -> object:
+        """Contract findings for direct construction; arrays re-frozen.
+
+        The same discipline as ``stage_results``: instances or JSON
+        objects only (``TypeError`` otherwise), and materialised lists
+        re-freeze into tuples for the strict validation that follows.
+        """
+        if isinstance(value, dict):
+            mapping: dict[object, object] = cast("dict[object, object]", value)
+            rebuilt: dict[Any, object] = {}
+            for key, entries in mapping.items():
                 if isinstance(entries, (list, tuple)):
-                    for index, value in enumerate(cast("list[Any]", entries)):
-                        if not isinstance(value, Finding):
+                    bundle: list[object] | tuple[object] = cast(
+                        "list[object] | tuple[object]", entries
+                    )
+                    for index, entry in enumerate(bundle):
+                        if not isinstance(entry, (Finding, dict)):
                             raise TypeError(
                                 f"findings_by_stage[{key!r}][{index}] must be a Finding, "
-                                f"got {type(value).__name__}"
+                                f"got {type(entry).__name__}"
                             )
-            orphans = sorted(set(findings_map) - stage_names)
-            if orphans:
-                raise ValueError(
-                    f"findings_by_stage names stages not present in stage_results: {orphans}"
-                )
-        raw_events: Any = container.get("integrity_events")
-        if isinstance(raw_events, (list, tuple)):
-            for index, value in enumerate(cast("list[Any]", raw_events)):
-                if not isinstance(value, IntegrityEvent):
+                    rebuilt[key] = tuple(bundle) if isinstance(bundle, list) else bundle
+                else:
+                    rebuilt[key] = entries
+            return rebuilt
+        return value
+
+    @field_validator("integrity_events", mode="before")
+    @classmethod
+    def _check_event_entries(cls, value: object) -> object:
+        """Contract events for direct construction; arrays re-frozen."""
+        if isinstance(value, (list, tuple)):
+            events: list[object] | tuple[object] = cast("list[object] | tuple[object]", value)
+            for index, entry in enumerate(events):
+                if not isinstance(entry, (IntegrityEvent, dict)):
                     raise TypeError(
                         f"integrity_events[{index}] must be an IntegrityEvent, "
-                        f"got {type(value).__name__}"
+                        f"got {type(entry).__name__}"
                     )
-        return container
+            if isinstance(events, list):
+                return tuple(events)
+        return cast("object", value)
+
+    @model_validator(mode="after")
+    def _check_attribution_and_wrap(self) -> Self:
+        """Orphan findings are bookkeeping corruption; exposure is read-only.
+
+        Runs after field validation, so every stage result is a validated
+        ``StageResult`` — instances and JSON-loaded objects alike — and
+        the orphan check sees the real attribution. The findings mapping
+        is then wrapped read-only (round-2 review): no caller can add a
+        ghost stage or strip findings past this invariant.
+        """
+        stage_names = {result.stage for result in self.stage_results}
+        orphans = sorted(set(self.findings_by_stage) - stage_names)
+        if orphans:
+            raise ValueError(
+                f"findings_by_stage names stages not present in stage_results: {orphans}"
+            )
+        findings = self.findings_by_stage
+        if not isinstance(findings, _ReadOnlyMapping):
+            object.__setattr__(
+                self,
+                "findings_by_stage",
+                _ReadOnlyMapping[tuple[Finding, ...]](findings),
+            )
+        return self
 
 
 def build_report(
@@ -310,33 +409,60 @@ def report_json(run: RunReport) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
-# Report writes open with O_NOFOLLOW where the platform provides it, so a
-# symlinked final component can never redirect the report elsewhere.
-_NOFOLLOW: int = getattr(os, "O_NOFOLLOW", 0)
-_ELOOP: int = getattr(errno, "ELOOP", 0)
+# Report writes are atomic: the payload goes to a temporary file in the
+# target's own directory (created private, mode 0o600) and is renamed
+# over the target, so a failure never truncates the previous report and
+# a symlinked or hardlinked target is replaced, never followed.
+_REPORT_MODE: int = 0o600
+
+
+def _reject_symlinked_parents(path: Path) -> None:
+    """Fail closed on a symlinked parent component (any depth)."""
+    for parent in path.parents:
+        if parent.is_symlink():
+            raise ValueError(f"report path must not traverse a symlinked directory: {parent}")
 
 
 def dump_report(run: RunReport, target: Path | str) -> Path:
-    """Write the report JSON to ``target``; return the path written.
+    """Write the report JSON to ``target`` atomically; return the path.
 
-    Fail closed on ``..`` segments anywhere in the target path and on a
-    symlinked final component (the write opens with ``O_NOFOLLOW`` and a
-    link is rejected, never followed). Absolute caller-owned paths are
-    accepted. Path-policy violations raise ``ValueError``; I/O failures
-    (missing parent directory, permissions, a directory target) raise
-    ``OSError`` for the caller — the CLI maps both to a controlled
-    needs_human exit.
+    Fail closed on ``..`` segments, a NUL byte, a symlinked final
+    component, and a symlinked parent component at any depth (the write
+    can never be redirected outside the caller's output area). The write
+    is atomic — private temporary file (mode ``0o600``) in the target's
+    directory, fsync, then ``os.replace`` — so a failed write leaves the
+    previous report intact and no partial file, and a hardlinked target
+    is replaced rather than clobbered through the shared inode.
+    Absolute caller-owned paths are accepted. Path-policy violations
+    raise ``ValueError``; I/O failures (missing parent directory,
+    permissions, a directory target) raise ``OSError`` for the caller —
+    the CLI maps both to a controlled needs_human exit.
     """
     path = Path(target)
+    if "\x00" in str(path):
+        raise ValueError(f"report path must not contain a NUL byte: {path}")
     if ".." in path.parts:
         raise ValueError(f"report path must not contain '..' segments: {path}")
+    if path.is_symlink():
+        raise ValueError(f"report path must not be a symlink: {path}")
+    _reject_symlinked_parents(path)
     payload = (report_json(run) + "\n").encode("utf-8")
+    handle, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".gate-report-", suffix=".tmp")
+    temp_path = Path(temp_name)
+    fd_open = True
     try:
-        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _NOFOLLOW)
-    except OSError as exc:
-        if _ELOOP != 0 and exc.errno == _ELOOP:
-            raise ValueError(f"report path must not be a symlink: {path}") from exc
+        os.fchmod(handle, _REPORT_MODE)
+        with os.fdopen(handle, "wb") as stream:
+            fd_open = False  # the stream owns (and closes) the descriptor now
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, path)
+    except BaseException:
+        if fd_open:
+            with contextlib.suppress(OSError):
+                os.close(handle)
+        with contextlib.suppress(OSError):
+            temp_path.unlink()
         raise
-    with os.fdopen(handle, "wb") as stream:
-        stream.write(payload)
     return path
