@@ -1,7 +1,7 @@
 """Tests for the M0 Session 5 report writer.
 
 Written BEFORE the implementation (test-first rule in AGENTS.md): the
-first run of this suite is red (missing module ``gate_core.report``),
+first run of this suite was red (missing module ``gate_core.report``),
 then green after ``src/gate_core/report.py`` is implemented.
 
 Session 5 scope (CLI/report): a frozen ``RunReport`` model carrying the
@@ -28,6 +28,8 @@ Run: ``uv run pytest``
 from __future__ import annotations
 
 import json
+import os
+import stat
 from datetime import UTC, datetime
 from typing import Any
 
@@ -443,3 +445,221 @@ class TestReportJsonTimestamps:
         text = report.report_json(run)
         assert '"started":"2026-12-19T12:00:00Z"' in text
         assert '"ended":"2026-12-19T12:00:00Z"' in text
+
+
+# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+
+
+class TestRound2ReadOnlyFindingsExposure:
+    """Review fix (round 2, note 3): the report findings mapping is read-only.
+
+    ``RunReport.findings_by_stage`` was a plain ``dict``: mutating it
+    after the build (adding a ghost stage, say) changed the serialised
+    report and bypassed the orphan-attribution invariant. The built
+    report must expose an immutable mapping.
+    """
+
+    @staticmethod
+    def _run() -> report.RunReport:
+        stage = make_stage_result()
+        return report.build_report(
+            run_id=UTC_RUN_ID,
+            verdict=make_verdict([stage]),
+            stage_results=[stage],
+            findings_by_stage={"diff_guard": [make_finding()]},
+            integrity_events=[make_event()],
+        )
+
+    def test_findings_mapping_rejects_mutation(self) -> None:
+        run = self._run()
+        with pytest.raises(TypeError):
+            run.findings_by_stage["ghost"] = ()  # type: ignore[index]
+        with pytest.raises(TypeError):
+            run.findings_by_stage.pop("diff_guard")  # type: ignore[misc]
+
+    def test_mutation_attempt_cannot_change_the_serialised_report(self) -> None:
+        run = self._run()
+        before = report.report_json(run)
+        with pytest.raises(TypeError):
+            run.findings_by_stage["ghost"] = ()  # type: ignore[index]
+        assert report.report_json(run) == before
+
+    def test_findings_mapping_still_reads_like_a_plain_dict(self) -> None:
+        run = self._run()
+        assert run.findings_by_stage == {"diff_guard": (make_finding(),)}
+        assert dict(run.findings_by_stage) == run.findings_by_stage
+
+
+class TestRound2AtomicDumpReport:
+    """Review fix (round 2, note 9): atomic, mode-pinned, hardlink-safe writes.
+
+    ``dump_report`` opened the target with ``O_TRUNC``: a failed rewrite
+    destroyed the previous report mid-write, the mode was umask-dependent,
+    and a hardlinked target was clobbered through the shared inode. The
+    write must go through a temporary file + atomic rename, with an
+    explicit private file mode, leaving the prior report intact on
+    failure and never writing through links.
+    """
+
+    @staticmethod
+    def _run(run_id: str = "2026-12-19T12:00:00+00:00") -> report.RunReport:
+        stage = make_stage_result()
+        return report.build_report(
+            run_id=run_id,
+            verdict=make_verdict([stage]),
+            stage_results=[stage],
+            findings_by_stage=None,
+            integrity_events=None,
+        )
+
+    def test_report_file_mode_is_private_regardless_of_umask(self, tmp_path: Any) -> None:
+        for umask in (0o000, 0o077):
+            target = tmp_path / f"mode-{umask:o}.json"
+            old_umask = os.umask(umask)
+            try:
+                report.dump_report(self._run(), target)
+            finally:
+                os.umask(old_umask)
+            assert stat.S_IMODE(os.stat(target).st_mode) == 0o600, f"umask {umask:o}"
+
+    def test_failed_rename_leaves_prior_report_intact_and_no_litter(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        target = tmp_path / "report.json"
+        report.dump_report(self._run("first-run"), target)
+        before = target.read_text(encoding="utf-8")
+
+        def boom(*args: Any, **kwargs: Any) -> None:
+            raise OSError("simulated failure before the rename")
+
+        monkeypatch.setattr(report.os, "replace", boom)
+        with pytest.raises(OSError):
+            report.dump_report(self._run("second-run"), target)
+        monkeypatch.undo()
+        assert target.read_text(encoding="utf-8") == before
+        assert [entry.name for entry in tmp_path.iterdir()] == ["report.json"]
+
+    def test_hardlinked_report_target_is_never_clobbered(self, tmp_path: Any) -> None:
+        outside = tmp_path / "outside.json"
+        outside.write_text("outside evidence", encoding="utf-8")
+        target = tmp_path / "report.json"
+        os.link(outside, target)
+        report.dump_report(self._run(), target)
+        assert outside.read_text(encoding="utf-8") == "outside evidence"
+        assert target.read_text(encoding="utf-8") != "outside evidence"
+
+
+class TestRound2DumpReportPathPolicy:
+    """Review fixes (round 2, notes 19 and 7): parent components and NUL.
+
+    The ``..`` and final-component checks miss a symlinked PARENT
+    directory, which redirects the write outside the caller's output
+    area just as effectively. Every parent component must be checked,
+    and a NUL byte in the target must fail as a controlled ``ValueError``
+    (pinned; it already failed closed through the OS layer).
+    """
+
+    def test_nul_byte_in_target_is_rejected_controlled(self, tmp_path: Any) -> None:
+        with pytest.raises(ValueError):
+            report.dump_report(
+                TestRound2AtomicDumpReport._run(), tmp_path / "bad\x00name.json"
+            )
+
+    def test_symlinked_parent_directory_is_rejected(self, tmp_path: Any) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        victim = real / "victim.txt"
+        victim.write_text("do not touch", encoding="utf-8")
+        link = tmp_path / "link"
+        link.symlink_to(real)
+        with pytest.raises(ValueError):
+            report.dump_report(TestRound2AtomicDumpReport._run(), link / "report.json")
+        assert victim.read_text(encoding="utf-8") == "do not touch"
+        assert not (real / "report.json").exists()
+
+
+class TestRound2ReportJsonReload:
+    """Review fix (round 2, note 12): report JSON round-trips losslessly.
+
+    ``RunReport.model_validate_json`` rejected its own serialised form
+    (the contract-type validator refused JSON objects), so a written
+    report could never be reloaded, let alone validated. The reload must
+    be lossless (byte-identical canonical re-serialisation) and tampered
+    or invalid JSON must be rejected in a controlled way, with no silent
+    coercion (strict mode).
+    """
+
+    @staticmethod
+    def _full_run() -> report.RunReport:
+        stage = make_stage_result(started=AWARE_NOW, ended=AWARE_NOW)
+        return report.build_report(
+            run_id="2026-12-19T12:00:00Z",
+            verdict=make_verdict([stage]),
+            stage_results=[stage],
+            findings_by_stage={"diff_guard": [make_finding()]},
+            integrity_events=[make_event()],
+        )
+
+    @staticmethod
+    def _tampered(run: report.RunReport, mutate: Any) -> str:
+        document = json.loads(report.report_json(run))
+        mutate(document)
+        return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+    def test_report_json_round_trips_losslessly(self) -> None:
+        run = self._full_run()
+        text = report.report_json(run)
+        reloaded = report.RunReport.model_validate_json(text)
+        assert reloaded == run
+        assert report.report_json(reloaded) == text
+
+    def test_reloaded_findings_are_still_read_only(self) -> None:
+        reloaded = report.RunReport.model_validate_json(report.report_json(self._full_run()))
+        with pytest.raises(TypeError):
+            reloaded.findings_by_stage["ghost"] = ()  # type: ignore[index]
+
+    def test_garbage_json_is_rejected_controlled(self) -> None:
+        with pytest.raises(ValidationError):
+            report.RunReport.model_validate_json("{not json")
+
+    def test_wrong_typed_value_is_rejected_without_coercion(self) -> None:
+        def mutate(document: Any) -> None:
+            document["verdict"]["summary"]["total_stages"] = "1"
+
+        with pytest.raises(ValidationError):
+            report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))
+
+    def test_extra_field_is_rejected(self) -> None:
+        def mutate(document: Any) -> None:
+            document["surprise"] = 1
+
+        with pytest.raises(ValidationError):
+            report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))
+
+    def test_missing_required_field_is_rejected(self) -> None:
+        def mutate(document: Any) -> None:
+            del document["run_id"]
+
+        with pytest.raises(ValidationError):
+            report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))
+
+    def test_orphan_findings_in_json_are_rejected(self) -> None:
+        def mutate(document: Any) -> None:
+            document["findings_by_stage"]["ghost"] = []
+
+        with pytest.raises(ValidationError):
+            report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))
+
+    def test_wrong_schema_version_is_rejected(self) -> None:
+        def mutate(document: Any) -> None:
+            document["schema_version"] = "gate-report/2"
+
+        with pytest.raises(ValidationError):
+            report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))
+
+    def test_tampered_stage_name_breaking_attribution_is_rejected(self) -> None:
+        def mutate(document: Any) -> None:
+            document["stage_results"][0]["stage"] = "renamed"
+
+        with pytest.raises(ValidationError):
+            report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))

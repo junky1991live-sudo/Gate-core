@@ -36,8 +36,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -799,3 +803,238 @@ class TestDigestSingleSourcing:
         document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
         stage = document["stage_results"][0]
         assert stage["stage_config_digest"] == diff_guard.config_digest()
+
+
+# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+
+
+REPO_ROOT: Path = Path(__file__).resolve().parents[1]
+
+
+class TestRound2ClockRange:
+    """Review fix (round 2, note 6): extreme aware clocks fail controlled.
+
+    An aware ``datetime`` near ``datetime.min``/``max`` with an extreme
+    offset overflows inside ``astimezone`` — the run crashed with an
+    uncaught ``OverflowError`` after the stages had already run. The
+    conversion must be controlled up front: a clock that cannot be
+    represented in UTC is a ``GateArgumentError`` before any work, and
+    boundary-representable clocks still run.
+    """
+
+    def test_extreme_low_clock_is_a_controlled_argument_error(self, tmp_path: Any) -> None:
+        with pytest.raises(cli.GateArgumentError):
+            cli.run_gate(
+                diff_path=write(tmp_path, "d.diff", clean_diff()),
+                report_path=str(tmp_path / "r.json"),
+                now=datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=14))),
+            )
+
+    def test_extreme_high_clock_is_a_controlled_argument_error(self, tmp_path: Any) -> None:
+        with pytest.raises(cli.GateArgumentError):
+            cli.run_gate(
+                diff_path=write(tmp_path, "d.diff", clean_diff()),
+                report_path=str(tmp_path / "r.json"),
+                now=datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-14))),
+            )
+
+    def test_extreme_clock_is_rejected_before_any_report_is_written(self, tmp_path: Any) -> None:
+        report_path = tmp_path / "r.json"
+        with pytest.raises(cli.GateArgumentError):
+            cli.run_gate(
+                diff_path=write(tmp_path, "d.diff", clean_diff()),
+                report_path=str(report_path),
+                now=datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=14))),
+            )
+        assert not report_path.exists()
+
+    def test_boundary_representable_clocks_still_run(self, tmp_path: Any) -> None:
+        low_edge = cli.run_gate(
+            diff_path=write(tmp_path, "low.diff", clean_diff()),
+            report_path=str(tmp_path / "low.json"),
+            now=datetime(1, 1, 2, tzinfo=timezone(timedelta(hours=14))),
+        )
+        high_edge = cli.run_gate(
+            diff_path=write(tmp_path, "high.diff", clean_diff()),
+            report_path=str(tmp_path / "high.json"),
+            now=datetime(9999, 12, 30, 23, 59, 59, tzinfo=timezone(timedelta(hours=-14))),
+        )
+        assert low_edge == 0
+        assert high_edge == 0
+
+
+class TestRound2EvidencePathHardening:
+    """Review fixes (round 2, notes 7/8/19): NUL, FIFOs, symlinked parents.
+
+    A NUL byte in an evidence path crashed the run with an uncaught
+    ``ValueError``; a FIFO as the diff evidence hung the run forever on
+    ``open``; a symlinked parent directory silently redirected the read
+    outside the intended tree. All three must map to that stage's
+    ``error`` outcome (needs_human), never a crash, a hang, or a read
+    through a redirected path. A final-component symlink to a regular
+    file remains legitimate evidence.
+    """
+
+    def test_nul_in_diff_path_maps_to_error_stage(self, tmp_path: Any) -> None:
+        outcome = cli.run_gate(
+            diff_path=str(tmp_path / "bad\x00name.diff"),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+        )
+        assert outcome == 2
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert document["stage_results"][0]["outcome"] == "error"
+
+    def test_nul_in_static_path_maps_to_error_stage(self, tmp_path: Any) -> None:
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            static_paths=(f"ruff={tmp_path / 'bad\x00name.json'}",),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+        )
+        assert outcome == 2
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert document["stage_results"][1]["outcome"] == "error"
+        assert document["stage_results"][1]["stage"] == "static_analysis_ruff"
+
+    def test_fifo_diff_path_does_not_hang_and_maps_to_error_stage(self, tmp_path: Any) -> None:
+        child = (
+            "import json, os, sys\n"
+            "sys.path.insert(0, 'src')\n"
+            "from datetime import UTC, datetime\n"
+            "from gate_core import cli\n"
+            "tmp = sys.argv[1]\n"
+            "fifo = os.path.join(tmp, 'fifo.diff')\n"
+            "os.mkfifo(fifo)\n"
+            "rc = cli.run_gate(diff_path=fifo,"
+            " report_path=os.path.join(tmp, 'r.json'),"
+            " now=datetime(2026, 12, 19, 12, 0, 0, tzinfo=UTC))\n"
+            "doc = json.load(open(os.path.join(tmp, 'r.json')))\n"
+            "print('OUTCOME', rc, doc['stage_results'][0]['outcome'], flush=True)\n"
+        )
+        completed = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", child, str(tmp_path)],
+            cwd=REPO_ROOT,
+            timeout=30,
+            capture_output=True,
+            text=True,
+        )
+        assert "OUTCOME 2 error" in completed.stdout, completed.stdout + completed.stderr
+
+    def test_symlinked_evidence_parent_maps_to_error_stage(self, tmp_path: Any) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        write(real, "d.diff", clean_diff())
+        link = tmp_path / "link"
+        link.symlink_to(real)
+        outcome = cli.run_gate(
+            diff_path=str(link / "d.diff"),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+        )
+        assert outcome == 2
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert document["stage_results"][0]["outcome"] == "error"
+
+    def test_symlinked_regular_evidence_file_still_reads(self, tmp_path: Any) -> None:
+        real_file = write(tmp_path, "d.diff", clean_diff())
+        link = tmp_path / "link.diff"
+        link.symlink_to(real_file)
+        outcome = cli.run_gate(
+            diff_path=str(link),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+        )
+        assert outcome == 0
+
+
+class TestRound2TimestampsAllUtc:
+    """Review fix (round 2, note 17): every report timestamp is UTC.
+
+    A non-UTC aware clock produced a UTC ``run_id`` but left the stage
+    ``started``/``ended`` in the injected offset, so one report mixed
+    timestamp formats. The clock must be normalised to UTC once, at
+    entry, so every timestamp in the report carries the same canonical
+    UTC form.
+    """
+
+    def test_non_utc_clock_produces_utc_stage_timestamps(self, tmp_path: Any) -> None:
+        five_east = timezone(timedelta(hours=5))
+        now = datetime(2026, 12, 19, 17, 0, 0, tzinfo=five_east)  # 12:00 UTC
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            report_path=str(tmp_path / "r.json"),
+            now=now,
+        )
+        assert outcome == 0
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert document["run_id"] == "2026-12-19T12:00:00Z"
+        stage = document["stage_results"][0]
+        assert stage["started"] == "2026-12-19T12:00:00Z"
+        assert stage["ended"] == "2026-12-19T12:00:00Z"
+
+
+class TestRound2StdoutDiscipline:
+    """Review pin (round 2, note 14): stdout stays clean unless requested.
+
+    The decision trace prints to stdout only under ``--stdout``; without
+    it stdout carries nothing and every diagnostic goes to stderr.
+    Pinned so the contract cannot regress silently.
+    """
+
+    def test_no_stdout_without_the_flag(self, tmp_path: Any, capsys: Any) -> None:
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 0
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
+
+    def test_needs_human_exit_writes_diagnostics_to_stderr_only(
+        self, tmp_path: Any, capsys: Any
+    ) -> None:
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            report_path=str(tmp_path),  # a directory: the write must fail
+            now=FIXED_NOW,
+            stdout=False,
+        )
+        assert outcome == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "cannot write report" in captured.err
+
+    def test_stdout_flag_prints_decision_and_trace(self, tmp_path: Any, capsys: Any) -> None:
+        outcome = cli.run_gate(
+            diff_path=write(tmp_path, "d.diff", clean_diff()),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+            stdout=True,
+        )
+        assert outcome == 0
+        captured = capsys.readouterr()
+        assert captured.out.startswith("gate: decision=pass")
+        assert "diff_guard" in captured.out
+
+
+class TestRound2ParseArgumentsDocstring:
+    """Review fix (round 2, note 11): ``parse_arguments`` documents its contract.
+
+    The docstring was one line; the arguments, their defaults, the exit
+    behaviour and the error mapping belong on the function a library
+    caller reads first.
+    """
+
+    def test_docstring_documents_arguments_defaults_exits_and_errors(self) -> None:
+        doc = cli.parse_arguments.__doc__ or ""
+        for flag in ("--diff", "--static", "--report", "--stdout"):
+            assert flag in doc, flag
+        assert cli.DEFAULT_REPORT in doc
+        for tool in ("ruff", "bandit", "pyright"):
+            assert tool in doc, tool
+        assert "exit 2" in doc
+        assert "stderr" in doc
