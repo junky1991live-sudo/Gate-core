@@ -1,7 +1,7 @@
 """Tests for the M0 Session 5 report writer.
 
 Written BEFORE the implementation (test-first rule in AGENTS.md): the
-first run of this suite was red (missing module ``gate_core.report``),
+first run of this suite is red (missing module ``gate_core.report``),
 then green after ``src/gate_core/report.py`` is implemented.
 
 Session 5 scope (CLI/report): a frozen ``RunReport`` model carrying the
