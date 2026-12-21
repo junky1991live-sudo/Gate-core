@@ -103,7 +103,7 @@ def bandit_metrics(
 ) -> dict[str, Any]:
     """A bandit metrics block totalling the given per-severity counts.
 
-    ``tally`` maps bandit severity names (``LOW``/``MEDIUM``/``HIGH``/
+    ``tally`` maps bandit severity names (``LOW``/``MEDIUM``/
     ``UNDEFINED``) to counts; ``count``/``severity`` build a single
     one-severity tally for quick default use.
     """
@@ -1022,5 +1022,7 @@ class TestRound2ModuleDocstringAccuracy:
 
     def test_input_paragraph_documents_the_tool_exit_code_cross_check(self) -> None:
         doc = static_analysis.__doc__ or ""
-        paragraph = doc[doc.index("Supported tools and input formats"):doc.index("Parsing is fail-closed")]
+        paragraph = doc[
+            doc.index("Supported tools and input formats") : doc.index("Parsing is fail-closed")
+        ]
         assert "tool_exit_code" in paragraph
