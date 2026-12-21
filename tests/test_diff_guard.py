@@ -130,7 +130,7 @@ def deleted_file(path: str, hunk: str) -> str:
         "deleted file mode 100644\n"
         "index 1111111..0000000\n"
         f"--- a/{path}\n"
-        f"+++ /dev/null\n"
+        "+++ /dev/null\n"
         f"{hunk}\n"
     )
 
@@ -852,7 +852,7 @@ class TestParseUnifiedDiff:
             "diff --git a/assets/logo.png b/assets/logo.png\n"
             "GIT binary patch\n"
             "literal 10\n"
-            "zcmZQzKWFyIwQ\x00\n"
+            "zcmZQzKWFyIw\x00\n"
             "\n"
         )
         with pytest.raises(DiffParseError, match="non-printable"):
