@@ -473,7 +473,7 @@ class TestPyrightNormalisation:
         # One diagnostic but the summary claims zero errors: tampering.
         with pytest.raises(StaticAnalysisParseError, match="summary"):
             normalise_pyright_json(
-                pyright_json([pyright_diagnostic()]), pyright_summary(errorCount=0)
+                pyright_json([pyright_diagnostic()], pyright_summary(errorCount=0))
             )
 
     def test_missing_summary_raises(self) -> None:
