@@ -559,11 +559,20 @@ class TestRound2DumpReportPathPolicy:
     (pinned; it already failed closed through the OS layer).
     """
 
+    @staticmethod
+    def _run() -> report.RunReport:
+        stage = make_stage_result()
+        return report.build_report(
+            run_id=UTC_RUN_ID,
+            verdict=make_verdict([stage]),
+            stage_results=[stage],
+            findings_by_stage=None,
+            integrity_events=None,
+        )
+
     def test_nul_byte_in_target_is_rejected_controlled(self, tmp_path: Any) -> None:
         with pytest.raises(ValueError):
-            report.dump_report(
-                TestRound2AtomicDumpReport._run(), tmp_path / "bad\x00name.json"
-            )
+            report.dump_report(self._run(), tmp_path / "bad\x00name.json")
 
     def test_symlinked_parent_directory_is_rejected(self, tmp_path: Any) -> None:
         real = tmp_path / "real"
@@ -573,7 +582,7 @@ class TestRound2DumpReportPathPolicy:
         link = tmp_path / "link"
         link.symlink_to(real)
         with pytest.raises(ValueError):
-            report.dump_report(TestRound2AtomicDumpReport._run(), link / "report.json")
+            report.dump_report(self._run(), link / "report.json")
         assert victim.read_text(encoding="utf-8") == "do not touch"
         assert not (real / "report.json").exists()
 
