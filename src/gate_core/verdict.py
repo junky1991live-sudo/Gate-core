@@ -143,9 +143,9 @@ from __future__ import annotations
 import copy
 from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from gate_core.contracts import Finding, StageResult
 
@@ -176,6 +176,40 @@ _OUTCOME_ORDER: tuple[str, ...] = (
 )
 _SEVERITY_ORDER: tuple[str, ...] = ("info", "low", "medium", "high", "critical")
 _SEVERITY_DESCENDING: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
+
+_CountValue = TypeVar("_CountValue")
+
+
+class _ReadOnlyCounts(dict[str, _CountValue]):
+    """A dict that refuses every mutation (read-only exposure).
+
+    The verdict's summary counts are shared evidence: a caller mutating
+    ``stages_by_outcome`` after the render would silently change what a
+    later serialisation reports. A ``dict`` subclass (not a
+    ``MappingProxyType`` field value) keeps pydantic serialisation, strict
+    validation, plain-dict equality and ``copy.deepcopy`` all working;
+    ``__reduce__`` reconstructs the copy through the constructor so a
+    validated copy never needs the mutators.
+    """
+
+    __slots__ = ()
+
+    def _immutable(self, *args: object, **kwargs: object) -> None:
+        raise TypeError("the verdict summary counts are read-only")
+
+    __setitem__ = _immutable  # type: ignore[assignment]
+    __delitem__ = _immutable  # type: ignore[assignment]
+    clear = _immutable  # type: ignore[assignment]
+    pop = _immutable  # type: ignore[assignment, misc]
+    popitem = _immutable  # type: ignore[assignment, misc]
+    setdefault = _immutable  # type: ignore[misc]
+    update = _immutable  # type: ignore[misc]
+    __ior__ = _immutable  # type: ignore[misc, assignment]
+
+    def __reduce__(
+        self,
+    ) -> tuple[type[_ReadOnlyCounts[_CountValue]], tuple[dict[str, _CountValue]]]:
+        return (self.__class__, (dict(self),))
 
 
 class _ValidatedModel(BaseModel):
@@ -233,7 +267,10 @@ class VerdictSummary(_ValidatedModel):
 
     ``duplicate_stage_names`` counts distinct duplicated names (not extra
     occurrences); ``stages_by_outcome`` and ``findings_by_severity`` are
-    zero-filled over the full contract vocabularies, in contract order.
+    zero-filled over the full contract vocabularies, in contract order,
+    and are exposed read-only (Session 5 round-2 hardening): the counts
+    are rendered evidence, and a caller mutating them after the render
+    could silently change what a later serialisation reports.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -247,6 +284,14 @@ class VerdictSummary(_ValidatedModel):
     hard_findings: int
     soft_findings: int
     trace_entries: int
+
+    @model_validator(mode="after")
+    def _wrap_counts_read_only(self) -> Self:
+        for field in ("stages_by_outcome", "findings_by_severity"):
+            counts = getattr(self, field)
+            if not isinstance(counts, _ReadOnlyCounts):
+                object.__setattr__(self, field, _ReadOnlyCounts(counts))
+        return self
 
 
 class Verdict(_ValidatedModel):
@@ -344,7 +389,11 @@ def _snapshot_findings(
     validated, and the snapshot — not the caller's objects — is what the
     verdict renders: a sequence or mapping that changes content between the
     validation pass and the render pass (TOCTOU) cannot make the verdict
-    describe data that was never validated.
+    describe data that was never validated. The mapping's pairs are
+    snapshotted BEFORE iteration too (Session 5 round-2 hardening,
+    mirroring ``build_report``): a value whose iteration mutates the
+    mapping can neither raise ``RuntimeError`` mid-render nor corrupt
+    attribution.
 
     Each runtime check runs inside a helper that takes the value as plain
     ``object``: the declared types are trusted statically, but callers may
@@ -353,12 +402,15 @@ def _snapshot_findings(
     if findings_by_stage is None:
         return {}
     _check_mapping(findings_by_stage)
+    items: list[tuple[str, object]] = list(findings_by_stage.items())
     snapshot: dict[str, tuple[Finding, ...]] = {}
-    for key, value in findings_by_stage.items():
+    for key, value in items:
         _check_str_key(key)
         _check_not_str_bytes(key, value)
         _check_findings_sequence(key, value)
-        entries = tuple(value)
+        # The runtime check right above guarantees the cast's claim.
+        sequence = cast("Sequence[Finding]", value)
+        entries = tuple(sequence)
         for index, finding in enumerate(entries):
             _check_finding(key, index, finding)
         snapshot[key] = entries
