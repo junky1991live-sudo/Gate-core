@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator, Mapping
-from typing import Any, get_type_hints
+from typing import Any, ClassVar, get_type_hints
 
 import pytest
 from hypothesis import given
@@ -1092,3 +1092,89 @@ class TestModelCopyFailClosed:
     def test_verdict_model_copy_without_update_returns_valid_value(self) -> None:
         result = verdict.render_verdict([make_stage_result()], ("lint",))
         assert result.model_copy() == result
+
+
+# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+
+
+class TestRound2ReadOnlySummaryExposure:
+    """Review fix (round 2, note 3): the rendered summary is read-only.
+
+    ``render_verdict`` snapshots its inputs, but the verdict then exposed
+    plain ``dict`` counts: any caller could mutate
+    ``summary.stages_by_outcome`` after the render and silently change
+    the counts a later serialisation reports. The exposure must be an
+    immutable mapping, without breaking dict-style reads or equality.
+    """
+
+    def test_stages_by_outcome_rejects_mutation(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        with pytest.raises(TypeError):
+            result.summary.stages_by_outcome["passed"] = 99  # type: ignore[index]
+
+    def test_findings_by_severity_rejects_mutation(self) -> None:
+        findings = {"lint": [make_finding(severity="high")]}
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        with pytest.raises(TypeError):
+            result.summary.findings_by_severity["high"] = 99  # type: ignore[index]
+
+    def test_counts_still_read_like_plain_dicts(self) -> None:
+        findings = {"lint": [make_finding()]}
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        assert result.summary.stages_by_outcome == {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "error": 0,
+            "not_required": 0,
+        }
+        assert result.summary.findings_by_severity["low"] == 1
+        assert dict(result.summary.stages_by_outcome) == result.summary.stages_by_outcome
+
+    def test_deep_copy_keeps_counts_read_only_and_independent(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        deep = result.model_copy(deep=True)
+        assert deep.summary.stages_by_outcome is not result.summary.stages_by_outcome
+        with pytest.raises(TypeError):
+            deep.summary.stages_by_outcome["passed"] = 99  # type: ignore[index]
+
+
+class TestRound2SnapshotItemsRobustness:
+    """Review fix (round 2, note 16): ``.items()`` iteration is snapshot-safe.
+
+    ``_snapshot_findings`` iterated ``findings_by_stage.items()``
+    directly, so a value whose iteration mutated the mapping raised an
+    uncontrolled ``RuntimeError`` mid-render. ``build_report`` already
+    snapshots the pairs first (Session 5 round 1); the verdict engine
+    must apply the same discipline.
+    """
+
+    def test_mapping_mutated_during_value_iteration_renders_the_snapshot(self) -> None:
+        finding = make_finding(severity="high")
+        mapping: dict[str, Any] = {}
+        stages = [make_stage_result(), make_stage_result(stage="tests")]
+
+        class MutationOnIteration(tuple):  # type: ignore[type-arg]
+            """A Sequence whose iteration pops a sibling key."""
+
+            _pending_pops: ClassVar[list[tuple[dict[str, Any], str]]] = []
+
+            def __new__(cls, items: tuple[Any, ...]) -> "MutationOnIteration":
+                return super().__new__(cls, items)
+
+            def __iter__(self) -> Any:
+                parent, victim = self._pending_pops.pop(0)
+                parent.pop(victim, None)
+                return super().__iter__()
+
+        MutationOnIteration._pending_pops.clear()
+        mapping["lint"] = MutationOnIteration((finding,))
+        mapping["tests"] = MutationOnIteration(())
+        MutationOnIteration._pending_pops.extend([(mapping, "tests"), (mapping, "lint")])
+
+        result = verdict.render_verdict(stages, ("lint", "tests"), mapping)
+        assert result.summary.hard_findings == 1
+        assert result.summary.total_stages == 2
+        assert "findings attributed to unknown stage" not in "\n".join(
+            result.decision_trace
+        )
