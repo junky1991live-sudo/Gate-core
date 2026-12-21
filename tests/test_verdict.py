@@ -1,7 +1,7 @@
 """Tests for the M0 Session 4 verdict engine.
 
 Written BEFORE the implementation (test-first rule in AGENTS.md): the first
-run of this suite was red (missing module ``gate_core.verdict``), then green
+run of this suite is red (missing module ``gate_core.verdict``), then green
 after ``src/gate_core/verdict.py`` is implemented.
 
 The module is imported as ``from gate_core import verdict`` and used
