@@ -453,8 +453,9 @@ class TestContractModelCopyValidation:
                 message="m",
             )
         with pytest.raises(TypeError):
+            bad_fields: Any = [1]  # deliberately not a set of field names
             IntegrityEvent.model_construct(
-                [1], event_class="hard", kind="k", evidence_hash=HEX64
+                bad_fields, event_class="hard", kind="k", evidence_hash=HEX64
             )  # a non-set _fields_set is a TypeError, never ignored
 
 
@@ -469,16 +470,41 @@ class TestRound2TaxonomyCrossModule:
     def test_outcome_vocabulary_is_single_sourced(self) -> None:
         literal = set(get_args(StageResult.model_fields["outcome"].annotation))
         stages = [
-            StageResult(stage="a", required=True, outcome="passed",
-                        stage_config_digest=DIGEST, runtime_config_digest=DIGEST),
-            StageResult(stage="b", required=True, outcome="failed",
-                        stage_config_digest=DIGEST, runtime_config_digest=DIGEST),
-            StageResult(stage="c", required=True, outcome="skipped",
-                        stage_config_digest=DIGEST, runtime_config_digest=DIGEST),
-            StageResult(stage="d", required=True, outcome="error",
-                        stage_config_digest=DIGEST, runtime_config_digest=DIGEST),
-            StageResult(stage="e", required=False, outcome="not_required",
-                        stage_config_digest=DIGEST, runtime_config_digest=DIGEST),
+            StageResult(
+                stage="a",
+                required=True,
+                outcome="passed",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+            StageResult(
+                stage="b",
+                required=True,
+                outcome="failed",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+            StageResult(
+                stage="c",
+                required=True,
+                outcome="skipped",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+            StageResult(
+                stage="d",
+                required=True,
+                outcome="error",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+            StageResult(
+                stage="e",
+                required=False,
+                outcome="not_required",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
         ]
         summary = verdict.render_verdict(stages, ("a", "b", "c", "d", "e")).summary
         assert set(summary.stages_by_outcome) == literal
@@ -486,28 +512,41 @@ class TestRound2TaxonomyCrossModule:
     def test_severity_vocabulary_is_single_sourced(self) -> None:
         literal = set(get_args(Finding.model_fields["severity"].annotation))
         findings = [
-            Finding(fingerprint=f"RUF-F40{i}:src/a.py:{i}", severity=severity, status="new",
-                    rule_id=f"RUF-F40{i}", path="src/a.py", line=i + 1,
-                    message="unused import")
+            Finding(
+                fingerprint=f"RUF-F40{i}:src/a.py:{i}",
+                severity=severity,
+                status="new",
+                rule_id=f"RUF-F40{i}",
+                path="src/a.py",
+                line=i + 1,
+                message="unused import",
+            )
             for i, severity in enumerate(sorted(literal))
         ]
-        stage = StageResult(stage="a", required=True, outcome="failed",
-                            stage_config_digest=DIGEST, runtime_config_digest=DIGEST)
+        stage = StageResult(
+            stage="a",
+            required=True,
+            outcome="failed",
+            stage_config_digest=DIGEST,
+            runtime_config_digest=DIGEST,
+        )
         summary = verdict.render_verdict([stage], ("a",), {"a": findings}).summary
         assert set(summary.findings_by_severity) == literal
 
     def test_hard_severities_stay_within_the_contract_ladder(self) -> None:
         literal = set(get_args(Finding.model_fields["severity"].annotation))
-        assert verdict.HARD_SEVERITIES <= literal
-        assert verdict.HARD_SEVERITIES == frozenset({"high", "critical"})
+        assert literal >= verdict.HARD_SEVERITIES
+        assert frozenset({"high", "critical"}) == verdict.HARD_SEVERITIES
 
     def test_static_severity_map_values_stay_in_the_ladder(self) -> None:
         from gate_core import static_analysis
 
         literal = set(get_args(Finding.model_fields["severity"].annotation))
-        for value in (*static_analysis.RUFF_SEVERITY_MAP.values(),
-                      *static_analysis.BANDIT_SEVERITY_MAP.values(),
-                      *static_analysis.PYRIGHT_SEVERITY_MAP.values()):
+        for value in (
+            *static_analysis.RUFF_SEVERITY_MAP.values(),
+            *static_analysis.BANDIT_SEVERITY_MAP.values(),
+            *static_analysis.PYRIGHT_SEVERITY_MAP.values(),
+        ):
             assert value in literal
 
     def test_diff_guard_signal_severities_stay_hard(self) -> None:
