@@ -195,8 +195,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import Literal
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
@@ -280,32 +282,39 @@ _WINDOWS_DRIVE: re.Pattern[str] = re.compile(r"[A-Za-z]:")
 _BINARY_PAYLOAD_HEADER: re.Pattern[str] = re.compile(r"^(?:literal|delta) \d+$")
 _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 
-_CLASS_SIGNALS: dict[FileClass, tuple[str, str, _SignalSeverity, str]] = {
-    "policy": (
-        "GATE-DG-001",
-        "policy_path_changed",
-        "high",
-        "policy-governed path changed: ",
-    ),
-    "workflow": (
-        "GATE-DG-002",
-        "workflow_path_changed",
-        "high",
-        "CI workflow path changed: ",
-    ),
-    "tool_config": (
-        "GATE-DG-003",
-        "tool_config_path_changed",
-        "high",
-        "tool configuration changed: ",
-    ),
-    "secret_like": (
-        "GATE-DG-004",
-        "secret_like_path_changed",
-        "critical",
-        "secret-like path changed: ",
-    ),
-}
+# The signal table is module-level shared state every run consults (rule
+# id, kind, severity, message prefix per file class), so it is a read-only
+# mapping: no in-process caller can rewrite the taxonomy of later runs
+# (Session 5 round-2 hardening — the same treatment DECISION_STRICTNESS and
+# the static severity maps already carry).
+_CLASS_SIGNALS: Mapping[FileClass, tuple[str, str, _SignalSeverity, str]] = MappingProxyType(
+    {
+        "policy": (
+            "GATE-DG-001",
+            "policy_path_changed",
+            "high",
+            "policy-governed path changed: ",
+        ),
+        "workflow": (
+            "GATE-DG-002",
+            "workflow_path_changed",
+            "high",
+            "CI workflow path changed: ",
+        ),
+        "tool_config": (
+            "GATE-DG-003",
+            "tool_config_path_changed",
+            "high",
+            "tool configuration changed: ",
+        ),
+        "secret_like": (
+            "GATE-DG-004",
+            "secret_like_path_changed",
+            "critical",
+            "secret-like path changed: ",
+        ),
+    }
+)
 
 
 class DiffParseError(ValueError):
@@ -915,9 +924,7 @@ def config_digest(config: DiffGuardConfig | None = None) -> str:
 
 def _oversized_signals(total_bytes: int, config: DiffGuardConfig) -> tuple[Finding, IntegrityEvent]:
     """The GATE-DG-007 byte-limit finding and event (one implementation)."""
-    message = (
-        f"oversized diff: total {total_bytes} bytes (limit {config.max_diff_bytes})"
-    )
+    message = f"oversized diff: total {total_bytes} bytes (limit {config.max_diff_bytes})"
     detail = f"bytes={total_bytes};limit={config.max_diff_bytes}"
     return (
         _finding("GATE-DG-007", "high", OVERSIZED_DIFF_PATH, message),
