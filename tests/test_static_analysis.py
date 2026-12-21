@@ -737,7 +737,7 @@ class TestRealToolSamples:
           },
           "results": [
             {
-              "code": "3 def f(password):\\n4     eval(\"1+1\")\\n5     return password\\n",
+              "code": "3 def f(password):\\n4     eval(\\"1+1\\")\\n5     return password\\n",
               "col_offset": 4,
               "end_col_offset": 15,
               "filename": "./sample.py",
@@ -768,7 +768,7 @@ class TestRealToolSamples:
             {
               "file": "typed.py",
               "severity": "error",
-              "message": "Type \"Literal['a']\" is not assignable to declared type \"int\"",
+              "message": "Type \\"Literal['a']\\" is not assignable to declared type \\"int\\"",
               "range": {"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 12}},
               "rule": "reportAssignmentType"
             }
