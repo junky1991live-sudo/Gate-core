@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -486,9 +485,7 @@ class TestLibraryBoundary:
                 now=FIXED_NOW,
             )
 
-    def test_run_gate_spec_error_prints_nothing_to_stderr(
-        self, tmp_path: Any, capsys: Any
-    ) -> None:
+    def test_run_gate_spec_error_prints_nothing_to_stderr(self, tmp_path: Any, capsys: Any) -> None:
         with pytest.raises(cli.GateArgumentError):
             cli.run_gate(
                 diff_path=write(tmp_path, "d.diff", clean_diff()),
@@ -591,9 +588,7 @@ class TestBoundedEvidenceReads:
         assert finding["message"] == f"oversized diff: total {cap + 1024} bytes (limit {cap})"
         assert document["verdict"]["decision"] == "block"
 
-    def test_oversized_diff_evidence_hash_covers_only_the_bounded_head(
-        self, tmp_path: Any
-    ) -> None:
+    def test_oversized_diff_evidence_hash_covers_only_the_bounded_head(self, tmp_path: Any) -> None:
         cap = diff_guard.DEFAULT_MAX_DIFF_BYTES
         path = write(tmp_path, "big.diff", clean_diff_of_exact_size(cap + 1024))
         cli.run_gate(
@@ -707,9 +702,7 @@ class TestReportWriteFailures:
         assert outcome == 2
         assert "cannot write report" in capsys.readouterr().err
 
-    def test_report_path_with_parent_segment_returns_two(
-        self, tmp_path: Any, capsys: Any
-    ) -> None:
+    def test_report_path_with_parent_segment_returns_two(self, tmp_path: Any, capsys: Any) -> None:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(),
@@ -720,9 +713,7 @@ class TestReportWriteFailures:
         assert outcome == 2
         assert "cannot write report" in capsys.readouterr().err
 
-    def test_missing_report_parent_directory_returns_two(
-        self, tmp_path: Any, capsys: Any
-    ) -> None:
+    def test_missing_report_parent_directory_returns_two(self, tmp_path: Any, capsys: Any) -> None:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(),
