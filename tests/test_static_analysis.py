@@ -103,7 +103,7 @@ def bandit_metrics(
 ) -> dict[str, Any]:
     """A bandit metrics block totalling the given per-severity counts.
 
-    ``tally`` maps bandit severity names (``LOW``/``MEDIUM``/
+    ``tally`` maps bandit severity names (``LOW``/``MEDIUM``/``HIGH``/
     ``UNDEFINED``) to counts; ``count``/``severity`` build a single
     one-severity tally for quick default use.
     """
