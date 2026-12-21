@@ -15,9 +15,12 @@ Supported tools and input formats (fail closed on anything else)
 
 Exactly three tools are supported, each selected by the ``tool``
 keyword (``"ruff"``, ``"bandit"``, ``"pyright"``); any other value
-raises. The input is the tool's stdout only (stderr, exit codes and
-stdout+stderr interleaving are out of M0 scope). The pinned versions
-this module is calibrated against are ruff 0.17.7, bandit 1.9.4 and
+raises. The input text is the tool's stdout only: capturing stderr, exit
+codes or stdout+stderr interleaving is out of M0 scope — but a caller
+that DID capture the tool's exit code can pass it as ``tool_exit_code``,
+and it is then cross-checked against the parsed output (see
+"Exit-code vs output mismatch" below). The pinned versions this module
+is calibrated against are ruff 0.17.7, bandit 1.9.4 and
 pyright 1.1.414 (the project's exact dev pins). The formats are:
 
 - ruff ``--output-format json``: a top-level JSON list; each entry has
