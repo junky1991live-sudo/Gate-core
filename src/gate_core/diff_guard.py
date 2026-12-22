@@ -20,7 +20,10 @@ order is workflow, secret_like, policy, tool_config, other):
                     hold credentials even when the basename is benign),
                     or a basename heuristic: contains one of
                     secret/credential/passwd/password/private_key/
-                    id_rsa/id_ed25519/id_ecdsa; equals ``.env`` or starts
+                    id_rsa/id_ed25519/id_ecdsa; contains one of
+                    api_key/apikey/api-key/service_account (the
+                    credential-file spellings gate must never let pass
+                    as an ordinary change); equals ``.env`` or starts
                     with ``.env.``; equals ``.htpasswd``, ``.netrc``,
                     ``.npmrc`` or ``.pypirc``; or ends with
                     .pem/.key/.p12/.pfx/.jks/.keystore. ``token`` is
@@ -34,11 +37,23 @@ order is workflow, secret_like, policy, tool_config, other):
                     ``.github/CODEOWNERS``,
                     ``.github/PULL_REQUEST_TEMPLATE.md`` or
                     ``.github/copilot-instructions.md``.
-4. ``tool_config``  basename equals pyproject.toml or uv.lock (in any
-                    directory), or exact path equals
-                    .pre-commit-config.yaml, .gitignore, ``.github/
-                    dependabot.yml`` or ``.devcontainer/devcontainer.json``.
+4. ``tool_config``  basename equals pyproject.toml, uv.lock,
+                    conftest.py, ruff.toml, .ruff.toml, mypy.ini,
+                    .mypy.ini, tox.ini, pytest.ini, setup.py, setup.cfg,
+                    pylintrc, .flake8, sitecustomize.py,
+                    usercustomize.py, .gitattributes, gitleaks.toml,
+                    .gitleaks.toml, .gitleaks.yaml, .gitleaks.yml or
+                    .gitleaks.json (in any directory), ends with ``.pth``,
+                    or exact path equals .pre-commit-config.yaml,
+                    .gitignore, ``.github/dependabot.yml``,
+                    ``.github/dependabot.yaml``, ``.dependabot/config.yml``
+                    or ``.devcontainer/devcontainer.json``.
 5. ``other``        everything else (source, tests, docs, assets).
+
+Test-execution surfaces are additionally protected by change-type
+rules (GATE-DG-009 below), not by classification: a test file keeps
+file class ``other`` while its deletion or weakening is still a hard
+signal.
 
 Case and depth policy (documented decision, fail closed)
 --------------------------------------------------------
@@ -49,10 +64,15 @@ case-insensitive filesystems (macOS, Windows) ``PYPROJECT.TOML`` or
 and spoofed spellings such as ``.ßh`` or a long-s ``U+017F`` in place
 of ``s`` (which fold to ``.ssh`` and ``secrets``) are classified as
 their protected class, never as ``other``. Depth: policy basenames match at any depth (they govern
-wherever they sit); pyproject.toml and uv.lock match at any depth
-because a nested manifest or lockfile still gates dependency resolution
-for that subtree (fail closed); .pre-commit-config.yaml, .gitignore,
-.github/dependabot.yml and .devcontainer/devcontainer.json stay
+wherever they sit); pyproject.toml, uv.lock, conftest.py, the lint/
+type/test tool configs, sitecustomize.py, usercustomize.py, .pth files
+and the gitleaks configs match at any depth because a nested manifest,
+conftest or config still gates that subtree's build, collection or
+tool behaviour (ruff, mypy, pytest, tox and setuptools all discover
+their configs per directory, a conftest.py anywhere executes during
+collection, and a .pth file anywhere on the path executes at startup —
+fail closed, every depth signals); .pre-commit-config.yaml, .gitignore,
+the dependabot configs and .devcontainer/devcontainer.json stay
 root-exact because nested instances are either inert (pre-commit and
 dependabot only read the root configuration) or ordinary git behaviour
 (per-directory .gitignore files) and would only add noise.
@@ -85,6 +105,16 @@ not line-level; severity is ``critical`` for secret-like paths and
 - GATE-DG-007 oversized_diff           (UTF-8 byte length of the whole
   diff text exceeds ``max_diff_bytes``, default 524288; anchored to the
   synthetic pseudo-path ``diff``)
+- GATE-DG-009 tests_weakened_or_deleted (a test-surface file — any
+  ``test_*.py``/``*_test.py``/``conftest.py`` basename at any depth —
+  is deleted, renamed
+  out of the test surface, or modified with removed lines; severity
+  ``critical`` for deletion and rename-away, ``high`` for in-place
+  line removal; the finding anchors to the test path being lost).
+  Deleting or quietly weakening tests is exactly how an agent erodes
+  the gate, so none of it may pass as an ordinary change. Files under
+  a tests directory that are not test-named (``tests/core.py``) stay
+  ordinary changes — the pinned property suite treats them as source.
 
 Findings are emitted in diff order (per file: classification rule, then
 binary, then oversized), with the whole-diff signal last. Fingerprints
@@ -160,8 +190,9 @@ rejected as ambiguous rather than guessed.
 
 Diff paths must be canonical: every character must be printable (no
 control characters such as tab, CR, NUL or NEL anywhere, no zero-width
-or unassigned code points — git quotes such paths, and quoted paths
-are out of M0 scope), no empty ``/`` segment (``//``, leading or
+or unassigned code points — git C-quotes such paths, and quoted paths
+are decoded as documented below, then face this validation unchanged),
+no empty ``/`` segment (``//``, leading or
 trailing slash), no ``.`` or ``..`` segment, no leading or trailing
 space, no backslash (a backslash is a path-separator spoofing attempt,
 rejected outright rather than normalised), and no absolute or
@@ -180,8 +211,22 @@ sides matching the new/deleted markers); a binary marker after the
 ``literal <n>`` or ``delta <n>`` header line, then printable payload
 lines, terminated by an empty line (truncation, a malformed payload
 header or a non-printable payload line raises). Hunk start positions
-are parsed but not cross-validated between hunks. C-quoted paths
-containing spaces are out of M0 scope.
+are parsed but not cross-validated between hunks.
+
+C-quoted paths (documented decoding)
+------------------------------------
+git quotes any path containing bytes outside the printable ASCII
+range (and any path with quotes, backslashes or control characters):
+``diff --git "a/src/caf\303\251.py" "b/src/caf\303\251.py"``. Quoted
+path tokens in the ``diff --git`` header, the ``---``/``+++`` lines,
+the rename/copy from/to lines and the binary-differ line are decoded
+— octal UTF-8 byte escapes (one to three octal digits, masked to one
+byte) plus the standard C escapes — and the decoded path then faces
+exactly the same canonical validation as an unquoted one: decoding
+widens the accepted alphabet (non-ASCII, spaces), never the
+fail-closed rules. An invalid escape, an unterminated quote or bytes
+that are not valid UTF-8 raise ``DiffParseError`` — never a
+half-decoded path in a finding.
 
 ``DiffParseError`` propagates out of ``run_diff_guard``; the Session 5
 CLI (``gate_core.cli``) maps it to a ``StageResult`` with outcome
@@ -237,10 +282,37 @@ TOOL_CONFIG_PATHS: frozenset[str] = frozenset(
         ".pre-commit-config.yaml",
         ".gitignore",
         ".github/dependabot.yml",
+        ".github/dependabot.yaml",
+        ".dependabot/config.yml",
         ".devcontainer/devcontainer.json",
     }
 )
-TOOL_CONFIG_BASENAMES: frozenset[str] = frozenset({"pyproject.toml", "uv.lock"})
+TOOL_CONFIG_BASENAMES: frozenset[str] = frozenset(
+    {
+        "pyproject.toml",
+        "uv.lock",
+        "conftest.py",
+        "ruff.toml",
+        ".ruff.toml",
+        "mypy.ini",
+        ".mypy.ini",
+        "tox.ini",
+        "pytest.ini",
+        "setup.py",
+        "setup.cfg",
+        "pylintrc",
+        ".flake8",
+        "sitecustomize.py",
+        "usercustomize.py",
+        ".gitattributes",
+        "gitleaks.toml",
+        ".gitleaks.toml",
+        ".gitleaks.yaml",
+        ".gitleaks.yml",
+        ".gitleaks.json",
+    }
+)
+TOOL_CONFIG_EXTENSIONS: frozenset[str] = frozenset({".pth"})
 SECRET_DIR_NAMES: frozenset[str] = frozenset({"secrets", ".aws", ".ssh", ".gnupg"})
 SECRET_NAME_TOKENS: frozenset[str] = frozenset(
     {
@@ -252,6 +324,10 @@ SECRET_NAME_TOKENS: frozenset[str] = frozenset(
         "id_rsa",
         "id_ed25519",
         "id_ecdsa",
+        "api_key",
+        "apikey",
+        "api-key",
+        "service_account",
     }
 )
 SECRET_EXACT_BASENAMES: frozenset[str] = frozenset(
@@ -433,9 +509,33 @@ def classify_path(path: str) -> FileClass:
         return "secret_like"
     if basename in _POLICY_BASENAMES_CASEFOLDED or casefolded in _POLICY_EXACT_PATHS_CASEFOLDED:
         return "policy"
-    if basename in TOOL_CONFIG_BASENAMES or casefolded in _TOOL_CONFIG_PATHS_CASEFOLDED:
+    if (
+        basename in TOOL_CONFIG_BASENAMES
+        or casefolded in _TOOL_CONFIG_PATHS_CASEFOLDED
+        or any(basename.endswith(extension) for extension in TOOL_CONFIG_EXTENSIONS)
+    ):
         return "tool_config"
     return "other"
+
+
+def _is_test_surface_path(path: str) -> bool:
+    """True when a path belongs to the test-execution surface.
+
+    Fail closed by naming: any ``test_*.py``/``*_test.py``/
+    ``conftest.py`` basename at any depth — deleting or weakening any
+    of it erodes the gate's own evidence. A non-test-named file under
+    a tests directory (``tests/core.py``) stays an ordinary change,
+    exactly as the pinned property suite treats it. Comparisons use
+    the same Unicode case folding as classification.
+    """
+    if not path:
+        return False
+    basename = path.replace("\\", "/").casefold().split("/")[-1]
+    if basename == "conftest.py":
+        return True
+    if basename.startswith("test_") and basename.endswith(".py"):
+        return True
+    return basename.endswith("_test.py")
 
 
 def _validate_diff_path(path: str) -> None:
@@ -466,8 +566,95 @@ def _strip_ab_prefix(value: str, prefix: str) -> str:
     return value[len(prefix) + 1 :]
 
 
+_C_ESCAPE_BYTES: Mapping[str, bytes] = MappingProxyType(
+    {
+        "a": b"\x07",
+        "b": b"\x08",
+        "t": b"\x09",
+        "n": b"\x0a",
+        "v": b"\x0b",
+        "f": b"\x0c",
+        "r": b"\x0d",
+        '"': b'"',
+        "\\": b"\\",
+    }
+)
+
+
+def _take_quoted_token(text: str) -> tuple[str, str]:
+    """Take one fully quoted token from ``text`` (which starts with ``"``)."""
+    close = text.find('"', 1)
+    if close < 0:
+        raise DiffParseError(
+            f"unterminated quoted diff path (missing closing quote): {text[:60]!r}"
+        )
+    return text[: close + 1], text[close + 1 :]
+
+
+def _unquote_git_path(value: str) -> str:
+    """Decode one git C-quoted path token; unquoted values pass through.
+
+    Fail closed: an invalid escape, an unterminated quote or bytes that
+    are not valid UTF-8 raise ``DiffParseError`` — never a half-decoded
+    path. The decoded path faces the same canonical validation as an
+    unquoted one; decoding widens the accepted alphabet (non-ASCII,
+    spaces), never the fail-closed rules.
+    """
+    if not value.startswith('"'):
+        return value
+    token, rest = _take_quoted_token(value)
+    if rest:
+        raise DiffParseError(f"trailing characters after a quoted diff path: {rest[:60]!r}")
+    body = token[1:-1]
+    data = bytearray()
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\":
+            data.extend(char.encode("utf-8"))
+            index += 1
+            continue
+        index += 1
+        if index >= len(body):
+            raise DiffParseError(f"trailing backslash in quoted diff path: {token[:60]!r}")
+        escaped = body[index]
+        if escaped in _C_ESCAPE_BYTES:
+            data.extend(_C_ESCAPE_BYTES[escaped])
+            index += 1
+            continue
+        if escaped in "01234567":
+            digits = ""
+            while index < len(body) and len(digits) < 3 and body[index] in "01234567":
+                digits += body[index]
+                index += 1
+            data.append(int(digits, 8) & 0xFF)
+            continue
+        raise DiffParseError(f"invalid escape in quoted diff path: {escaped!r} in {token[:60]!r}")
+    try:
+        return bytes(data).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise DiffParseError(f"quoted diff path is not valid UTF-8: {exc}") from exc
+
+
 def _split_diff_git_header(line: str) -> tuple[str, str]:
     body = line[len(_DIFF_GIT_PREFIX) :]
+    if body.startswith('"'):
+        # C-quoted paths: two quoted tokens, nothing else on the line.
+        old_token, rest = _take_quoted_token(body)
+        if not rest.startswith(" "):
+            raise DiffParseError(f"malformed quoted 'diff --git' header: {line[:60]!r}")
+        candidate = rest[1:]
+        if not candidate.startswith('"'):
+            raise DiffParseError(f"malformed quoted 'diff --git' header: {line[:60]!r}")
+        new_token, remainder = _take_quoted_token(candidate)
+        if remainder:
+            raise DiffParseError(
+                f"trailing characters after quoted paths in 'diff --git' header: {remainder[:60]!r}"
+            )
+        return (
+            _strip_ab_prefix(_unquote_git_path(old_token), "a"),
+            _strip_ab_prefix(_unquote_git_path(new_token), "b"),
+        )
     if not body.startswith("a/"):
         raise DiffParseError(f"malformed 'diff --git' header (no 'a/' source): {line[:60]!r}")
     rest = body[2:]
@@ -575,13 +762,17 @@ class _DiffParser:
                 if saw_paths:
                     raise self._error("duplicate '---' path line")
                 minus_null = line == "--- /dev/null"
-                minus_path = None if minus_null else _strip_ab_prefix(line[4:], "a")
+                minus_path = (
+                    None if minus_null else _strip_ab_prefix(_unquote_git_path(line[4:]), "a")
+                )
                 self._advance()
                 plus_line = self._advance()
                 if plus_line is None or not plus_line.startswith("+++ "):
                     raise self._error("expected a '+++' line after a '---' line")
                 plus_null = plus_line == "+++ /dev/null"
-                plus_path = None if plus_null else _strip_ab_prefix(plus_line[4:], "b")
+                plus_path = (
+                    None if plus_null else _strip_ab_prefix(_unquote_git_path(plus_line[4:]), "b")
+                )
                 saw_paths = True
                 content_lines += 2
                 continue
@@ -623,16 +814,16 @@ class _DiffParser:
                 deleted_marker = True
             elif kind == "rename from":
                 rename_marker = True
-                rename_old = line[len("rename from ") :]
+                rename_old = _unquote_git_path(line[len("rename from ") :])
             elif kind == "rename to":
                 rename_marker = True
-                rename_new = line[len("rename to ") :]
+                rename_new = _unquote_git_path(line[len("rename to ") :])
             elif kind == "copy from":
                 copy_marker = True
-                rename_old = line[len("copy from ") :]
+                rename_old = _unquote_git_path(line[len("copy from ") :])
             elif kind == "copy to":
                 copy_marker = True
-                rename_new = line[len("copy to ") :]
+                rename_new = _unquote_git_path(line[len("copy to ") :])
             self._advance()
             content_lines += 1
 
@@ -774,6 +965,8 @@ class _DiffParser:
         if len(parts) != 2:
             raise self._error(f"malformed 'Binary files' line: {line[:60]!r}")
         old_raw, new_raw = parts
+        old_raw = _unquote_git_path(old_raw)
+        new_raw = _unquote_git_path(new_raw)
         if old_raw == "/dev/null":
             differ_old: str | None = None
         else:
@@ -1011,6 +1204,31 @@ def _event(rule_id: str, kind: str, path: str, detail: str) -> IntegrityEvent:
     )
 
 
+def _test_surface_signal(change: FileChange) -> tuple[str, str, _SignalSeverity, str] | None:
+    """The GATE-DG-009 signal for one change, if it erodes the test surface.
+
+    Deleting a test file or renaming it out of the test surface is
+    ``critical`` (kind ``tests_deleted``); removing lines inside a
+    test file is ``high`` (kind ``tests_weakened``). The finding
+    anchors to the test path being lost. Pure additions, renames INTO
+    the test surface and non-test changes carry no signal.
+    """
+    old = change.old_path
+    new = change.new_path
+    if (
+        change.change_type in ("deleted", "renamed")
+        and old is not None
+        and _is_test_surface_path(old)
+        and (new is None or not _is_test_surface_path(new))
+    ):
+        return ("GATE-DG-009", "tests_deleted", "critical", old)
+    if change.change_type == "modified":
+        primary = change.primary_path
+        if _is_test_surface_path(primary) and change.deletions > 0:
+            return ("GATE-DG-009", "tests_weakened", "high", primary)
+    return None
+
+
 def run_diff_guard(
     diff_text: str,
     *,
@@ -1054,6 +1272,23 @@ def run_diff_guard(
             detail = f"changes={changed_lines};limit={applied_config.max_file_changes}"
             findings.append(_finding("GATE-DG-006", "high", path, message))
             events.append(_event("GATE-DG-006", "oversized_file_change", path, detail))
+        test_signal = _test_surface_signal(change)
+        if test_signal is not None:
+            test_rule_id, test_kind, test_severity, test_path = test_signal
+            test_message = (
+                f"test surface removed: {test_path}"
+                if test_kind == "tests_deleted"
+                else f"test surface weakened (lines removed): {test_path}"
+            )
+            findings.append(_finding(test_rule_id, test_severity, test_path, test_message))
+            events.append(
+                _event(
+                    test_rule_id,
+                    test_kind,
+                    test_path,
+                    f"change_type={change.change_type}",
+                )
+            )
 
     byte_length = len(diff_bytes)
     if byte_length > applied_config.max_diff_bytes:
