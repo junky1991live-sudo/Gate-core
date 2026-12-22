@@ -45,8 +45,11 @@ decision trace.
 
 Bounded evidence reads
 ----------------------
-Every evidence file is read through a bounded read (at most one byte
-over the stage's limit): a hostile oversized file is never fully loaded
+Every evidence file is read through ``_read_bounded``: the stream is
+pulled in bounded chunks (never one unbounded ``read()``) and the cap
+is enforced WHILE streaming — an unbounded stream fails closed after
+at most ``max_bytes + 1`` bytes, and no single read ever requests more
+than the chunk size. A hostile oversized file is never fully loaded
 into memory, so no run can be memory-exhausted by a fake evidence file.
 Round-2 path discipline: a NUL byte in the path, a symlinked parent
 directory and non-regular files (FIFOs would hang the run on ``open``;
@@ -65,6 +68,29 @@ downgraded to an error. A static file over the CLI cap maps to that
 stage's error outcome (needs_human): the CLI cannot normalise evidence
 it refuses to load, and the adapter's own entry-count limit still
 applies underneath.
+
+Repository root and path normalisation
+---------------------------------------
+``run_gate`` takes ``repo_root`` (default: the working directory) and
+passes it to the static-analysis adapter, so absolute tool paths
+inside the root relativise and no host path leaks into findings,
+reports or verdicts. Configuration inputs normalise consistently:
+``--static`` tool names are stripped and case-folded (``RUFF=`` and
+``ruff=`` name the same tool; the duplicate rule applies AFTER the
+normalisation), spec paths are stripped, and the CLI's own
+``--diff``/``--report`` path arguments are stripped the same way.
+Exit codes normalise through the adapter's per-tool table
+(``tool_exit_code`` stays ``None`` here by the documented opt-out:
+the CLI does not capture exit codes itself).
+
+Verdict wiring
+---------------
+The run feeds every stage's integrity events to ``render_verdict``
+(``integrity_events=``), so a hard tamper signal blocks the verdict —
+never diluted by passing stages — and the decision trace records the
+event. The event channel being engaged also makes the render fail
+closed on any stage carrying no evidence hashes; every stage the CLI
+builds (real or error) carries evidence hashes.
 
 Stage naming
 ------------
@@ -126,6 +152,7 @@ import hashlib
 import os
 import stat
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -137,12 +164,26 @@ from gate_core.verdict import render_verdict
 
 DEFAULT_REPORT: str = "gate-report.json"
 
+#: Names this module exports for its tested surface. ``_read_bounded``,
+#: ``_read_evidence`` and ``_EvidenceTooLargeError`` carry a leading
+#: underscore (internal helpers, never part of the CLI's public
+#: promise) yet ARE part of the module's tested API: the test suite
+#: pins them by these exact names. Declaring them in ``__all__`` keeps
+#: pyright's reportPrivateUsage honest for every OTHER private name
+#: while recognising these as deliberate exports.
+__all__ = ["_EvidenceTooLargeError", "_read_bounded", "_read_evidence"]
+
 #: Bounded read cap for static-analysis evidence files (bytes). The
 #: adapter deliberately carries no raw byte-size limit (its entry-count
 #: limit bounds the parsing work), but the CLI still refuses to load an
 #: unbounded file into memory: a hostile multi-gigabyte "tool output"
 #: maps to that stage's error outcome instead of exhausting memory.
 MAX_STATIC_EVIDENCE_BYTES: int = 8 * 1024 * 1024
+
+#: Chunk size for every bounded evidence read (bytes). Small enough
+#: that no single read is unbounded, large enough that real files take
+#: a handful of reads; the cap itself is enforced while streaming.
+_READ_CHUNK_BYTES: int = 64 * 1024
 
 
 class GateArgumentError(ValueError):
@@ -182,9 +223,12 @@ class _Arguments:
 
 
 def _parse_static_specs(values: list[str]) -> list[tuple[str, str]]:
-    """Validate ``tool=path`` specs; return (tool, path) pairs in order.
+    """Validate and normalise ``tool=path`` specs; return (tool, path) pairs.
 
-    Raises ``GateArgumentError`` (never ``SystemExit``): this is shared
+    Tool names are stripped and case-folded and spec paths are stripped
+    BEFORE validation, so ``RUFF=`` and ``ruff=`` name the same tool and
+    the duplicate rule applies AFTER the normalisation. Raises
+    ``GateArgumentError`` (never ``SystemExit``): this is shared
     validation, usable from both the library entry point and the CLI
     boundary.
     """
@@ -196,6 +240,8 @@ def _parse_static_specs(values: list[str]) -> list[tuple[str, str]]:
             raise GateArgumentError(
                 f"--static expects tool=path (one of {', '.join(_STATIC_TOOLS)}): {value!r}"
             )
+        tool = tool.strip().casefold()
+        path = path.strip()
         if tool not in _STATIC_TOOLS:
             raise GateArgumentError(
                 f"unknown static analysis tool {tool!r} "
@@ -295,8 +341,42 @@ class _EvidencePathError(OSError):
     """
 
 
+def _read_bounded(
+    read: Callable[[int], bytes],
+    *,
+    max_bytes: int,
+    chunk_size: int,
+    path: str,
+) -> bytes:
+    """Pull a stream through bounded chunks, enforcing the cap WHILE streaming.
+
+    The reader is called with at most ``chunk_size`` bytes at a time and
+    at most ``max_bytes + 1`` bytes in total: an unbounded stream fails
+    closed (``_EvidenceTooLargeError``) after reading at most one byte
+    over the cap, and the run never buffers a huge read first and
+    discovers the limit afterwards. A stream that ends at or under the
+    cap is returned whole.
+    """
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be a positive integer")
+    if max_bytes < 0:
+        raise ValueError("max_bytes must be a non-negative integer")
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        request = min(chunk_size, max_bytes - total + 1)
+        chunk = read(request)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise _EvidenceTooLargeError(path=path, total_bytes=total, head_bytes=b"".join(chunks))
+    return b"".join(chunks)
+
+
 def _read_evidence(path: str, *, max_bytes: int) -> bytes:
-    """Read at most ``max_bytes + 1`` bytes of one REGULAR evidence file.
+    """Read at most ``max_bytes`` of one REGULAR evidence file, in bounded chunks.
 
     A file at or under the cap is returned whole; a file over the cap
     raises ``_EvidenceTooLargeError`` carrying the honest on-disk size
@@ -332,18 +412,22 @@ def _read_evidence(path: str, *, max_bytes: int) -> bytes:
         if not stat.S_ISREG(os.fstat(handle).st_mode):
             raise _EvidencePathError(f"evidence path is not a regular file: {path}")
         stream = os.fdopen(handle, "rb")
-        data = stream.read(max_bytes + 1)
-        if len(data) > max_bytes:
+        try:
+            return _read_bounded(
+                stream.read, max_bytes=max_bytes, chunk_size=_READ_CHUNK_BYTES, path=path
+            )
+        except _EvidenceTooLargeError as exc:
             size = os.fstat(stream.fileno()).st_size
-            if size < len(data):
-                size = len(data)
-            raise _EvidenceTooLargeError(path=path, total_bytes=int(size), head_bytes=data)
+            if size < exc.total_bytes:
+                size = exc.total_bytes
+            raise _EvidenceTooLargeError(
+                path=path, total_bytes=int(size), head_bytes=exc.head_bytes
+            ) from exc
     finally:
         if stream is None:
             os.close(handle)
         else:
             stream.close()
-    return data
 
 
 def _error_evidence_hash(message: str) -> str:
@@ -439,6 +523,7 @@ def _run_static_stage(
     output: str,
     started: datetime,
     ended: datetime,
+    repo_root: str,
 ) -> tuple[
     StageResult,
     tuple[Finding, ...],
@@ -450,14 +535,16 @@ def _run_static_stage(
     re-anchored StageResult carries ``static_analysis_<tool>`` so each
     tool's evidence stays a distinct stage for the verdict engine (one
     stage per tool: a merged stage could hide one tool's error behind
-    another's findings). Every other field is carried over unchanged,
-    through full validation.
+    another's findings). ``repo_root`` relativises absolute tool paths
+    inside the repository so no host path leaks into findings. Every
+    other field is carried over unchanged, through full validation.
     """
     stage = f"static_analysis_{tool}"
     try:
         result = static_analysis.run_static_analysis(
             output,
             tool=tool,
+            repo_root=repo_root,
             started=started,
             ended=ended,
         )
@@ -517,6 +604,21 @@ def _validated_clock(now: datetime | None) -> datetime:
         ) from exc
 
 
+def _validated_repo_root(repo_root: str | None) -> str:
+    """The repository root findings relativise against (cwd by default).
+
+    An explicitly provided root is stripped like every other path
+    argument; a blank one is a controlled ``GateArgumentError``, never a
+    silently assumed root.
+    """
+    if repo_root is None:
+        return os.getcwd()
+    root = repo_root.strip()
+    if not root:
+        raise GateArgumentError("repo_root must be a non-empty path when provided")
+    return root
+
+
 def run_gate(
     *,
     diff_path: str,
@@ -524,21 +626,29 @@ def run_gate(
     report_path: str = DEFAULT_REPORT,
     now: datetime | None = None,
     stdout: bool = False,
+    repo_root: str | None = None,
 ) -> int:
     """Run all stages over the evidence files; write the report; exit code.
 
     Every stage failure is contained: the stage reports ``error`` and
     the run continues, so one broken evidence file can never hide
-    another stage's findings. Evidence reads are bounded; an oversized
-    diff still blocks with the stage's own byte-limit signal. The exit
-    code mirrors the verdict, and a report that cannot be written maps
-    to exit 2 (needs_human) with a stderr message — never a traceback.
-    Raises ``GateArgumentError`` (a ``ValueError``) for malformed
-    ``--static`` specs or a naive ``now``; it never raises
-    ``SystemExit`` and never prints for spec errors itself.
+    another stage's findings. Evidence reads are bounded (enforced
+    while streaming); an oversized diff still blocks with the stage's
+    own byte-limit signal. ``repo_root`` (default: the working
+    directory) relativises absolute tool paths inside the repository.
+    The run's integrity events reach the verdict, so a hard tamper
+    signal blocks. The exit code mirrors the verdict, and a report that
+    cannot be written maps to exit 2 (needs_human) with a stderr
+    message — never a traceback. Raises ``GateArgumentError`` (a
+    ``ValueError``) for malformed ``--static`` specs, a naive ``now`` or
+    a blank ``repo_root``; it never raises ``SystemExit`` and never
+    prints for spec errors itself.
     """
     started = _validated_clock(now)
+    root = _validated_repo_root(repo_root)
     specs = _parse_static_specs(list(static_paths))
+    diff_path = diff_path.strip()
+    report_path = report_path.strip()
     ended = started
 
     stages: list[StageResult] = []
@@ -612,7 +722,7 @@ def run_gate(
             )
             findings_by_stage[stage] = ()
             continue
-        stage_result, findings, stage_events = _run_static_stage(tool, output, started, ended)
+        stage_result, findings, stage_events = _run_static_stage(tool, output, started, ended, root)
         stages.append(stage_result)
         findings_by_stage[stage_result.stage] = findings
         events.extend(stage_events)
@@ -621,6 +731,7 @@ def run_gate(
         stages,
         (result.stage for result in stages),
         findings_by_stage,
+        integrity_events=tuple(events),
     )
     run = build_report(
         run_id=_iso_utc(started),
