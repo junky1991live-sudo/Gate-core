@@ -365,6 +365,34 @@ def _check_stage_result(index: int, value: object) -> None:
         raise TypeError(f"stage_results[{index}] must be a StageResult, got {type(value).__name__}")
 
 
+def _snapshot_stages(stage_results: Iterable[StageResult]) -> tuple[StageResult, ...]:
+    """Snapshot and validate the stage results in one pass (fail closed).
+
+    ``str``/``bytes`` containers are rejected up front: iterating a
+    string element-wise would launder its characters as stage results,
+    and an EMPTY string would silently pass as "no stages", rendering a
+    fail-closed verdict for what is really type confusion (the same
+    Session 4.1 hardening the findings containers and the required-stage
+    iterable get). A non-iterable scalar gets the same structured
+    ``TypeError`` instead of CPython's bare "'int' object is not
+    iterable" — the render and the digest helper share this snapshot,
+    so every entry point rejects the same inputs identically.
+    """
+    if isinstance(stage_results, (str, bytes)):
+        raise TypeError(
+            f"stage_results must be an iterable of StageResult, not {type(stage_results).__name__}"
+        )
+    try:
+        stages = tuple(stage_results)
+    except TypeError as exc:
+        raise TypeError(
+            f"stage_results must be an iterable of StageResult, not {type(stage_results).__name__}"
+        ) from exc
+    for index, result in enumerate(stages):
+        _check_stage_result(index, result)
+    return stages
+
+
 def _check_fields_set(value: object) -> None:
     """Fail closed on a _fields_set that is neither None nor a set or frozenset.
 
@@ -493,7 +521,12 @@ def _validate_integrity_events(
         raise TypeError(
             f"integrity_events must be an iterable of IntegrityEvent, not {type(value).__name__}"
         )
-    events = tuple(value)
+    try:
+        events = tuple(value)
+    except TypeError as exc:
+        raise TypeError(
+            f"integrity_events must be an iterable of IntegrityEvent, not {type(value).__name__}"
+        ) from exc
     for index, event in enumerate(events):
         _check_integrity_event(index, event)
     return events
@@ -546,9 +579,7 @@ def verdict_evidence_digest(
     ``bound_evidence_digest``: the recomputation there fails closed on
     any change to the evidence.
     """
-    stages = tuple(stage_results)
-    for index, result in enumerate(stages):
-        _check_stage_result(index, result)
+    stages = _snapshot_stages(stage_results)
     required = _normalise_required(required_stages)
     findings = _snapshot_findings(findings_by_stage)
     events = _validate_integrity_events(integrity_events)
@@ -569,21 +600,21 @@ def render_verdict(
     full rule set. ``stage_results`` are processed in input order (the
     trace follows that order), ``required_stages`` is normalised by
     validation + deduplication + sorting, and ``findings_by_stage``
-    attributes findings to stage names. ``integrity_events`` engages
-    the event channel: hard events block, soft events need a human,
-    info events are cited, and any stage without evidence hashes fails
-    closed; ``None`` (the default) keeps the channel unengaged.
-    ``bound_evidence_digest`` re-verifies the evidence: the digest is
-    recomputed over the inputs handed to THIS render and any mismatch
-    raises ``ValueError``. Inputs are snapshotted in one pass before
-    validation — a one-shot iterator of stage results is consumed
-    exactly once, and the validated data is exactly the data that is
-    rendered.
+    attributes findings to stage names. ``str``/``bytes``/scalar
+    ``stage_results`` are rejected up front — a bare string is never
+    iterated element-wise, and an empty one never silently means "no
+    stages". ``integrity_events`` engages the event channel: hard
+    events block, soft events need a human, info events are cited, and
+    any stage without evidence hashes fails closed; ``None`` (the
+    default) keeps the channel unengaged. ``bound_evidence_digest``
+    re-verifies the evidence: the digest is recomputed over the inputs
+    handed to THIS render and any mismatch raises ``ValueError``.
+    Inputs are snapshotted in one pass before validation — a one-shot
+    iterator of stage results is consumed exactly once, and the
+    validated data is exactly the data that is rendered.
     """
     findings = _snapshot_findings(findings_by_stage)
-    stages = tuple(stage_results)
-    for index, result in enumerate(stages):
-        _check_stage_result(index, result)
+    stages = _snapshot_stages(stage_results)
     required = _normalise_required(required_stages)
     required_set = frozenset(required)
     events = _validate_integrity_events(integrity_events)
