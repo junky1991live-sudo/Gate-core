@@ -54,8 +54,8 @@ so reports are comparable across machines and timezone settings.
 ``RunReport.model_validate_json`` accepts exactly this serialised form
 (round-2 review fix): the reload is lossless — the reloaded report
 re-serialises to the identical string — and validated; tampered JSON
-(wrong types, extra or missing fields, findings for stages that did
-not run, a foreign schema version) is rejected with pydantic's
+(wrong types, extra or missing fields, findings for stages that did not
+run, a foreign schema version) is rejected with pydantic's
 ``ValidationError`` under strict mode: no silent coercion, ever.
 
 dump_report
@@ -71,8 +71,8 @@ write leaves the previous report intact, never a partial file, and a
 hardlinked or symlinked target is replaced, never written through.
 Absolute caller-owned paths are accepted. Parent directories are NOT
 created implicitly — the CLI passes a path in an existing directory.
-Path-policy violations raise ``ValueError``; I/O failures raise
-``OSError`` (the CLI maps both to a controlled needs_human exit).
+Path-policy violations raise ``ValueError``; I/O failures raise ``OSError``
+(the CLI maps both to a controlled needs_human exit).
 """
 
 from __future__ import annotations
@@ -162,6 +162,23 @@ def _check_not_str_bytes(key: str, value: object) -> None:
     if isinstance(value, (str, bytes)):
         raise TypeError(
             f"findings_by_stage[{key!r}] must be a sequence of Finding, not {type(value).__name__}"
+        )
+
+
+def _check_findings_mapping(value: object) -> None:
+    """Reject a non-mapping findings bundle before ``.items()`` is reached.
+
+    The declared ``Mapping`` parameter type is trusted statically, but
+    dynamically-typed callers can pass anything, so the runtime check
+    takes the value as plain ``object`` — the same discipline as the
+    verdict engine's ``_check_mapping``. A list, string, set or bare
+    object is the structured ``TypeError``, never an ``AttributeError``
+    crashing out of ``.items()``.
+    """
+    if not isinstance(value, Mapping):
+        raise TypeError(
+            f"findings_by_stage must be a mapping of stage name to findings, "
+            f"not {type(value).__name__}"
         )
 
 
@@ -351,18 +368,30 @@ def build_report(
     Every input is snapshotted in one pass (``tuple()``) BEFORE
     validation — the same TOCTOU discipline as the verdict engine — so a
     one-shot iterable is consumed exactly once and the validated data is
-    exactly the data that lands in the report.
+    exactly the data that lands in the report. Malformed inputs fail
+    closed with the structured ``TypeError`` the verdict engine uses:
+    a non-iterable ``stage_results``/``integrity_events``/findings value
+    never surfaces CPython's bare "'int' object is not iterable", and a
+    non-mapping ``findings_by_stage`` (a list, a string, a set, a bare
+    object) never reaches ``.items()`` as an ``AttributeError`` —
+    ``None`` stays the documented "no findings bundle" value.
     """
     if isinstance(stage_results, (str, bytes)):
         raise TypeError(
             f"stage_results must be an iterable of StageResult, not {type(stage_results).__name__}"
         )
-    stages = tuple(stage_results)
+    try:
+        stages = tuple(stage_results)
+    except TypeError as exc:
+        raise TypeError(
+            f"stage_results must be an iterable of StageResult, not {type(stage_results).__name__}"
+        ) from exc
     for index, result in enumerate(stages):
         _check_stage_result(index, result)
 
     findings: dict[str, tuple[Finding, ...]] = {}
     if findings_by_stage is not None:
+        _check_findings_mapping(findings_by_stage)
         # Snapshot the mapping's pairs BEFORE iterating the values: a
         # value whose iteration mutates the mapping can neither raise
         # mid-pass (RuntimeError) nor corrupt attribution — the report is
@@ -370,7 +399,13 @@ def build_report(
         items: list[tuple[str, Iterable[Finding]]] = list(findings_by_stage.items())
         for key, value in items:
             _check_not_str_bytes(key, value)
-            entries = tuple(value)
+            try:
+                entries = tuple(value)
+            except TypeError as exc:
+                raise TypeError(
+                    f"findings_by_stage[{key!r}] must be a sequence of Finding, "
+                    f"not {type(value).__name__}"
+                ) from exc
             for index, finding in enumerate(entries):
                 _check_finding(key, index, finding)
             findings[key] = entries
@@ -382,7 +417,13 @@ def build_report(
                 "integrity_events must be an iterable of IntegrityEvent, "
                 f"not {type(integrity_events).__name__}"
             )
-        events = tuple(integrity_events)
+        try:
+            events = tuple(integrity_events)
+        except TypeError as exc:
+            raise TypeError(
+                f"integrity_events must be an iterable of IntegrityEvent, "
+                f"not {type(integrity_events).__name__}"
+            ) from exc
         for index, event in enumerate(events):
             _check_integrity_event(index, event)
 
