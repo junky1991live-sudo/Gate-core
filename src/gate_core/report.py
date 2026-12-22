@@ -54,8 +54,8 @@ so reports are comparable across machines and timezone settings.
 ``RunReport.model_validate_json`` accepts exactly this serialised form
 (round-2 review fix): the reload is lossless — the reloaded report
 re-serialises to the identical string — and validated; tampered JSON
-(wrong types, extra or missing fields, findings for stages that did not
-run, a foreign schema version) is rejected with pydantic's
+(wrong types, extra or missing fields, findings for stages that did
+not run, a foreign schema version) is rejected with pydantic's
 ``ValidationError`` under strict mode: no silent coercion, ever.
 
 dump_report
@@ -71,8 +71,8 @@ write leaves the previous report intact, never a partial file, and a
 hardlinked or symlinked target is replaced, never written through.
 Absolute caller-owned paths are accepted. Parent directories are NOT
 created implicitly — the CLI passes a path in an existing directory.
-Path-policy violations raise ``ValueError``; I/O failures raise ``OSError``
-(the CLI maps both to a controlled needs_human exit).
+Path-policy violations raise ``ValueError``; I/O failures raise
+``OSError`` (the CLI maps both to a controlled needs_human exit).
 """
 
 from __future__ import annotations
