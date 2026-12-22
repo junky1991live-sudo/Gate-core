@@ -29,10 +29,18 @@ Block reasons
 - any hard-severity finding — severity ``high`` or ``critical``
   (``HARD_SEVERITIES``) — on ANY stage, required or optional, attributed
   or orphaned; or
-- a FAILED required stage.
+- a FAILED required stage; or
+- any HARD integrity event handed to the render (``integrity_events``):
+  tamper signals bind the verdict — no number of passing stages can
+  outweigh, average away or dilute them.
 
 needs_human reasons (never a pass)
 ----------------------------------
+- a SOFT integrity event (a warning signal is a human decision point,
+  never a pass);
+- with the integrity-event channel engaged (``integrity_events`` is not
+  ``None``), any stage carrying NO evidence hashes: an unevidenced
+  stage cannot back its outcome, so the render fails closed;
 - the stage result list is empty (nothing was verified);
 - a required stage was skipped, errored, or is absent from the results
   entirely (an absent required stage is treated as skipped);
@@ -128,11 +136,24 @@ Trace format
 Each line cites the stage, the outcome, or the finding severities it
 depends on, e.g. ``stage 'lint' (required): outcome=failed -> block`` or
 ``stage 'lint': 2 finding(s) (critical=1, low=1) -> block``. Severity
-counts inside a line are the non-zero severities in descending order. A
-pass closes the trace with one summary line.
+counts inside a line are the non-zero severities in descending order.
+Integrity events are cited in input order: a hard event as
+``integrity event (hard, kind=...) blocks the verdict``, a soft event
+as requiring human review, an info event as cited-but-non-blocking,
+and an unevidenced stage (channel engaged) as carrying no evidence.
+A pass closes the trace with one summary line.
 
-Out of M0 scope (documented decision): integrity-event aggregation
-(``IntegrityEvent`` is consumed elsewhere) and baseline comparison.
+Evidence digest binding
+------------------------
+``verdict_evidence_digest`` hashes the canonical snapshot of the
+validated inputs (stage results, required set, findings, events) into
+one ``sha256:``-prefixed digest. ``render_verdict`` accepts the digest
+of a previously rendered run (``bound_evidence_digest``), recomputes
+it over the inputs actually handed to THIS render, and fails closed
+with ``ValueError`` on any mismatch — tampered, truncated or swapped
+evidence can never silently re-render as a verdict.
+
+Out of M0 scope (documented decision): baseline comparison.
 (CLI wiring and report writing landed in Session 5:
 ``gate_core.cli`` consumes this module and ``gate_core.report``
 renders the run report.)
@@ -141,13 +162,15 @@ renders the run report.)
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Literal, Self, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from gate_core.contracts import Finding, StageResult
+from gate_core.contracts import Finding, IntegrityEvent, StageResult
 
 Decision = Literal["pass", "block", "needs_human"]
 
@@ -438,10 +461,107 @@ def _count_findings(findings: Sequence[Finding]) -> tuple[dict[str, int], int]:
     return counts, hard
 
 
+def _check_integrity_event(index: int, value: object) -> None:
+    """Fail closed on one integrity-event entry that is not an event.
+
+    The declared ``Iterable[IntegrityEvent]`` type is trusted statically;
+    dynamically-typed callers can still pass anything, so the runtime
+    check takes the value as plain ``object`` (the same discipline as
+    ``_check_stage_result`` and ``_check_finding``).
+    """
+    if not isinstance(value, IntegrityEvent):
+        raise TypeError(
+            f"integrity_events[{index}] must be an IntegrityEvent, got {type(value).__name__}"
+        )
+
+
+def _validate_integrity_events(
+    value: Iterable[IntegrityEvent] | None,
+) -> tuple[IntegrityEvent, ...] | None:
+    """Snapshot and validate the integrity-event channel (one pass).
+
+    ``None`` leaves the channel NOT engaged (legacy callers keep the
+    documented old behaviour). Anything else is snapshotted with
+    ``tuple()`` BEFORE validation and every entry must be an
+    ``IntegrityEvent`` — a ``str``/``bytes`` container is rejected up
+    front (iterating it element-wise would launder its characters as
+    events), exactly like the findings containers.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)):
+        raise TypeError(
+            f"integrity_events must be an iterable of IntegrityEvent, not {type(value).__name__}"
+        )
+    events = tuple(value)
+    for index, event in enumerate(events):
+        _check_integrity_event(index, event)
+    return events
+
+
+def _evidence_digest_payload(
+    stages: tuple[StageResult, ...],
+    required: tuple[str, ...],
+    findings: Mapping[str, tuple[Finding, ...]],
+    events: tuple[IntegrityEvent, ...] | None,
+) -> str:
+    """The sha256 digest over the canonical snapshot of the verdict inputs.
+
+    Deterministic: sorted keys, compact separators, ``mode="json"``
+    model dumps (datetimes as ISO strings) — the same validated inputs
+    always produce the same digest, and any change to a stage outcome,
+    the required set, a finding or an event changes it.
+    """
+    payload = json.dumps(
+        {
+            "events": None
+            if events is None
+            else [event.model_dump(mode="json") for event in events],
+            "findings": {
+                key: [finding.model_dump(mode="json") for finding in findings[key]]
+                for key in sorted(findings)
+            },
+            "required": list(required),
+            "stages": [stage.model_dump(mode="json") for stage in stages],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def verdict_evidence_digest(
+    stage_results: Iterable[StageResult],
+    required_stages: Iterable[str] = (),
+    findings_by_stage: Mapping[str, Sequence[Finding]] | None = None,
+    *,
+    integrity_events: Iterable[IntegrityEvent] | None = None,
+) -> str:
+    """The evidence digest binding one verdict render to its inputs.
+
+    Snapshots and validates exactly like ``render_verdict`` (stages in
+    input order, required set sorted and deduplicated, findings frozen
+    per stage, events snapshotted and validated), then hashes the
+    canonical snapshot. Pass the result back to a later render as
+    ``bound_evidence_digest``: the recomputation there fails closed on
+    any change to the evidence.
+    """
+    stages = tuple(stage_results)
+    for index, result in enumerate(stages):
+        _check_stage_result(index, result)
+    required = _normalise_required(required_stages)
+    findings = _snapshot_findings(findings_by_stage)
+    events = _validate_integrity_events(integrity_events)
+    return _evidence_digest_payload(stages, required, findings, events)
+
+
 def render_verdict(
     stage_results: Iterable[StageResult],
     required_stages: Iterable[str] = (),
     findings_by_stage: Mapping[str, Sequence[Finding]] | None = None,
+    *,
+    integrity_events: Iterable[IntegrityEvent] | None = None,
+    bound_evidence_digest: str | None = None,
 ) -> Verdict:
     """Render the gate verdict for one completed run.
 
@@ -449,10 +569,16 @@ def render_verdict(
     full rule set. ``stage_results`` are processed in input order (the
     trace follows that order), ``required_stages`` is normalised by
     validation + deduplication + sorting, and ``findings_by_stage``
-    attributes findings to stage names. Inputs are snapshotted in one
-    pass before validation — a one-shot iterator of stage results is
-    consumed exactly once, and the validated data is exactly the data
-    that is rendered.
+    attributes findings to stage names. ``integrity_events`` engages
+    the event channel: hard events block, soft events need a human,
+    info events are cited, and any stage without evidence hashes fails
+    closed; ``None`` (the default) keeps the channel unengaged.
+    ``bound_evidence_digest`` re-verifies the evidence: the digest is
+    recomputed over the inputs handed to THIS render and any mismatch
+    raises ``ValueError``. Inputs are snapshotted in one pass before
+    validation — a one-shot iterator of stage results is consumed
+    exactly once, and the validated data is exactly the data that is
+    rendered.
     """
     findings = _snapshot_findings(findings_by_stage)
     stages = tuple(stage_results)
@@ -460,6 +586,15 @@ def render_verdict(
         _check_stage_result(index, result)
     required = _normalise_required(required_stages)
     required_set = frozenset(required)
+    events = _validate_integrity_events(integrity_events)
+    if bound_evidence_digest is not None:
+        computed_digest = _evidence_digest_payload(stages, required, findings, events)
+        if computed_digest != bound_evidence_digest:
+            raise ValueError(
+                f"bound evidence digest mismatch: expected {bound_evidence_digest}, "
+                f"computed {computed_digest} — the evidence changed, was truncated "
+                f"or was tampered with"
+            )
 
     trace: list[str] = []
     block = False
@@ -581,6 +716,30 @@ def render_verdict(
             trace.append(
                 f"findings attributed to unknown stage {key!r}: 0 finding(s) -> needs_human"
             )
+
+    if events is not None:
+        # The event channel is engaged: hard events block (never diluted
+        # or outweighed by passing stages), soft events need a human,
+        # info events are cited in input order, and any stage carrying
+        # no evidence hashes fails closed.
+        for event in events:
+            if event.event_class == "hard":
+                block = True
+                trace.append(f"integrity event (hard, kind={event.kind}) blocks the verdict")
+            elif event.event_class == "soft":
+                needs_human = True
+                trace.append(
+                    f"integrity event (soft, kind={event.kind}) requires human review (never pass)"
+                )
+            else:
+                trace.append(f"integrity event (info, kind={event.kind}) cited (non-blocking)")
+        for result in stages:
+            if not result.evidence_hashes:
+                needs_human = True
+                trace.append(
+                    f"stage {result.stage!r} carries no evidence hashes "
+                    f"-> needs_human (fail closed)"
+                )
 
     missing = [name for name in required if name not in seen]
     for name in missing:
