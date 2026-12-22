@@ -67,21 +67,27 @@ equal the number of diagnostics of that severity. These re-computations
 catch truncated or edited output: a metrics/summary claim inconsistent
 with the results body is a parse error, not a green pass.
 
-Exit-code vs output mismatch
-----------------------------
+Exit-code normalisation (per tool, one cross-check)
+---------------------------------------------------
 
-When ``tool_exit_code`` is supplied, it is cross-checked against the
-parsed output: the accepted codes are 0 and 1; a non-zero exit with
-zero findings, a zero exit with findings, or any other code raises
-``StaticAnalysisParseError`` (ruff and bandit exit 1 when findings
-exist; pyright exits with the error count, so 0 and 1 cover the
-M0-relevant cases and anything else is suspicious). Passing ``None``
+When ``tool_exit_code`` is supplied it is cross-checked against the
+parsed output through ONE normalisation with documented per-tool
+semantics: ruff and bandit exit 1 iff any finding exists (0 = clean,
+warnings included in the count), while pyright's exit code IS its
+reported error count — warnings ride along as info findings but do
+not count towards the exit code, so a warnings-only pyright run
+legitimately exits 0 while still failing the stage. Any deviation —
+a non-zero exit with zero findings, a zero exit with findings, a
+pyright exit above or below the error count, or a negative code —
+raises ``StaticAnalysisParseError`` (the old {0, 1}-only table made
+a faithful caller's 2+-error pyright output a parse error and
+silently mislabelled a warnings-only exit-0 run). Passing ``None``
 (the default) skips the check — callers that cannot capture the exit
 code opt out deliberately. Mismatch is fail-closed because a spoofed
 exit status is exactly the evidence-tampering Gate exists to catch.
 
-Paths (fail closed, never normalised)
--------------------------------------
+Paths (fail closed; relativised against the repo root)
+------------------------------------------------------
 
 All paths must be relative, POSIX and canonical: no leading ``/``, no
 Windows drive prefix, no backslash anywhere (rejected, not rewritten),
@@ -94,6 +100,17 @@ that specific leading ``./`` framing is the one documented exception:
 it is stripped (the tool prepends it for relative-path invocations; it
 is bandit's own framing, not a traversal attempt). Any other
 non-canonical form raises.
+
+When ``repo_root`` is supplied (an absolute POSIX path — the Session 5
+CLI passes the run's repository root), absolute tool paths INSIDE
+that root are relativised to it: real pyright emits absolute host
+paths by default and ruff does when invoked with absolute arguments,
+and relativising keeps host paths out of findings, reports and
+verdicts. Anything that normalises OUTSIDE the root
+(``/repo/../etc/evil.py``) still fails closed — the tool has no
+business reporting files outside the repository — and without a
+``repo_root`` the strict relative-only rejection above stays (the
+opt-out never relativises against an assumed root).
 
 Severity mapping (documented decision)
 --------------------------------------
@@ -146,9 +163,12 @@ StageResult
 
 ``stage`` = ``"static_analysis"``; ``required`` = ``True`` (the M0
 stage is mandatory); ``outcome`` = ``"failed"`` iff any finding was
-emitted, else ``"passed"``; ``tool_digest`` = ``"sha256:" + sha256(tool
-id)`` (identifies which tool's dialect was parsed — the tool itself
-was run by the caller); ``stage_config_digest`` = the documented
+emitted, else ``"passed"``; ``tool_digest`` =
+``tool_identity_digest(tool, ...)`` — sha256 over the tool name alone
+when the caller attests nothing, or over the canonical
+``tool=``/``version=``/``executable=`` payload when the caller attests
+the version and executable it actually observed (the digest binds
+WHAT ran, not just the tool's name); ``stage_config_digest`` = the documented
 ``STATIC_ANALYSIS_CONFIG_DIGEST`` (the default-config digest — the
 config carries no tool-specific fields); ``runtime_config_digest``
 reflects the config actually applied; ``baseline_ref`` = ``None`` (no
@@ -179,6 +199,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -385,6 +406,46 @@ def _validate_relative_path(tool: str, value: object) -> str:
     return path
 
 
+def _validate_repo_root(tool: str, repo_root: object) -> str:
+    """Validate and canonicalise the repository root (absolute POSIX)."""
+    if not isinstance(repo_root, str):
+        raise StaticAnalysisParseError(f"{tool}: repo_root must be a string")
+    if not repo_root:
+        raise StaticAnalysisParseError(f"{tool}: repo_root must be a non-empty path")
+    if not repo_root.isprintable():
+        raise StaticAnalysisParseError(
+            f"{tool}: non-printable character in repo_root: {repo_root[:60]!r}"
+        )
+    root = posixpath.normpath(repo_root)
+    if not root.startswith("/"):
+        raise StaticAnalysisParseError(
+            f"{tool}: repo_root must be an absolute POSIX path: {repo_root[:60]!r}"
+        )
+    return root
+
+
+def _resolve_tool_path(tool: str, value: object, repo_root: str | None) -> str:
+    """Resolve one tool-reported path, fail closed, never silently normalised.
+
+    Without a ``repo_root`` the documented strict relative-only rule
+    applies. With one, an absolute path inside the root relativises to
+    it (real pyright emits absolute host paths by default); anything
+    that normalises outside the root is rejected — the tool has no
+    business reporting files outside the repository.
+    """
+    if not isinstance(value, str):
+        raise StaticAnalysisParseError(f"{tool}: path must be a string")
+    if repo_root is None or not value.startswith("/"):
+        return _validate_relative_path(tool, value)
+    resolved = posixpath.normpath(value)
+    if resolved == repo_root:
+        raise StaticAnalysisParseError(f"{tool}: path is the repo root itself: {value[:60]!r}")
+    prefix = "/" if repo_root == "/" else repo_root + "/"
+    if not resolved.startswith(prefix):
+        raise StaticAnalysisParseError(f"{tool}: path outside the repo root: {value[:60]!r}")
+    return _validate_relative_path(tool, resolved[len(prefix) :])
+
+
 def _validate_line(tool: str, field: str, value: object) -> int:
     """Validate a 1-based line number of integral type."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -431,10 +492,10 @@ def _strip_bandit_dot_slash(path: str) -> str:
 # --- per-tool entry parsing ---------------------------------------------
 
 
-def _parse_ruff_entry(tool: str, raw: object, index: int) -> _Entry:
+def _parse_ruff_entry(tool: str, raw: object, index: int, repo_root: str | None) -> _Entry:
     entry = _as_entry(tool, raw, index)
     code = _validate_rule_id(tool, _require_field(tool, entry, "code"))
-    path = _validate_relative_path(tool, _require_field(tool, entry, "filename"))
+    path = _resolve_tool_path(tool, _require_field(tool, entry, "filename"), repo_root)
     location = _as_dict(tool, _require_field(tool, entry, "location"), "'location'")
     row = _validate_line(tool, "location.row", _require_field(tool, location, "row"))
     message = _validate_message(tool, _require_field(tool, entry, "message"))
@@ -448,13 +509,13 @@ def _parse_ruff_entry(tool: str, raw: object, index: int) -> _Entry:
     )
 
 
-def _parse_bandit_entry(tool: str, raw: object, index: int) -> _Entry:
+def _parse_bandit_entry(tool: str, raw: object, index: int, repo_root: str | None) -> _Entry:
     entry = _as_entry(tool, raw, index)
     test_id = _validate_rule_id(tool, _require_field(tool, entry, "test_id"))
     raw_path = _require_field(tool, entry, "filename")
     if not isinstance(raw_path, str):
         raise StaticAnalysisParseError(f"{tool}: 'filename' must be a string")
-    path = _validate_relative_path(tool, _strip_bandit_dot_slash(raw_path))
+    path = _resolve_tool_path(tool, _strip_bandit_dot_slash(raw_path), repo_root)
     line = _validate_line(tool, "line_number", _require_field(tool, entry, "line_number"))
     message = _validate_message(tool, _require_field(tool, entry, "issue_text"))
     severity_key = _severity_key(
@@ -469,9 +530,9 @@ def _parse_bandit_entry(tool: str, raw: object, index: int) -> _Entry:
     )
 
 
-def _parse_pyright_entry(tool: str, raw: object, index: int) -> _Entry:
+def _parse_pyright_entry(tool: str, raw: object, index: int, repo_root: str | None) -> _Entry:
     entry = _as_entry(tool, raw, index)
-    path = _validate_relative_path(tool, _require_field(tool, entry, "file"))
+    path = _resolve_tool_path(tool, _require_field(tool, entry, "file"), repo_root)
     severity_key = _severity_key(
         tool, PYRIGHT_SEVERITY_MAP, _require_field(tool, entry, "severity")
     )
@@ -499,12 +560,12 @@ def _parse_pyright_entry(tool: str, raw: object, index: int) -> _Entry:
 # --- per-tool document parsing (shape + cross-validation) ----------------
 
 
-def _parse_ruff(tool: str, data: object) -> list[_Entry]:
+def _parse_ruff(tool: str, data: object, repo_root: str | None) -> list[_Entry]:
     items = _as_list(tool, data)
-    return [_parse_ruff_entry(tool, raw, index) for index, raw in enumerate(items)]
+    return [_parse_ruff_entry(tool, raw, index, repo_root) for index, raw in enumerate(items)]
 
 
-def _parse_bandit(tool: str, data: object) -> list[_Entry]:
+def _parse_bandit(tool: str, data: object, repo_root: str | None) -> list[_Entry]:
     document = _as_dict(tool, data, "top-level document")
     errors = _require_field(tool, document, "errors")
     if not isinstance(errors, list):
@@ -517,7 +578,9 @@ def _parse_bandit(tool: str, data: object) -> list[_Entry]:
     metrics = _require_field(tool, document, "metrics")
     metrics_dict = _as_dict(tool, metrics, "'metrics'")
     result_items = cast("list[object]", results)
-    entries = [_parse_bandit_entry(tool, raw, index) for index, raw in enumerate(result_items)]
+    entries = [
+        _parse_bandit_entry(tool, raw, index, repo_root) for index, raw in enumerate(result_items)
+    ]
     severity_tallies: dict[str, int] = {}
     for raw in result_items:
         entry = _as_entry(tool, raw, 0)
@@ -557,7 +620,8 @@ def _cross_check_bandit_metrics(
         )
 
 
-def _parse_pyright(tool: str, data: object) -> list[_Entry]:
+def _parse_pyright(tool: str, data: object, repo_root: str | None) -> tuple[list[_Entry], int]:
+    """Parse a pyright document; return (entries, reported-error count)."""
     document = _as_dict(tool, data, "top-level document")
     diagnostics = _require_field(tool, document, "generalDiagnostics")
     if not isinstance(diagnostics, list):
@@ -565,14 +629,14 @@ def _parse_pyright(tool: str, data: object) -> list[_Entry]:
     summary = _require_field(tool, document, "summary")
     summary_dict = _as_dict(tool, summary, "'summary'")
     items = cast("list[object]", diagnostics)
-    entries = [_parse_pyright_entry(tool, raw, index) for index, raw in enumerate(items)]
+    entries = [_parse_pyright_entry(tool, raw, index, repo_root) for index, raw in enumerate(items)]
     severity_tallies: dict[str, int] = {}
     for raw in items:
         entry = _as_entry(tool, raw, 0)
         key = _severity_key(tool, PYRIGHT_SEVERITY_MAP, _require_field(tool, entry, "severity"))
         severity_tallies[key] = severity_tallies.get(key, 0) + 1
     _cross_check_pyright_summary(tool, summary_dict, severity_tallies)
-    return entries
+    return entries, severity_tallies.get("error", 0)
 
 
 def _cross_check_pyright_summary(
@@ -658,20 +722,80 @@ def _emit_findings(
     return tuple(findings), tuple(events)
 
 
-def _check_exit_code(tool: str, exit_code: int, has_findings: bool) -> None:
-    """``exit_code`` is typed int at the boundary; bool is refused."""
+def _check_exit_code(tool: str, exit_code: int, finding_count: int, error_count: int) -> None:
+    """Normalise the exit code per tool, fail closed on any mismatch.
+
+    One cross-check, per-tool semantics: ruff and bandit exit 1 iff any
+    finding exists; pyright's exit code IS its reported error count
+    (warnings are findings but do not count towards the exit code).
+    ``exit_code`` is typed int at the boundary; bool is refused.
+    """
     if isinstance(exit_code, bool):
         raise StaticAnalysisParseError(f"{tool}: exit code must be an integer, not bool")
-    if exit_code not in (0, 1):
-        raise StaticAnalysisParseError(f"{tool}: unexpected exit code: {exit_code}")
-    if exit_code == 0 and has_findings:
+    if tool in ("ruff", "bandit"):
+        expected = 1 if finding_count else 0
+        if exit_code != expected:
+            raise StaticAnalysisParseError(
+                f"{tool}: exit code {exit_code} contradicts the output "
+                f"({finding_count} finding(s), expected exit code {expected}) "
+                f"(exit code vs output mismatch)"
+            )
+    else:  # the exit code IS the reported error count
+        if exit_code < 0:
+            raise StaticAnalysisParseError(f"{tool}: unexpected exit code: {exit_code}")
+        if exit_code != error_count:
+            raise StaticAnalysisParseError(
+                f"{tool}: exit code {exit_code} does not equal the reported error count "
+                f"{error_count} (exit code vs output mismatch)"
+            )
+
+
+def _validate_identity_attestation(tool: str, field: str, value: object) -> str:
+    """Validate one caller-attested identity string (version/executable)."""
+    if not isinstance(value, str):
         raise StaticAnalysisParseError(
-            f"{tool}: exit code 0 with findings in output (exit code vs output mismatch)"
+            f"{tool}: {field} identity attestation must be a string, got {type(value).__name__}"
         )
-    if exit_code == 1 and not has_findings:
+    if not value.strip():
+        raise StaticAnalysisParseError(f"{tool}: {field} identity attestation must not be blank")
+    if not value.isprintable():
         raise StaticAnalysisParseError(
-            f"{tool}: exit code 1 with no findings in output (exit code vs output mismatch)"
+            f"{tool}: {field} identity attestation must be printable: {value[:60]!r}"
         )
+    return value
+
+
+def tool_identity_digest(
+    tool: str,
+    *,
+    tool_version: str | None = None,
+    tool_executable: str | None = None,
+) -> str:
+    """The ``tool_digest`` binding the tool with its attested identity.
+
+    Without an attestation this is the documented name-only digest
+    (``"sha256:" + sha256(tool id)``) — the adapter never invents facts
+    it did not observe. With attested version and/or executable it is
+    sha256 over the canonical ``tool=``/``version=``/``executable=``
+    payload, so two builds of the same tool name with different
+    versions or executables never share a digest; recomputing the
+    helper over the same attestations verifies it. Blank or
+    non-printable attestations fail closed.
+    """
+    if tool not in TOOL_IDS:
+        raise StaticAnalysisParseError(f"unknown tool: {tool!r}")
+    if tool_version is None and tool_executable is None:
+        return "sha256:" + hashlib.sha256(tool.encode("utf-8")).hexdigest()
+    parts = [f"tool={tool}"]
+    if tool_version is not None:
+        parts.append(
+            f"version={_validate_identity_attestation(tool, 'tool_version', tool_version)}"
+        )
+    if tool_executable is not None:
+        parts.append(
+            f"executable={_validate_identity_attestation(tool, 'tool_executable', tool_executable)}"
+        )
+    return "sha256:" + hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
 def _assemble(
@@ -680,6 +804,9 @@ def _assemble(
     output: str,
     *,
     tool_exit_code: int | None = None,
+    error_count: int = 0,
+    tool_version: str | None = None,
+    tool_executable: str | None = None,
     config: StaticAnalysisConfig | None = None,
     started: datetime | None = None,
     ended: datetime | None = None,
@@ -692,13 +819,15 @@ def _assemble(
         )
     findings, events = _emit_findings(tool, entries)
     if tool_exit_code is not None:
-        _check_exit_code(tool, tool_exit_code, bool(findings))
+        _check_exit_code(tool, tool_exit_code, len(findings), error_count)
     outcome: Literal["passed", "failed"] = "failed" if findings else "passed"
     stage_result = StageResult(
         stage=STAGE_NAME,
         required=True,
         outcome=outcome,
-        tool_digest="sha256:" + hashlib.sha256(tool.encode("utf-8")).hexdigest(),
+        tool_digest=tool_identity_digest(
+            tool, tool_version=tool_version, tool_executable=tool_executable
+        ),
         stage_config_digest=STATIC_ANALYSIS_CONFIG_DIGEST,
         runtime_config_digest=_config_digest(applied_config),
         baseline_ref=None,
@@ -714,32 +843,38 @@ def _assemble(
     )
 
 
-def _parse_entries(tool: str, output: str) -> list[_Entry]:
-    """Parse one tool's output into validated entries (fail closed)."""
+def _parse_entries(tool: str, output: str, repo_root: str | None) -> tuple[list[_Entry], int]:
+    """Parse one tool's output into validated entries (fail closed).
+
+    Returns ``(entries, error_count)`` where ``error_count`` is the
+    number of raw-``error`` diagnostics — the count pyright's exit code
+    must equal; ruff and bandit do not use it.
+    """
     data = _parse_json(output, tool)
     if tool == "ruff":
-        return _parse_ruff(tool, data)
+        return _parse_ruff(tool, data, repo_root), 0
     if tool == "bandit":
-        return _parse_bandit(tool, data)
-    return _parse_pyright(tool, data)
+        return _parse_bandit(tool, data, repo_root), 0
+    return _parse_pyright(tool, data, repo_root)
 
 
 def normalise_ruff_json(output: str) -> StaticAnalysisResult:
     """Normalise ruff ``--output-format json`` output into contracts."""
     tool = "ruff"
-    return _assemble(tool, _parse_ruff(tool, _parse_json(output, tool)), output)
+    return _assemble(tool, _parse_ruff(tool, _parse_json(output, tool), None), output)
 
 
 def normalise_bandit_json(output: str) -> StaticAnalysisResult:
     """Normalise bandit ``-f json`` output into contracts."""
     tool = "bandit"
-    return _assemble(tool, _parse_bandit(tool, _parse_json(output, tool)), output)
+    return _assemble(tool, _parse_bandit(tool, _parse_json(output, tool), None), output)
 
 
 def normalise_pyright_json(output: str) -> StaticAnalysisResult:
     """Normalise pyright ``--outputjson`` output into contracts."""
     tool = "pyright"
-    return _assemble(tool, _parse_pyright(tool, _parse_json(output, tool)), output)
+    entries, _error_count = _parse_pyright(tool, _parse_json(output, tool), None)
+    return _assemble(tool, entries, output)
 
 
 def run_static_analysis(
@@ -747,6 +882,9 @@ def run_static_analysis(
     *,
     tool: str,
     tool_exit_code: int | None = None,
+    repo_root: str | None = None,
+    tool_version: str | None = None,
+    tool_executable: str | None = None,
     config: StaticAnalysisConfig | None = None,
     started: datetime | None = None,
     ended: datetime | None = None,
@@ -755,18 +893,27 @@ def run_static_analysis(
 
     ``tool`` selects the dialect (``"ruff"``, ``"bandit"``,
     ``"pyright"``); ``tool_exit_code``, when the caller captured it, is
-    cross-checked against the parsed output and a mismatch fails closed.
-    Raises ``StaticAnalysisParseError`` on malformed or inconsistent
-    input; the Session 5 CLI (``gate_core.cli``) maps that to a
+    normalised per tool and a mismatch fails closed; ``repo_root`` (an
+    absolute POSIX path) relativises absolute tool paths inside it,
+    keeping host paths out of findings, reports and verdicts;
+    ``tool_version`` and ``tool_executable`` attest the identity of
+    what actually ran and bind it into ``tool_digest``. Raises
+    ``StaticAnalysisParseError`` on malformed or inconsistent input;
+    the Session 5 CLI (``gate_core.cli``) maps that to a
     ``StageResult`` with outcome ``error``.
     """
     if tool not in TOOL_IDS:
         raise StaticAnalysisParseError(f"unknown tool: {tool!r}")
+    root = _validate_repo_root(tool, repo_root) if repo_root is not None else None
+    entries, error_count = _parse_entries(tool, output, root)
     return _assemble(
         tool,
-        _parse_entries(tool, output),
+        entries,
         output,
         tool_exit_code=tool_exit_code,
+        error_count=error_count,
+        tool_version=tool_version,
+        tool_executable=tool_executable,
         config=config,
         started=started,
         ended=ended,
