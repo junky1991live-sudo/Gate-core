@@ -90,7 +90,14 @@ The run feeds every stage's integrity events to ``render_verdict``
 never diluted by passing stages — and the decision trace records the
 event. The event channel being engaged also makes the render fail
 closed on any stage carrying no evidence hashes; every stage the CLI
-builds (real or error) carries evidence hashes.
+builds (real or error) carries evidence hashes. The render is also
+evidence-bound (DeepSeek review round): the CLI computes
+``verdict_evidence_digest`` over exactly the stages, required set,
+findings and events it hands to ``render_verdict`` and passes it as
+``bound_evidence_digest`` — the render recomputes the digest over the
+same evidence, and any mismatch (tampering between the binding and the
+render, or a wiring bug that drops or swaps evidence) fails closed with
+a controlled stderr message and exit 2, never a verdict, never a report.
 
 Stage naming
 ------------
@@ -160,7 +167,7 @@ from typing import Any, NoReturn
 from gate_core import diff_guard, static_analysis
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 from gate_core.report import build_report, dump_report
-from gate_core.verdict import render_verdict
+from gate_core.verdict import render_verdict, verdict_evidence_digest
 
 DEFAULT_REPORT: str = "gate-report.json"
 
@@ -637,12 +644,17 @@ def run_gate(
     own byte-limit signal. ``repo_root`` (default: the working
     directory) relativises absolute tool paths inside the repository.
     The run's integrity events reach the verdict, so a hard tamper
-    signal blocks. The exit code mirrors the verdict, and a report that
-    cannot be written maps to exit 2 (needs_human) with a stderr
-    message — never a traceback. Raises ``GateArgumentError`` (a
-    ``ValueError``) for malformed ``--static`` specs, a naive ``now`` or
-    a blank ``repo_root``; it never raises ``SystemExit`` and never
-    prints for spec errors itself.
+    signal blocks. The verdict render is evidence-bound: the digest
+    computed over the run's own evidence is handed to
+    ``render_verdict`` as ``bound_evidence_digest``, and a binding
+    mismatch is a controlled exit 2 with a stderr message (never a
+    traceback, never a report) — a verdict that does not match its
+    evidence is exactly a fail-closed stop. The exit code mirrors the
+    verdict, and a report that cannot be written maps to exit 2
+    (needs_human) with a stderr message — never a traceback. Raises
+    ``GateArgumentError`` (a ``ValueError``) for malformed ``--static``
+    specs, a naive ``now`` or a blank ``repo_root``; it never raises
+    ``SystemExit`` and never prints for spec errors itself.
     """
     started = _validated_clock(now)
     root = _validated_repo_root(repo_root)
@@ -727,12 +739,24 @@ def run_gate(
         findings_by_stage[stage_result.stage] = findings
         events.extend(stage_events)
 
-    verdict = render_verdict(
+    required_names = [result.stage for result in stages]
+    bound_evidence_digest = verdict_evidence_digest(
         stages,
-        (result.stage for result in stages),
+        required_names,
         findings_by_stage,
         integrity_events=tuple(events),
     )
+    try:
+        verdict = render_verdict(
+            stages,
+            required_names,
+            findings_by_stage,
+            integrity_events=tuple(events),
+            bound_evidence_digest=bound_evidence_digest,
+        )
+    except ValueError as exc:
+        print(f"gate: error: the verdict evidence binding failed: {exc}", file=sys.stderr)
+        return 2
     run = build_report(
         run_id=_iso_utc(started),
         verdict=verdict,
