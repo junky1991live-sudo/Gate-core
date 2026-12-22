@@ -419,33 +419,27 @@ class TestNoteBBareStringsAndScalars:
             )
 
     @pytest.mark.parametrize(
-        ("entry", "kwargs"),
-        [
-            ("render", {}),
-            ("digest", {}),
-        ],
-        ids=["render_verdict", "verdict_evidence_digest"],
+        "entry",
+        ["render", "digest", "report"],
+        ids=["render_verdict", "verdict_evidence_digest", "build_report"],
     )
-    @pytest.mark.parametrize("bare", ["abc", b"abc"], ids=["str", "bytes"])
-    def test_findings_value_as_bare_string_or_bytes_rejected(
-        self, entry: str, kwargs: dict[str, Any], bare: Any
+    @pytest.mark.parametrize("bad", ["abc", b"abc", 5], ids=["str", "bytes", "int"])
+    def test_findings_value_as_bare_string_bytes_or_scalar_rejected(
+        self, entry: str, bad: Any
     ) -> None:
-        findings: dict[str, Any] = {"lint": bare}
-        with pytest.raises(TypeError, match="must be a sequence of Finding, not"):
+        with pytest.raises(TypeError, match="must be a sequence"):
             if entry == "render":
-                render_verdict([stage_result()], ["lint"], findings)
+                render_verdict([stage_result()], ["lint"], {"lint": bad})
+            elif entry == "digest":
+                verdict_evidence_digest([stage_result()], ["lint"], {"lint": bad})
             else:
-                verdict_evidence_digest([stage_result()], ["lint"], findings)
-
-    def test_build_report_findings_value_as_bare_string_rejected(self) -> None:
-        with pytest.raises(TypeError, match="must be a sequence of Finding, not str"):
-            build_report(
-                run_id="r",
-                verdict=passing_verdict(),
-                stage_results=[stage_result()],
-                findings_by_stage={"lint": "abc"},  # type: ignore[dict-item]
-                integrity_events=None,
-            )
+                build_report(
+                    run_id="r",
+                    verdict=passing_verdict(),
+                    stage_results=[stage_result()],
+                    findings_by_stage={"lint": bad},  # type: ignore[dict-item]
+                    integrity_events=None,
+                )
 
     @pytest.mark.parametrize(
         "entry", ["render", "digest", "report"], ids=["render_verdict", "digest", "build_report"]
