@@ -1,6 +1,7 @@
 # NOW.md — current state of Gate
 
-Last updated: 2026-12-23, M0 Session 5 (CLI + report) — round-3 consolidated cross-model review fixes applied.
+Last updated: 2026-12-23, M0 Session 5 (CLI + report) — round-4
+consolidated cross-model review fixes applied.
 
 ## What exists right now
 
@@ -12,9 +13,9 @@ Last updated: 2026-12-23, M0 Session 5 (CLI + report) — round-3 consolidated c
   out-of-range line into a frozen contract object.
 - Diff Guard: `src/gate_core/diff_guard.py` (Session 2) — parses a git
   unified diff, classifies changed paths (policy / workflow /
-  tool_config / secret_like / other, casefolded), and emits hard
-  findings and integrity events for protected-path, binary, oversized
-  and whole-diff signals.
+  git_internals / tool_config / secret_like / other, casefolded), and
+  emits hard findings and integrity events for protected-path, binary,
+  oversized and whole-diff signals.
 - Static analysis adapter: `src/gate_core/static_analysis.py`
   (Session 3) — normalises ruff / bandit / pyright JSON output into the
   contracts, with duplicate-JSON-key rejection, metrics cross-checks,
@@ -95,15 +96,54 @@ Last updated: 2026-12-23, M0 Session 5 (CLI + report) — round-3 consolidated c
   `--tool-exit-code`, pyright included — N1/N6) that bind into the
   stage `tool_digest` and are cross-checked against the output, plus
   `--repo-root` for cwd-independent runs.
-- Tests: 961 tests across contracts, Diff Guard, static analysis,
+- Round-4 consolidated hardening (cross-model review of the round-3
+  tree: Claude / DeepSeek / Perplexity / Manus / ChatGPT notes,
+  2026-12-23): `classify_path` now fails closed on non-canonical
+  paths (`ValueError` — the `_data/../…` traversal and the
+  absolute/backslash/dot-segment spoofs can never classify by a
+  benign-looking basename; the parser already rejected them), any
+  `.git` path component is a new `git_internals` class with the
+  GATE-DG-011 hard signal (repository internals: hooks execute,
+  `.git/config` redefines tool behaviour), the ROOT `.github`
+  directory is a governance surface (unlisted files under it are at
+  least `tool_config`; nested `.github` stays inert), `.pytest.ini`
+  joins the tool-config basenames (fail-closed over-coverage of the
+  hidden spelling), test-weakening detection now names REMOVED
+  ASSERTIONS in the message (`assert …` / `self.assertX(…)` —
+  assertion erosion, not just line churn), closes the in-tree-rename
+  marker evasion (a rename inside `tests/` that adds a disabling
+  marker without deleting lines), and adds the empty-parametrize
+  marker (a test that can never run); the CLI detects evidence
+  mutation (`_EvidenceMutatedError`, an `OSError`): a file replaced
+  between the check and the open (different inode) or changed in size
+  under the bounded read (deleted/truncated/appended mid-read) maps
+  to the stage's `error` outcome — never a truncated-but-clean pass
+  (honest boundary: an unlink after the open still reads the complete
+  pre-unlink content, which is internally consistent and accepted);
+  the verdict render, report build and report write are fully
+  contained (a `TypeError` wiring bug is a controlled stderr message
+  and exit 2, never a traceback); and the two trust boundaries are
+  documented honestly in code (see below) rather than claimed closed:
+  tool identity attestations are CALLER CLAIMS, not proof of
+  execution (the strongest honest binding — digest binding plus the
+  exit-code-vs-output cross-check — is implemented; genuine execution
+  attestation is M1 and DEFERRED), and the report's `evidence_digest`
+  is an UNKEYED integrity digest, not a signature (it proves reload
+  self-consistency, never origin; signing is M1 and DEFERRED).
+- Tests: 1034 tests across contracts, Diff Guard, static analysis,
   verdict, report, CLI and the format gate — each session's tests
   written before its implementation (red -> green), including the 42
   tests of the Session 5 consolidated review round, the 56 tests of
-  the Session 5 round-2 review round, the 14 dict-bypass tests and the
-  139 tests of the round-3 consolidated cross-model review round
-  (verified red against the round-3 starting head before the fixes
-  landed; existing tests that pinned superseded behaviour were aligned
-  in the same commits as the fixes).
+  the Session 5 round-2 review round, the 14 dict-bypass tests, the
+  139 tests of the round-3 consolidated cross-model review round and
+  the 73 tests of the round-4 consolidated cross-model review round
+  (verified red against the round-4 starting head `a532233aa722…`
+  before the fixes landed; existing tests that pinned superseded
+  behaviour were aligned in the same commits as the fixes — the
+  round-4 changes to `test_diff_guard.py` are the canonical-path
+  property strategy, the `git_internals` class in `FILE_CLASSES` and
+  the rule-retune digest literal, each justified note-by-note in the
+  disposition table).
   `ruff format --check .` is enforced by a test, so a formatting
   regression fails the suite.
 - Tooling: uv project with exact version pins and a committed `uv.lock`,
@@ -125,6 +165,13 @@ Last updated: 2026-12-23, M0 Session 5 (CLI + report) — round-3 consolidated c
 - SARIF or any report format other than the pinned `gate-report/1`
   JSON.
 - Any server, network, LLM or signing component (out of M0 entirely).
+- Genuine execution attestation for tool output (M1, deferred — the
+  caller attestations are claims, not proof of execution; see the
+  "Attestation trust boundary" sections in `gate_core.cli` and
+  `gate_core.static_analysis` for the exact boundary).
+- Signature-based verification of the run report (M1, deferred — the
+  `evidence_digest` is an unkeyed integrity digest, not a signature;
+  see the "Evidence digest trust model" section in `gate_core.report`).
 
 ## Environment
 
@@ -136,9 +183,15 @@ uv sync && uv run pytest && uv run ruff check . && uv run pyright && uv run band
 
 ## Next step
 
-The Session 5 round-3 consolidated cross-model review fixes have landed
-(this branch). The upstream pull request's body still describes the
-round-2 state and is stale: the PR body is owned by the coordinator and
-is updated only by the coordinator — the agent never edits, rebases,
-merges or closes its own PR. The owner decides on merging (the agent
-never merges its own PRs).
+The Session 5 round-4 consolidated cross-model review fixes have landed
+(this branch). Two honestly-deferred trust gaps remain for M1
+(documented above): genuine execution attestation and report signing.
+The branch history carries duplicate-message commits from earlier
+push-transport retries and byte-verification relands (the "dirty
+ancestry" the round-4 review flagged): that is coordinator-owned
+history hygiene — the agent never rewrites it, never ours-merges,
+never merges upstream. The upstream pull request's body still
+describes the round-2 state and is stale: the PR body is owned by the
+coordinator and is updated only by the coordinator — the agent never
+edits, rebases, merges or closes its own PR. The owner decides on
+merging (the agent never merges its own PRs).

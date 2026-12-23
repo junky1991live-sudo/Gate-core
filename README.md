@@ -2,7 +2,7 @@
 
 Gate is a verification gate that checks work produced by AI coding agents and blocks it from merging unless the evidence passes.
 
-Status: M0 in progress. Sessions 1-5 landed (contracts, Diff Guard, static analysis adapter, verdict engine, CLI + report) plus the round-3 consolidated cross-model review hardening; see NOW.md for the current state and AGENTS.md for the rules. Note: the upstream pull request's body predates the round-3 fixes and is stale — it is owned by the coordinator, and the agent never edits or merges its own PR.
+Status: M0 in progress. Sessions 1-5 landed (contracts, Diff Guard, static analysis adapter, verdict engine, CLI + report) plus the round-3 and round-4 consolidated cross-model review hardening; see NOW.md for the current state and AGENTS.md for the rules. Honest trust boundaries (documented in code, deferred to M1): caller tool attestations are claims, not proof of execution, and the report's `evidence_digest` is an unkeyed integrity digest, not a signature. The branch history carries duplicate-message push-retry commits (coordinator-owned hygiene). Note: the upstream pull request's body predates the round-3 fixes and is stale — it is owned by the coordinator, and the agent never edits or merges its own PR.
 
 ## Usage (M0, local only)
 
