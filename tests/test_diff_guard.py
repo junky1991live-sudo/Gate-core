@@ -9,7 +9,7 @@ extended BEFORE the fixes. New coverage: rename/copy classification of
 BOTH sides, non-canonical paths (``//``, ``./`` segments, trailing
 tab/whitespace/control characters), empty and bare ``diff --git``
 sections failing closed, secret-like directory components
-(``secrets/``, ``.aws/``), ``Binary files ... differ`` path validation and
+(``secrets/``, ``.aws``), ``Binary files ... differ`` path validation and
 contradiction rejection, splitting the diff on ``\\n`` only, contradictory
 change markers raising, ``.github/actions/**`` as workflow, and the
 documented case-insensitive / any-depth policy for pyproject.toml and
@@ -61,12 +61,36 @@ END: datetime = START + timedelta(minutes=1)
 # rule tables, not just the numeric limits — the literal below pins the
 # digest of the CURRENT tables and is updated in the same commit as any
 # rule retune (a digest that ignores the rules would let two runs with
-# different classifications share a stage digest).
+# different classifications share a stage digest). Round-4 (notes 2/3/5)
+# retuned the tables (git-internals components, the root .github rule,
+# the .pytest.ini basename, the empty-parametrize and
+# removed-assertion markers), so the literal moved with them.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:6ed928cf142d5a8429594d361b766ffa7bf0420bf6bfd8b3fecede25cfc6dfb5"
+    "sha256:7a6cec0bcf842bd565c86c8beef7fd5950d9079708716c66541ac291ee0e55e0"
 )
-FILE_CLASSES: set[str] = {"policy", "workflow", "tool_config", "secret_like", "other"}
+FILE_CLASSES: set[str] = {
+    "policy",
+    "workflow",
+    "git_internals",
+    "tool_config",
+    "secret_like",
+    "other",
+}
 HEX64_RE: re.Pattern[str] = re.compile(r"[0-9a-f]{64}")
+
+# Round-4 review hardening (note 2): ``classify_path`` fails closed on
+# non-canonical paths, so the no-raise property generates CANONICAL
+# paths only (single-"/"-joined segments — the segment alphabet has no
+# "/" — with no "."/".."/empty segment, no absolute/drive/backslash/
+# space/non-printable input).
+CANONICAL_SEGMENT_STRATEGY: st.SearchStrategy[str] = st.text(
+    alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_",
+    min_size=1,
+    max_size=12,
+).filter(lambda segment: segment not in (".", ".."))
+CANONICAL_PATH_STRATEGY: st.SearchStrategy[str] = st.lists(
+    CANONICAL_SEGMENT_STRATEGY, min_size=1, max_size=4
+).map("/".join)
 
 SAFE_PATHS: tuple[str, ...] = tuple(
     f"{directory}/{name}.py"
@@ -93,7 +117,6 @@ HOSTILE_PATHS: tuple[str, ...] = (
     "..\\evil.py",
 )
 HOSTILE_PATH_STRATEGY: st.SearchStrategy[str] = st.sampled_from(HOSTILE_PATHS)
-PATH_CHARS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./-_"
 
 
 def build_hunk(ctx: int, minus: int, plus: int, old_start: int = 1, new_start: int = 1) -> str:
@@ -1836,8 +1859,10 @@ class TestProperties:
         assert change.file_class == "other"
 
     @settings(deadline=None)
-    @given(path=st.text(alphabet=PATH_CHARS, min_size=1, max_size=40))
+    @given(path=CANONICAL_PATH_STRATEGY)
     def test_classify_path_returns_valid_class(self, path: str) -> None:
+        # Round-4 (note 2): canonical inputs always classify (never raise);
+        # non-canonical inputs fail closed — pinned in the round-4 suite.
         assert classify_path(path) in FILE_CLASSES
 
     @settings(deadline=None)
