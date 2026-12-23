@@ -159,7 +159,7 @@ import hashlib
 import os
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -222,11 +222,24 @@ _STATIC_TOOLS: tuple[str, ...] = ("ruff", "bandit", "pyright")
 class _Arguments:
     """Parsed CLI arguments (argparse namespace with a typed facade)."""
 
-    def __init__(self, namespace: argparse.Namespace) -> None:
+    def __init__(
+        self,
+        namespace: argparse.Namespace,
+        *,
+        tool_versions: dict[str, str],
+        tool_executables: dict[str, str],
+        tool_exit_codes: dict[str, int],
+    ) -> None:
         self.diff: str = namespace.diff
         self.static: tuple[str, ...] = tuple(namespace.static)
         self.report: str = namespace.report
         self.stdout: bool = namespace.stdout
+        self.repo_root: str | None = namespace.repo_root
+        # Round-3 review hardening (N1/N6): the tool identity attestations
+        # the caller supplies — parsed and validated, never raw strings.
+        self.tool_versions: dict[str, str] = tool_versions
+        self.tool_executables: dict[str, str] = tool_executables
+        self.tool_exit_codes: dict[str, int] = tool_exit_codes
 
 
 def _parse_static_specs(values: list[str]) -> list[tuple[str, str]]:
@@ -269,6 +282,58 @@ def _usage_error(message: str) -> NoReturn:
     raise SystemExit(2)
 
 
+def _parse_attestations(
+    values: list[str], specs: list[tuple[str, str]], flag: str
+) -> dict[str, str]:
+    """Validate and normalise ``TOOL=VALUE`` identity attestations.
+
+    Round-3 review hardening (N1/N6): every attestation names a tool
+    that HAS a ``--static`` spec (attest what actually ran, never an
+    unobserved tool), the tool appears at most once, and the value is
+    stripped — a blank attestation is rejected, not silently kept.
+    Raises ``GateArgumentError`` (never ``SystemExit``): shared
+    validation, usable from the library entry point and the CLI
+    boundary alike.
+    """
+    allowed = {tool for tool, _ in specs}
+    attested: dict[str, str] = {}
+    for value in values:
+        tool, separator, payload = value.partition("=")
+        if not separator:
+            raise GateArgumentError(
+                f"--{flag} expects TOOL=VALUE (one of {', '.join(sorted(allowed))}): {value!r}"
+            )
+        tool = tool.strip().casefold()
+        if tool not in allowed:
+            raise GateArgumentError(
+                f"--{flag} attests tool {tool!r}, which has no --static spec "
+                "(attest only what actually ran)"
+            )
+        if tool in attested:
+            raise GateArgumentError(f"duplicate --{flag} attestation for tool: {tool}")
+        payload = payload.strip()
+        if not payload:
+            raise GateArgumentError(f"--{flag} {tool}= requires a value")
+        attested[tool] = payload
+    return attested
+
+
+def _parse_exit_code_attestations(
+    values: list[str], specs: list[tuple[str, str]]
+) -> dict[str, int]:
+    """Validate ``TOOL=EXIT`` exit-code attestations (integers only)."""
+    attested = _parse_attestations(values, specs, "tool-exit-code")
+    codes: dict[str, int] = {}
+    for tool, raw in attested.items():
+        try:
+            codes[tool] = int(raw)
+        except ValueError:
+            raise GateArgumentError(
+                f"--tool-exit-code {tool}={raw!r} is not an integer exit code"
+            ) from None
+    return codes
+
+
 def parse_arguments(argv: list[str]) -> _Arguments:
     """Parse and validate the CLI arguments; exit 2 on any error.
 
@@ -279,10 +344,24 @@ def parse_arguments(argv: list[str]) -> _Arguments:
     - ``--static TOOL=PATH`` (repeatable, at most once per tool):
       static-analysis output file; TOOL must be one of ruff, bandit or
       pyright; a malformed spec or a duplicate tool is rejected.
+    - ``--tool-version TOOL=VERSION`` / ``--tool-executable TOOL=PATH``
+      / ``--tool-exit-code TOOL=CODE`` (repeatable, at most once per
+      tool; round-3 review hardening, N1/N6): the caller attests the
+      identity of the tool that produced each ``--static`` output — the
+      version and executable bind into the stage's ``tool_digest``
+      (the pyright version is attested exactly like ruff's), and the
+      exit code is cross-checked against the parsed output (a
+      contradiction is the stage's error, never a silent pass). The
+      attested tool must have a ``--static`` spec; values are stripped;
+      a non-integer exit code is rejected.
     - ``--report PATH``: path for the JSON run report, default
       ``gate-report.json`` in the current directory. The path must not
       contain ``..`` segments, a NUL byte, or a symlinked component
       (the writer rejects all three).
+    - ``--repo-root PATH`` (round-3 review hardening): the repository
+      root findings relativise against, instead of the working
+      directory — cwd-independent runs for callers that invoke Gate
+      from elsewhere.
     - ``--stdout``: additionally print the decision line and the full
       decision trace to stdout (diagnostics always go to stderr).
 
@@ -312,6 +391,36 @@ def parse_arguments(argv: list[str]) -> _Arguments:
         "(repeatable, once per tool)",
     )
     parser.add_argument(
+        "--tool-version",
+        action="append",
+        default=[],
+        metavar="TOOL=VERSION",
+        help="attest the version of the tool that produced TOOL=PATH "
+        "(binds into the stage tool_digest; repeatable, once per tool)",
+    )
+    parser.add_argument(
+        "--tool-executable",
+        action="append",
+        default=[],
+        metavar="TOOL=PATH",
+        help="attest the executable that produced TOOL=PATH "
+        "(binds into the stage tool_digest; repeatable, once per tool)",
+    )
+    parser.add_argument(
+        "--tool-exit-code",
+        action="append",
+        default=[],
+        metavar="TOOL=CODE",
+        help="attest the exit code the tool exited with (cross-checked "
+        "against its output; repeatable, once per tool)",
+    )
+    parser.add_argument(
+        "--repo-root",
+        default=None,
+        metavar="PATH",
+        help="repository root findings relativise against (default: the working directory)",
+    )
+    parser.add_argument(
         "--report",
         default=DEFAULT_REPORT,
         help=f"path for the JSON run report (default: {DEFAULT_REPORT})",
@@ -323,10 +432,18 @@ def parse_arguments(argv: list[str]) -> _Arguments:
     )
     args = parser.parse_args(argv)
     try:
-        _parse_static_specs(args.static)
+        specs = _parse_static_specs(args.static)
+        tool_versions = _parse_attestations(args.tool_version, specs, "tool-version")
+        tool_executables = _parse_attestations(args.tool_executable, specs, "tool-executable")
+        tool_exit_codes = _parse_exit_code_attestations(args.tool_exit_code, specs)
     except GateArgumentError as exc:
         _usage_error(str(exc))
-    return _Arguments(args)
+    return _Arguments(
+        args,
+        tool_versions=tool_versions,
+        tool_executables=tool_executables,
+        tool_exit_codes=tool_exit_codes,
+    )
 
 
 class _EvidenceTooLargeError(Exception):
@@ -525,12 +642,68 @@ def _anchor_stage_result(result: StageResult, stage: str) -> StageResult:
     return StageResult(**fields)
 
 
+def _validated_attestations(
+    values: Mapping[str, str] | None, specs: list[tuple[str, str]], field: str
+) -> dict[str, str]:
+    """Validate library-supplied identity attestations (fail closed).
+
+    ``run_gate`` accepts the attestations as a mapping (the CLI hands
+    the parsed flags through); every key must name a tool with a
+    ``--static`` spec, values are stripped, and blanks are rejected —
+    the same rules the CLI boundary enforces, applied at the library
+    boundary so direct callers cannot bypass them.
+    """
+    allowed = {tool for tool, _ in specs}
+    validated: dict[str, str] = {}
+    if values is None:
+        return validated
+    for raw_tool, raw_value in values.items():
+        tool = raw_tool.strip().casefold()
+        if tool not in allowed:
+            raise GateArgumentError(
+                f"{field} attests tool {tool!r}, which has no static spec "
+                "(attest only what actually ran)"
+            )
+        value = raw_value.strip()
+        if not value:
+            raise GateArgumentError(f"{field}[{tool!r}] must be a non-blank string")
+        validated[tool] = value
+    return validated
+
+
+def _validated_exit_codes(
+    values: Mapping[str, int] | None, specs: list[tuple[str, str]]
+) -> dict[str, int]:
+    """Validate library-supplied exit-code attestations (integers only)."""
+    allowed = {tool for tool, _ in specs}
+    validated: dict[str, int] = {}
+    if values is None:
+        return validated
+    for raw_tool, code in values.items():
+        tool = raw_tool.strip().casefold()
+        if tool not in allowed:
+            raise GateArgumentError(
+                f"tool_exit_codes attests tool {tool!r}, which has no static spec "
+                "(attest only what actually ran)"
+            )
+        if isinstance(code, bool):
+            raise GateArgumentError(
+                f"tool_exit_codes[{tool!r}] must be an integer exit code, not bool"
+            )
+        validated[tool] = code
+    return validated
+
+
 def _run_static_stage(
     tool: str,
     output: str,
     started: datetime,
     ended: datetime,
     repo_root: str,
+    *,
+    tool_version: str | None = None,
+    tool_executable: str | None = None,
+    tool_exit_code: int | None = None,
 ) -> tuple[
     StageResult,
     tuple[Finding, ...],
@@ -543,8 +716,11 @@ def _run_static_stage(
     tool's evidence stays a distinct stage for the verdict engine (one
     stage per tool: a merged stage could hide one tool's error behind
     another's findings). ``repo_root`` relativises absolute tool paths
-    inside the repository so no host path leaks into findings. Every
-    other field is carried over unchanged, through full validation.
+    inside the repository so no host path leaks into findings;
+    ``tool_version``/``tool_executable``/``tool_exit_code`` are the
+    caller's identity attestations, bound into ``tool_digest`` and
+    cross-checked against the parsed output (N1/N6). Every other field
+    is carried over unchanged, through full validation.
     """
     stage = f"static_analysis_{tool}"
     try:
@@ -552,6 +728,9 @@ def _run_static_stage(
             output,
             tool=tool,
             repo_root=repo_root,
+            tool_version=tool_version,
+            tool_executable=tool_executable,
+            tool_exit_code=tool_exit_code,
             started=started,
             ended=ended,
         )
@@ -634,6 +813,9 @@ def run_gate(
     now: datetime | None = None,
     stdout: bool = False,
     repo_root: str | None = None,
+    tool_versions: Mapping[str, str] | None = None,
+    tool_executables: Mapping[str, str] | None = None,
+    tool_exit_codes: Mapping[str, int] | None = None,
 ) -> int:
     """Run all stages over the evidence files; write the report; exit code.
 
@@ -659,6 +841,14 @@ def run_gate(
     started = _validated_clock(now)
     root = _validated_repo_root(repo_root)
     specs = _parse_static_specs(list(static_paths))
+    # Round-3 review hardening (N1/N6): the identity attestations are
+    # validated against the specs (attest only what actually ran),
+    # stripped, and bound into each stage's tool_digest; the exit code
+    # is cross-checked inside the adapter — a contradiction is the
+    # stage's error, never a silent pass.
+    versions = _validated_attestations(tool_versions, specs, "tool_versions")
+    executables = _validated_attestations(tool_executables, specs, "tool_executables")
+    exit_codes = _validated_exit_codes(tool_exit_codes, specs)
     diff_path = diff_path.strip()
     report_path = report_path.strip()
     ended = started
@@ -734,7 +924,16 @@ def run_gate(
             )
             findings_by_stage[stage] = ()
             continue
-        stage_result, findings, stage_events = _run_static_stage(tool, output, started, ended, root)
+        stage_result, findings, stage_events = _run_static_stage(
+            tool,
+            output,
+            started,
+            ended,
+            root,
+            tool_version=versions.get(tool),
+            tool_executable=executables.get(tool),
+            tool_exit_code=exit_codes.get(tool),
+        )
         stages.append(stage_result)
         findings_by_stage[stage_result.stage] = findings
         events.extend(stage_events)
@@ -785,6 +984,10 @@ def main(argv: list[str] | None = None) -> int:
             static_paths=arguments.static,
             report_path=arguments.report,
             stdout=arguments.stdout,
+            repo_root=arguments.repo_root,
+            tool_versions=arguments.tool_versions,
+            tool_executables=arguments.tool_executables,
+            tool_exit_codes=arguments.tool_exit_codes,
         )
     except GateArgumentError as exc:
         _usage_error(str(exc))
