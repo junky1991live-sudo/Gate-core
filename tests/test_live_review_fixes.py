@@ -373,16 +373,15 @@ class TestLiveReviewPathRelativisation:
 
 
 class TestLiveReviewPyrightExitAndWarnings:
-    """pyright exits with the error count; warnings are findings, not noise.
+    """pyright follows the real CLI exits; warnings are findings, not noise.
 
-    The old {0, 1}-only table made a faithful caller's 2+-error output a
-    parse error and treated a warnings-only exit-0 run as an
-    exit/output mismatch. Exit codes are now normalised per tool (one
-    cross-check, per-tool semantics): ruff/bandit exit 1 iff any
-    finding exists; pyright's exit code must equal its error count,
-    warnings ride along as info findings. And warnings are never
-    silently clean: any finding fails the stage, exactly as the
-    documented contract pins.
+    Round-3 review hardening (B2, verified against pyright 1.1.414):
+    pyright exits 0 with no error diagnostics, 1 with ONE OR MORE
+    errors (the count is not the exit code), and 2/3/4 when the tool
+    itself failed — that output is rejected, not parsed. ruff/bandit
+    exit 1 iff any finding exists. And warnings are never silently
+    clean: any finding fails the stage, exactly as the documented
+    contract pins.
     """
 
     def test_pyright_warnings_only_with_exit_zero_parses(self) -> None:
@@ -391,14 +390,26 @@ class TestLiveReviewPyrightExitAndWarnings:
         assert result.findings[0].severity == "info"
         assert result.stage_result.outcome == "failed"
 
-    def test_pyright_exit_code_equals_error_count(self) -> None:
+    def test_pyright_exit_one_with_multiple_errors_parses(self) -> None:
+        # B2: exit 1 means one or more error diagnostics — the count is
+        # not the exit code, so a faithful 3-error run exits 1.
         result = run_static_analysis(
             pyright_json([pyright_diagnostic(), pyright_diagnostic(), pyright_diagnostic()]),
             tool="pyright",
-            tool_exit_code=3,
+            tool_exit_code=1,
         )
         assert len(result.findings) == 3
         assert result.stage_result.outcome == "failed"
+
+    def test_pyright_tool_failure_exit_with_errors_raises(self) -> None:
+        # Exit 3 is pyright's own failure exit: the output cannot be
+        # trusted as evidence, no matter how many errors it claims.
+        with pytest.raises(StaticAnalysisParseError, match="exit"):
+            run_static_analysis(
+                pyright_json([pyright_diagnostic(), pyright_diagnostic(), pyright_diagnostic()]),
+                tool="pyright",
+                tool_exit_code=3,
+            )
 
     def test_pyright_exit_one_with_error_and_warning(self) -> None:
         payload = pyright_json([pyright_diagnostic(), pyright_diagnostic(severity="warning")])
@@ -603,7 +614,7 @@ class TestLiveReviewNonAsciiQuotedPaths:
 
     git C-quotes any path containing bytes outside the printable ASCII
     range (and any path with quotes/backslashes):
-    ``diff --git "a/src/caf\\303\\251.py" "b/src/caf\\303\\251.py"``.
+    ``diff --git "a/src/caf\303\251.py" "b/src/caf\303\251.py"``.
     The quoted form used to be a parse error, so a legitimate
     non-ASCII path errored the whole stage. Quoted paths are now
     decoded — octal UTF-8 byte escapes plus the standard C escapes —
@@ -612,8 +623,8 @@ class TestLiveReviewNonAsciiQuotedPaths:
     """
 
     def test_quoted_non_ascii_path_decodes_end_to_end(self) -> None:
-        old = '"a/src/caf\\303\\251.py"'
-        new = '"b/src/caf\\303\\251.py"'
+        old = '"a/src/caf\303\251.py"'
+        new = '"b/src/caf\303\251.py"'
         diff = (
             f"diff --git {old} {new}\n"
             "index 1111111..2222222 100644\n"
@@ -660,9 +671,9 @@ class TestLiveReviewNonAsciiQuotedPaths:
 
     def test_quoted_rename_paths_decode(self) -> None:
         diff = (
-            'diff --git "a/src/caf\\303\\251.py" "b/src/cafe.py"\n'
+            'diff --git "a/src/caf\303\251.py" "b/src/cafe.py"\n'
             "similarity index 100%\n"
-            'rename from "src/caf\\303\\251.py"\n'
+            'rename from "src/caf\303\251.py"\n'
             'rename to "src/cafe.py"\n'
         )
         result = run_diff_guard(diff)
@@ -673,10 +684,10 @@ class TestLiveReviewNonAsciiQuotedPaths:
 
     def test_invalid_escape_in_quoted_path_raises(self) -> None:
         diff = (
-            'diff --git "a/caf\\z.py" "b/caf\\z.py"\n'
+            'diff --git "a/caf\z.py" "b/caf\z.py"\n'
             "index 1111111..2222222 100644\n"
-            '--- "a/caf\\z.py"\n'
-            '+++ "b/caf\\z.py"\n'
+            '--- "a/caf\z.py"\n'
+            '+++ "b/caf\z.py"\n'
         )
         with pytest.raises(DiffParseError, match="escape"):
             run_diff_guard(diff)
@@ -685,10 +696,10 @@ class TestLiveReviewNonAsciiQuotedPaths:
         # A lone lead byte is not valid UTF-8: fail closed, never
         # half-decoded garbage in a finding path.
         diff = (
-            'diff --git "a/caf\\303.py" "b/caf\\303.py"\n'
+            'diff --git "a/caf\303.py" "b/caf\303.py"\n'
             "index 1111111..2222222 100644\n"
-            '--- "a/caf\\303.py"\n'
-            '+++ "b/caf\\303.py"\n'
+            '--- "a/caf\303.py"\n'
+            '+++ "b/caf\303.py"\n'
         )
         with pytest.raises(DiffParseError, match="UTF-8"):
             run_diff_guard(diff)
@@ -703,10 +714,10 @@ class TestLiveReviewNonAsciiQuotedPaths:
         # from an escape still fails the printable rule. Decoding
         # widens the accepted alphabet, never the validation.
         diff = (
-            'diff --git "a/src/caf\\t.py" "b/src/caf\\t.py"\n'
+            'diff --git "a/src/caf\t.py" "b/src/caf\t.py"\n'
             "index 1111111..2222222 100644\n"
-            '--- "a/src/caf\\t.py"\n'
-            '+++ "b/src/caf\\t.py"\n'
+            '--- "a/src/caf\t.py"\n'
+            '+++ "b/src/caf\t.py"\n'
             "@@ -1,1 +1,1 @@\n"
             " context\n"
         )
