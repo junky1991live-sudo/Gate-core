@@ -164,11 +164,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Literal, Self, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, field_serializer, model_validator
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 
@@ -203,31 +203,63 @@ _SEVERITY_DESCENDING: tuple[str, ...] = ("critical", "high", "medium", "low", "i
 _CountValue = TypeVar("_CountValue")
 
 
-class _ReadOnlyCounts(dict[str, _CountValue]):
-    """A dict that refuses every mutation (read-only exposure).
+class _ReadOnlyCounts(Mapping[str, _CountValue]):
+    """A non-dict mapping that refuses every mutation (read-only exposure).
 
     The verdict's summary counts are shared evidence: a caller mutating
     ``stages_by_outcome`` after the render would silently change what a
-    later serialisation reports. A ``dict`` subclass (not a
-    ``MappingProxyType`` field value) keeps pydantic serialisation, strict
-    validation, plain-dict equality and ``copy.deepcopy`` all working;
-    ``__reduce__`` reconstructs the copy through the constructor so a
-    validated copy never needs the mutators.
+    later serialisation reports. Round-3 review hardening: the wrapper
+    must NOT subclass ``dict`` — a ``dict`` subclass stays mutable
+    straight through the C level (``dict.__setitem__``/``dict.update``/
+    ``dict.clear`` and ``mapping.__init__`` bypass every overridden
+    mutator). As a plain ``Mapping`` implementation each of those
+    raises ``TypeError``, and reads, plain-dict equality,
+    ``copy.deepcopy`` (via ``__reduce__``) and serialisation (via the
+    field serializers, which unwrap to plain dicts) all keep working.
     """
 
-    __slots__ = ()
+    __slots__ = ("_data",)
 
     def _immutable(self, *args: object, **kwargs: object) -> None:
         raise TypeError("the verdict summary counts are read-only")
 
+    # The documented mutation surface keeps raising the structured
+    # TypeError (never an AttributeError): the class no longer
+    # subclasses dict, so these overrides are the whole surface.
     __setitem__ = _immutable  # type: ignore[assignment]
     __delitem__ = _immutable  # type: ignore[assignment]
     clear = _immutable  # type: ignore[assignment]
-    pop = _immutable  # type: ignore[assignment, misc]
-    popitem = _immutable  # type: ignore[assignment, misc]
-    setdefault = _immutable  # type: ignore[misc]
-    update = _immutable  # type: ignore[misc]
-    __ior__ = _immutable  # type: ignore[misc, assignment]
+    pop = _immutable  # type: ignore
+    popitem = _immutable  # type: ignore
+    setdefault = _immutable  # type: ignore
+    update = _immutable  # type: ignore
+    __ior__ = _immutable  # type: ignore
+
+    def __init__(self, data: Mapping[str, _CountValue]) -> None:
+        if hasattr(self, "_data"):
+            # A re-init call on a live instance would replace the
+            # storage past every guard: refuse it like every mutator.
+            raise TypeError("the verdict summary counts are read-only")
+        self._data = dict(data)
+
+    def __getitem__(self, key: str) -> _CountValue:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Mapping):
+            # dict.__eq__ compares any Mapping with ``keys`` correctly,
+            # so the plain-dict comparison semantics are preserved.
+            return self._data == other
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self._data!r})"
 
     def __reduce__(
         self,
@@ -281,6 +313,12 @@ class _ValidatedModel(BaseModel):
         if not update:
             return base
         merged: dict[str, Any] = {name: getattr(base, name) for name in type(base).model_fields}
+        # Unwrap this module's read-only counts: they are non-dict
+        # Mappings, and strict dict validation would reject them on
+        # the rebuild. The rebuild re-wraps through the model validator.
+        for name, value in merged.items():
+            if isinstance(value, _ReadOnlyCounts):
+                merged[name] = dict(cast("Mapping[str, Any]", value))
         merged.update(update)
         return type(base)(**merged)
 
@@ -315,6 +353,17 @@ class VerdictSummary(_ValidatedModel):
             if not isinstance(counts, _ReadOnlyCounts):
                 object.__setattr__(self, field, _ReadOnlyCounts(counts))
         return self
+
+    @field_serializer("stages_by_outcome", "findings_by_severity")
+    def _serialise_read_only_counts(self, value: dict[str, int]) -> dict[str, int]:
+        """Unwrap the read-only counts for serialisation (plain dict out).
+
+        The exposure wrapper is a non-dict ``Mapping`` (round-3
+        hardening: a ``dict`` subclass stayed mutable through the C
+        level), so the serializer hands pydantic a plain dict copy — the
+        serialised shape and the round-trip are unchanged.
+        """
+        return dict(value)
 
 
 class Verdict(_ValidatedModel):
