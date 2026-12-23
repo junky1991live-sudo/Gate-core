@@ -451,9 +451,25 @@ class TestPyrightNormalisation:
         with pytest.raises(StaticAnalysisParseError, match="file"):
             normalise_pyright_json(pyright_json([diagnostic]))
 
-    def test_missing_range_raises(self) -> None:
+    def test_missing_range_anchors_at_line_one(self) -> None:
+        # Round-3 review hardening (N8): real pyright omits the range for
+        # file-level diagnostics — the finding anchors at line 1 instead
+        # of failing the whole stage; a PRESENT but malformed range still
+        # raises (pinned separately below).
         diagnostic = pyright_diagnostic()
         del diagnostic["range"]
+        result = normalise_pyright_json(pyright_json([diagnostic]))
+        assert result.findings[0].line == 1
+
+    def test_null_range_anchors_at_line_one(self) -> None:
+        diagnostic = pyright_diagnostic()
+        diagnostic["range"] = None
+        result = normalise_pyright_json(pyright_json([diagnostic]))
+        assert result.findings[0].line == 1
+
+    def test_malformed_range_still_raises(self) -> None:
+        diagnostic = pyright_diagnostic()
+        diagnostic["range"] = {"start": "oops"}
         with pytest.raises(StaticAnalysisParseError, match="range"):
             normalise_pyright_json(pyright_json([diagnostic]))
 
