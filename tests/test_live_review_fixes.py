@@ -614,7 +614,7 @@ class TestLiveReviewNonAsciiQuotedPaths:
 
     git C-quotes any path containing bytes outside the printable ASCII
     range (and any path with quotes/backslashes):
-    ``diff --git "a/src/caf\303\251.py" "b/src/caf\303\251.py"``.
+    ``diff --git "a/src/caf\\303\\251.py" "b/src/caf\\303\\251.py"``.
     The quoted form used to be a parse error, so a legitimate
     non-ASCII path errored the whole stage. Quoted paths are now
     decoded — octal UTF-8 byte escapes plus the standard C escapes —
@@ -623,8 +623,8 @@ class TestLiveReviewNonAsciiQuotedPaths:
     """
 
     def test_quoted_non_ascii_path_decodes_end_to_end(self) -> None:
-        old = '"a/src/caf\303\251.py"'
-        new = '"b/src/caf\303\251.py"'
+        old = '"a/src/caf\\303\\251.py"'
+        new = '"b/src/caf\\303\\251.py"'
         diff = (
             f"diff --git {old} {new}\n"
             "index 1111111..2222222 100644\n"
@@ -671,9 +671,9 @@ class TestLiveReviewNonAsciiQuotedPaths:
 
     def test_quoted_rename_paths_decode(self) -> None:
         diff = (
-            'diff --git "a/src/caf\303\251.py" "b/src/cafe.py"\n'
+            'diff --git "a/src/caf\\303\\251.py" "b/src/cafe.py"\n'
             "similarity index 100%\n"
-            'rename from "src/caf\303\251.py"\n'
+            'rename from "src/caf\\303\\251.py"\n'
             'rename to "src/cafe.py"\n'
         )
         result = run_diff_guard(diff)
@@ -684,10 +684,10 @@ class TestLiveReviewNonAsciiQuotedPaths:
 
     def test_invalid_escape_in_quoted_path_raises(self) -> None:
         diff = (
-            'diff --git "a/caf\z.py" "b/caf\z.py"\n'
+            'diff --git "a/caf\\z.py" "b/caf\\z.py"\n'
             "index 1111111..2222222 100644\n"
-            '--- "a/caf\z.py"\n'
-            '+++ "b/caf\z.py"\n'
+            '--- "a/caf\\z.py"\n'
+            '+++ "b/caf\\z.py"\n'
         )
         with pytest.raises(DiffParseError, match="escape"):
             run_diff_guard(diff)
@@ -696,10 +696,10 @@ class TestLiveReviewNonAsciiQuotedPaths:
         # A lone lead byte is not valid UTF-8: fail closed, never
         # half-decoded garbage in a finding path.
         diff = (
-            'diff --git "a/caf\303.py" "b/caf\303.py"\n'
+            'diff --git "a/caf\\303.py" "b/caf\\303.py"\n'
             "index 1111111..2222222 100644\n"
-            '--- "a/caf\303.py"\n'
-            '+++ "b/caf\303.py"\n'
+            '--- "a/caf\\303.py"\n'
+            '+++ "b/caf\\303.py"\n'
         )
         with pytest.raises(DiffParseError, match="UTF-8"):
             run_diff_guard(diff)
@@ -714,10 +714,10 @@ class TestLiveReviewNonAsciiQuotedPaths:
         # from an escape still fails the printable rule. Decoding
         # widens the accepted alphabet, never the validation.
         diff = (
-            'diff --git "a/src/caf\t.py" "b/src/caf\t.py"\n'
+            'diff --git "a/src/caf\\t.py" "b/src/caf\\t.py"\n'
             "index 1111111..2222222 100644\n"
-            '--- "a/src/caf\t.py"\n'
-            '+++ "b/src/caf\t.py"\n'
+            '--- "a/src/caf\\t.py"\n'
+            '+++ "b/src/caf\\t.py"\n'
             "@@ -1,1 +1,1 @@\n"
             " context\n"
         )
