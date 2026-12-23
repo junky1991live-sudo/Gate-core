@@ -1007,7 +1007,9 @@ class TestParseUnifiedDiff:
             parse_unified_diff(diff)
 
     def test_rename_from_plus_copy_from_mixture_rejected(self) -> None:
-        diff = "diff --git a/src/old.py b/src/new.py\nrename from src/old.py\ncopy from src/old.py\n"
+        diff = (
+            "diff --git a/src/old.py b/src/new.py\nrename from src/old.py\ncopy from src/old.py\n"
+        )
         with pytest.raises(DiffParseError, match="contradictory"):
             parse_unified_diff(diff)
 
