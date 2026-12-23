@@ -76,9 +76,16 @@ def make_finding(**overrides: Any) -> Finding:
 
 
 def make_event(**overrides: Any) -> IntegrityEvent:
-    """Return a valid hard finding event."""
+    """Return a valid info finding event.
+
+    Round-3 review hardening: a hard or soft event makes a ``pass``
+    verdict over it a lie the report refuses to carry, so the structural
+    filler events here are ``info`` citations (cited, non-blocking — a
+    pass verdict over them is legitimate); tests that need a
+    decision-driving event pass ``event_class`` explicitly.
+    """
     data: dict[str, Any] = {
-        "event_class": "hard",
+        "event_class": "info",
         "kind": "finding",
         "evidence_hash": HEX64,
     }
