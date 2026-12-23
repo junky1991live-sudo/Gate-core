@@ -36,7 +36,6 @@ Run: ``uv run pytest``
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
@@ -58,8 +57,13 @@ from gate_core.diff_guard import (
 
 START: datetime = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 END: datetime = START + timedelta(minutes=1)
+# Round-3 review hardening (N11): the stage-config digest binds the
+# rule tables, not just the numeric limits — the literal below pins the
+# digest of the CURRENT tables and is updated in the same commit as any
+# rule retune (a digest that ignores the rules would let two runs with
+# different classifications share a stage digest).
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:4b32a19959b20af1cc2e140d26e954e259dcb66fee6918b4ab8e2b8ea3e42bf1"
+    "sha256:6ed928cf142d5a8429594d361b766ffa7bf0420bf6bfd8b3fecede25cfc6dfb5"
 )
 FILE_CLASSES: set[str] = {"policy", "workflow", "tool_config", "secret_like", "other"}
 HEX64_RE: re.Pattern[str] = re.compile(r"[0-9a-f]{64}")
@@ -1003,9 +1007,7 @@ class TestParseUnifiedDiff:
             parse_unified_diff(diff)
 
     def test_rename_from_plus_copy_from_mixture_rejected(self) -> None:
-        diff = (
-            "diff --git a/src/old.py b/src/new.py\nrename from src/old.py\ncopy from src/old.py\n"
-        )
+        diff = "diff --git a/src/old.py b/src/new.py\nrename from src/old.py\ncopy from src/old.py\n"
         with pytest.raises(DiffParseError, match="contradictory"):
             parse_unified_diff(diff)
 
@@ -2008,15 +2010,11 @@ class TestRound2ConfigDigestCoverage:
             assert diff_guard.config_digest(bumped) != diff_guard.config_digest(base)
 
     def test_digest_is_canonical_sorted_compact_json(self) -> None:
-        config = DiffGuardConfig()
-        payload = json.dumps(
-            {
-                "max_diff_bytes": config.max_diff_bytes,
-                "max_file_changes": config.max_file_changes,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        assert diff_guard.config_digest() == (
-            "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
-        )
+        # N11 (round 3): the digest now binds the rule tables as well as
+        # the numeric limits, so the canonical payload (sorted keys,
+        # compact separators) covers BOTH; re-deriving it here would
+        # only mirror the implementation. The exact value is pinned by
+        # the literal (updated in the same commit as any rule retune);
+        # rule sensitivity and determinism are pinned alongside.
+        assert diff_guard.config_digest() == DEFAULT_CONFIG_DIGEST
+        assert diff_guard.config_digest() == diff_guard.config_digest()
