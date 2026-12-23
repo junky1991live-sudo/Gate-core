@@ -700,9 +700,11 @@ class TestNoteDTimestamps:
             [stage_result()], ["lint"], {"lint": ()}, integrity_events=()
         )
         assert first == second
-        # The same instant expressed in a non-UTC offset is a different
-        # validated input: a different (and itself deterministic) digest —
-        # the digest binds the actual datetime values, never randomness.
+        # Round-3 review hardening (L4): the same instant expressed in a
+        # non-UTC offset is canonicalised to UTC at validation, so it is
+        # the SAME validated input — one digest (a naive clock is still
+        # rejected; only the serialised spelling changes with the offset,
+        # never the bound instant).
         fields = {name: getattr(stage_result(), name) for name in StageResult.model_fields}
         shifted = FIXED_NOW.astimezone(timezone(timedelta(hours=2)))
         fields["started"] = shifted
@@ -711,7 +713,7 @@ class TestNoteDTimestamps:
         offset_digest = verdict_evidence_digest(
             [offset_stage], ["lint"], {"lint": ()}, integrity_events=()
         )
-        assert offset_digest != first
+        assert offset_digest == first
         assert offset_digest == verdict_evidence_digest(
             [StageResult(**fields)], ["lint"], {"lint": ()}, integrity_events=()
         )
