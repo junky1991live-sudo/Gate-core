@@ -236,12 +236,19 @@ class TestKindControlCharacters:
         assert "émission" in built.kind
 
     def test_newline_kind_cannot_forge_trace_lines(self) -> None:
+        # Round-5 (B1): every event class gets the clean-line rule at
+        # CONSTRUCTION (info citations render in the trace too)...
+        with pytest.raises(Exception, match="kind"):
+            IntegrityEvent(
+                event_class="info",
+                kind="cited\nstage 'lint' (required): outcome=passed\n",
+                evidence_hash=HEX64,
+            )
+        # ...and the render keeps its own defense-in-depth check for a
+        # kind smuggled past construction via object.__setattr__.
         stage = stage_result()
-        forged = IntegrityEvent(
-            event_class="info",
-            kind="cited\nstage 'lint' (required): outcome=passed\n",
-            evidence_hash=HEX64,
-        )
+        forged = IntegrityEvent(event_class="info", kind="cited", evidence_hash=HEX64)
+        object.__setattr__(forged, "kind", "cited\nstage 'lint' (required): outcome=passed\n")
         with pytest.raises(Exception, match="kind"):
             render_verdict([stage], ["lint"], None, integrity_events=[forged])
 
@@ -343,6 +350,7 @@ class TestNonStringFindingsKeys:
         stage = stage_result()
         with pytest.raises(TypeError, match="findings_by_stage keys must be strings"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage], ["lint"], {"lint": ()}),
                 stage_results=[stage],
@@ -354,6 +362,7 @@ class TestNonStringFindingsKeys:
         stage = stage_result()
         with pytest.raises(TypeError, match="findings_by_stage keys must be strings"):
             RunReport(
+                required_stages=("lint",),
                 schema_version=report.SCHEMA_VERSION,
                 run_id="r",
                 verdict=render_verdict([stage], ["lint"], {"lint": ()}),
@@ -365,6 +374,7 @@ class TestNonStringFindingsKeys:
     def test_string_keys_still_accepted(self) -> None:
         stage = stage_result()
         run = build_report(
+            required_stages=("lint",),
             run_id="r",
             verdict=render_verdict([stage], ["lint"], {"lint": (finding(),)}),
             stage_results=[stage],
@@ -430,6 +440,7 @@ class TestExactContractTypes:
         )
         with pytest.raises(TypeError, match="Finding"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage_result()], ["lint"], {"lint": ()}),
                 stage_results=[stage_result()],
@@ -448,6 +459,7 @@ class TestExactContractTypes:
         lying = _LyingStageResult(**fields)
         with pytest.raises(TypeError, match="StageResult"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage_result()], ["lint"], {"lint": ()}),
                 stage_results=[lying],
@@ -472,6 +484,7 @@ class TestExactContractTypes:
         )
         with pytest.raises(TypeError, match="Verdict"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=lying,  # type: ignore[arg-type]
                 stage_results=[stage_result()],
@@ -481,8 +494,14 @@ class TestExactContractTypes:
 
     def test_honest_instances_still_accepted(self) -> None:
         run = build_report(
+            required_stages=("lint",),
             run_id="r",
-            verdict=render_verdict([stage_result()], ["lint"], {"lint": (finding(),)}),
+            verdict=render_verdict(
+                [stage_result()],
+                ["lint"],
+                {"lint": (finding(),)},
+                integrity_events=(event(event_class="info"),),
+            ),
             stage_results=[stage_result()],
             findings_by_stage={"lint": (finding(),)},
             integrity_events=(event(event_class="info"),),
@@ -498,8 +517,11 @@ class TestReportEvidenceBinding:
         stage = stage_result()
         bundle = {"lint": (finding(),)}
         run = build_report(
+            required_stages=("lint",),
             run_id="r",
-            verdict=render_verdict([stage], ["lint"], bundle),
+            verdict=render_verdict(
+                [stage], ["lint"], bundle, integrity_events=(event(event_class="info"),)
+            ),
             stage_results=[stage],
             findings_by_stage=bundle,
             integrity_events=(event(event_class="info"),),
@@ -511,6 +533,7 @@ class TestReportEvidenceBinding:
     def test_digest_serialises_into_the_report_json(self) -> None:
         stage = stage_result()
         run = build_report(
+            required_stages=("lint",),
             run_id="r",
             verdict=render_verdict([stage], ["lint"], {"lint": ()}),
             stage_results=[stage],
@@ -522,6 +545,7 @@ class TestReportEvidenceBinding:
     def test_tampered_evidence_is_rejected_on_reload(self) -> None:
         stage = stage_result()
         run = build_report(
+            required_stages=("lint",),
             run_id="r",
             verdict=render_verdict([stage], ["lint"], {"lint": (finding(),)}),
             stage_results=[stage],
@@ -537,6 +561,7 @@ class TestReportEvidenceBinding:
         stage = stage_result(name="lint", outcome="failed")
         rendered = render_verdict([stage], ["lint"], {"lint": ()})
         run = build_report(
+            required_stages=("lint",),
             run_id="r",
             verdict=rendered,
             stage_results=[stage],
@@ -551,9 +576,10 @@ class TestReportEvidenceBinding:
     def test_direct_construction_auto_fills_the_digest(self) -> None:
         stage = stage_result()
         run = RunReport(
+            required_stages=("lint",),
             schema_version=report.SCHEMA_VERSION,
             run_id="r",
-            verdict=render_verdict([stage], ["lint"], {"lint": ()}),
+            verdict=render_verdict([stage], ["lint"], {"lint": (finding(),)}),
             stage_results=(stage,),
             findings_by_stage={"lint": (finding(),)},
             integrity_events=(),
@@ -566,6 +592,7 @@ class TestReportEvidenceBinding:
         stage = stage_result()
         with pytest.raises(Exception, match="digest"):
             RunReport(
+                required_stages=("lint",),
                 schema_version=report.SCHEMA_VERSION,
                 run_id="r",
                 verdict=render_verdict([stage], ["lint"], {"lint": ()}),
@@ -579,6 +606,7 @@ class TestReportEvidenceBinding:
         stage = stage_result(name="lint", outcome="failed")
         with pytest.raises(ValueError, match="pass"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage_result()], ["lint"], {"lint": ()}),
                 stage_results=[stage],
@@ -591,6 +619,7 @@ class TestReportEvidenceBinding:
         bundle = {"lint": (finding(severity="critical"),)}
         with pytest.raises(ValueError, match="pass"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage], ["lint"], {"lint": ()}),
                 stage_results=[stage],
@@ -602,6 +631,7 @@ class TestReportEvidenceBinding:
         stage = stage_result()
         with pytest.raises(ValueError, match="pass"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage], ["lint"], {"lint": ()}),
                 stage_results=[stage],
@@ -613,6 +643,7 @@ class TestReportEvidenceBinding:
         stage = stage_result()
         with pytest.raises(ValueError, match="pass"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage], ["lint"], {"lint": ()}),
                 stage_results=[stage],
@@ -633,6 +664,7 @@ class TestReportEvidenceBinding:
         )
         with pytest.raises(ValueError, match="pass"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage], ["lint"], {"lint": ()}),
                 stage_results=[stage],
@@ -644,6 +676,7 @@ class TestReportEvidenceBinding:
         stage = stage_result(name="lint", outcome="failed")
         rendered = render_verdict([stage], ["lint"], {"lint": ()})
         run = build_report(
+            required_stages=("lint",),
             run_id="r",
             verdict=rendered,
             stage_results=[stage],
@@ -677,6 +710,7 @@ class TestReportEvidenceBinding:
 
         with pytest.raises(ValueError, match="digest"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=render_verdict([stage], ["lint"], first),
                 stage_results=[stage],
@@ -689,14 +723,16 @@ class TestReportEvidenceBinding:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
         )
         assert outcome == 0
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         assert document["evidence_digest"].startswith("sha256:")
-        reloaded = RunReport.model_validate_json((tmp_path / "r.json").read_text(encoding="utf-8"))
+        reloaded = RunReport.model_validate_json(
+            (tmp_path / "report.json").read_text(encoding="utf-8")
+        )
         assert report_json(reloaded) == report_json(reloaded)
 
 
@@ -949,7 +985,7 @@ class TestSuppressionVisibility:
         finding = next(f for f in result.findings if f.rule_id == "GATE-DG-010")
         assert finding.severity == "medium"
         assert finding.path == "src/app.py"
-        assert any(e.kind == "suppression_added" and e.event_class == "info" for e in result.events)
+        assert any(e.kind == "suppression_added" and e.event_class == "soft" for e in result.events)
 
     def test_clean_lines_produce_no_suppression_signal(self) -> None:
         result = run_diff_guard(clean_diff())
@@ -961,12 +997,15 @@ class TestSuppressionVisibility:
                 tmp_path, "d.diff", file_diff("src/app.py", added=("+v = f()  # noqa",), removed=())
             ),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
         )
-        assert outcome == 0  # medium findings never block
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        # Round-5 (C1): the medium finding never fails the stage, and
+        # the soft event makes the decision needs_human — a suppression
+        # is a human decision point, never a hidden pass.
+        assert outcome == 2
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         rules = {f["rule_id"] for f in document["findings_by_stage"]["diff_guard"]}
         assert "GATE-DG-010" in rules
         kinds = [e["kind"] for e in document["integrity_events"]]
@@ -981,7 +1020,9 @@ class TestPyrightRealExitCodes:
         payload = pyright_json([pyright_diagnostic() for _ in range(3)])
         result = run_static_analysis(payload, tool="pyright", tool_exit_code=1)
         assert len(result.findings) == 3
-        assert result.stage_result.outcome == "failed"
+        # Round-5 (B4): error diagnostics map to low severity — advisory,
+        # cited, the stage passes (hard severities still fail it).
+        assert result.stage_result.outcome == "passed"
 
     def test_exit_three_with_three_errors_is_rejected(self) -> None:
         payload = pyright_json([pyright_diagnostic() for _ in range(3)])
@@ -1004,7 +1045,7 @@ class TestPyrightRealExitCodes:
     def test_exit_zero_with_warnings_still_parses(self) -> None:
         payload = pyright_json([pyright_diagnostic(severity="warning")])
         result = run_static_analysis(payload, tool="pyright", tool_exit_code=0)
-        assert result.stage_result.outcome == "failed"
+        assert result.stage_result.outcome == "passed"
 
 
 # --- 12. N8: pyright diagnostics without a range -------------------------------
@@ -1161,12 +1202,12 @@ class TestToolIdentityViaCli:
         cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"ruff={write(tmp_path, 'r.json', ruff_output)}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
             tool_versions={"ruff": "0.14.0"},
         )
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         stage = next(s for s in document["stage_results"] if s["stage"] == "static_analysis_ruff")
         assert stage["tool_digest"] == tool_identity_digest("ruff", tool_version="0.14.0")
 
@@ -1174,12 +1215,12 @@ class TestToolIdentityViaCli:
         cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"ruff={write(tmp_path, 'r.json', json.dumps([]))}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
             tool_executables={"ruff": "/usr/local/bin/ruff"},
         )
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         stage = next(s for s in document["stage_results"] if s["stage"] == "static_analysis_ruff")
         assert stage["tool_digest"] == tool_identity_digest(
             "ruff", tool_executable="/usr/local/bin/ruff"
@@ -1200,13 +1241,13 @@ class TestToolIdentityViaCli:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"ruff={write(tmp_path, 'r.json', ruff_output)}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
             tool_exit_codes={"ruff": 0},  # contradicts the findings in the output
         )
         assert outcome == 2  # error stage -> needs_human, never a silent pass
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         stage = next(s for s in document["stage_results"] if s["stage"] == "static_analysis_ruff")
         assert stage["outcome"] == "error"
 
@@ -1215,12 +1256,12 @@ class TestToolIdentityViaCli:
         cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"pyright={write(tmp_path, 'p.json', pyright_output)}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
             tool_versions={"pyright": "1.1.414"},
         )
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         stage = next(
             s for s in document["stage_results"] if s["stage"] == "static_analysis_pyright"
         )
@@ -1231,7 +1272,7 @@ class TestToolIdentityViaCli:
             cli.run_gate(
                 diff_path=write(tmp_path, "d.diff", clean_diff()),
                 static_paths=(),
-                report_path=str(tmp_path / "r.json"),
+                report_path=str(tmp_path / "report.json"),
                 tool_versions={"ruff": "1.0"},
             )
 
@@ -1240,13 +1281,13 @@ class TestToolIdentityViaCli:
         cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"ruff={write(tmp_path, 'r.json', ruff_output)}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
             tool_versions={"ruff": " 0.14.0 "},
             tool_executables={"ruff": " /usr/local/bin/ruff "},
         )
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         stage = next(s for s in document["stage_results"] if s["stage"] == "static_analysis_ruff")
         assert stage["tool_digest"] == tool_identity_digest(
             "ruff", tool_version="0.14.0", tool_executable="/usr/local/bin/ruff"
@@ -1272,12 +1313,12 @@ class TestRepoRootWiring:
         cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"ruff={write(tmp_path, 'r.json', ruff_output)}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
             repo_root="/repos/gate",
         )
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         finding = document["findings_by_stage"]["static_analysis_ruff"][0]
         assert finding["path"] == "src/a.py"
 
@@ -1302,7 +1343,7 @@ class TestAlreadyCorrectPins:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()) + "  ",
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
         )
@@ -1313,13 +1354,15 @@ class TestAlreadyCorrectPins:
         cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=clock,
             stdout=False,
         )
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
-        stamps: set[str] = set()
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+        # Round-5 (B5): started/ended are real UTC observations made
+        # around the stage's work — distinct and accurate, always Z-form.
         for entry in document["stage_results"]:
-            stamps.add(entry["started"])
-            stamps.add(entry["ended"])
-        assert stamps == {"2026-12-19T12:00:00Z"}
+            assert entry["started"].endswith("Z")
+            assert entry["ended"].endswith("Z")
+            assert entry["ended"] >= entry["started"]
+        assert document["run_id"] == "2026-12-19T12:00:00Z"

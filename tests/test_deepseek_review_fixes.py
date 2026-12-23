@@ -114,8 +114,14 @@ def write(tmp_path: Any, name: str, text: str) -> str:
     return str(target)
 
 
-def passing_verdict() -> verdict.Verdict:
-    return render_verdict([stage_result()], ["lint"], {"lint": ()})
+def passing_verdict(
+    stage_results: Any = None,
+    findings_by_stage: Any = None,
+    integrity_events: Any = (),
+) -> verdict.Verdict:
+    """The verdict the report's own evidence renders (round-5 binding)."""
+    stages = list(stage_results) if stage_results is not None else [stage_result()]
+    return render_verdict(stages, ["lint"], findings_by_stage, integrity_events=integrity_events)
 
 
 # --- note A: dict base bypass -------------------------------------------------
@@ -276,8 +282,13 @@ class TestNoteADictBaseBypass:
     def test_overridden_items_cannot_smuggle_the_ghost_into_a_report(self) -> None:
         clean = {"lint": (finding(),)}
         built = build_report(
+            required_stages=("lint",),
             run_id="2026-12-19T12:00:00Z",
-            verdict=passing_verdict(),
+            verdict=passing_verdict(
+                stage_results=[stage_result()],
+                findings_by_stage=_LyingItemsMapping(clean),
+                integrity_events=(),
+            ),
             stage_results=[stage_result()],
             findings_by_stage=_LyingItemsMapping(clean),
             integrity_events=(),
@@ -287,9 +298,14 @@ class TestNoteADictBaseBypass:
 
     def test_run_report_direct_construction_stores_the_validated_view(self) -> None:
         built = RunReport(
-            schema_version="gate-report/1",
+            required_stages=("lint",),
+            schema_version="gate-report/2",
             run_id="r",
-            verdict=passing_verdict(),
+            verdict=passing_verdict(
+                stage_results=(stage_result(),),
+                findings_by_stage=_AccessorGhostDict(lint=(finding(),)),
+                integrity_events=(),
+            ),
             stage_results=(stage_result(),),
             findings_by_stage=_AccessorGhostDict(lint=(finding(),)),
             integrity_events=(),
@@ -299,8 +315,11 @@ class TestNoteADictBaseBypass:
 
     def test_model_copy_update_cannot_launder_a_lying_dict(self) -> None:
         base = build_report(
+            required_stages=("lint",),
             run_id="r",
-            verdict=passing_verdict(),
+            verdict=passing_verdict(
+                stage_results=[stage_result()], findings_by_stage={"lint": ()}, integrity_events=()
+            ),
             stage_results=[stage_result()],
             findings_by_stage={"lint": ()},
             integrity_events=(),
@@ -343,8 +362,13 @@ class TestNoteADictBaseBypass:
         assert rendered.summary.soft_findings == 1
         assert not any(GHOST in line for line in rendered.decision_trace)
         built = build_report(
+            required_stages=("lint",),
             run_id="r",
-            verdict=passing_verdict(),
+            verdict=passing_verdict(
+                stage_results=[stage_result()],
+                findings_by_stage=_AccessorGhostDict(lint=(finding(),)),
+                integrity_events=(),
+            ),
             stage_results=[stage_result()],
             findings_by_stage=_AccessorGhostDict(lint=(finding(),)),
             integrity_events=(),
@@ -363,8 +387,11 @@ class TestNoteADictBaseBypass:
         caller: dict[str, tuple[Finding, ...]] = {"lint": (finding(),)}
         rendered = render_verdict([stage_result()], ["lint"], caller, integrity_events=())
         built = build_report(
+            required_stages=("lint",),
             run_id="r",
-            verdict=passing_verdict(),
+            verdict=passing_verdict(
+                stage_results=[stage_result()], findings_by_stage=caller, integrity_events=()
+            ),
             stage_results=[stage_result()],
             findings_by_stage=caller,
             integrity_events=(),
@@ -411,6 +438,7 @@ class TestNoteBBareStringsAndScalars:
     def test_build_report_rejects_non_iterable_stage_results(self, scalar: Any) -> None:
         with pytest.raises(TypeError, match="stage_results must be an iterable of StageResult"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
                 verdict=passing_verdict(),
                 stage_results=scalar,
@@ -434,6 +462,7 @@ class TestNoteBBareStringsAndScalars:
                 verdict_evidence_digest([stage_result()], ["lint"], {"lint": bad})
             else:
                 build_report(
+                    required_stages=("lint",),
                     run_id="r",
                     verdict=passing_verdict(),
                     stage_results=[stage_result()],
@@ -455,8 +484,13 @@ class TestNoteBBareStringsAndScalars:
                 )
             else:
                 build_report(
+                    required_stages=("lint",),
                     run_id="r",
-                    verdict=passing_verdict(),
+                    verdict=passing_verdict(
+                        stage_results=[stage_result()],
+                        findings_by_stage=None,
+                        integrity_events=bare,
+                    ),
                     stage_results=[stage_result()],
                     findings_by_stage=None,
                     integrity_events=bare,
@@ -485,17 +519,24 @@ class TestNoteBBareStringsAndScalars:
                 )
             else:
                 build_report(
+                    required_stages=("lint",),
                     run_id="r",
-                    verdict=passing_verdict(),
+                    verdict=passing_verdict(
+                        stage_results=[stage_result()], findings_by_stage=None, integrity_events=5
+                    ),
                     stage_results=[stage_result()],
                     findings_by_stage=None,
                     integrity_events=5,  # type: ignore[arg-type]
                 )
 
     def test_run_report_direct_rejects_string_findings_bundle(self) -> None:
+        # Round-5 (A5): the REPORT's own before-validator raises the
+        # documented TypeError for a string findings bundle — the verdict
+        # renders clean evidence.
         with pytest.raises(Exception, match="findings_by_stage"):
             RunReport(
-                schema_version="gate-report/1",
+                required_stages=("lint",),
+                schema_version="gate-report/2",
                 run_id="r",
                 verdict=passing_verdict(),
                 stage_results=(stage_result(),),
@@ -516,8 +557,11 @@ class TestNoteCBuildReportNonMapping:
     def test_build_report_rejects_non_mapping_findings_by_stage(self, bad: Any) -> None:
         with pytest.raises(TypeError, match="findings_by_stage must be a mapping"):
             build_report(
+                required_stages=("lint",),
                 run_id="r",
-                verdict=passing_verdict(),
+                verdict=passing_verdict(
+                    stage_results=[stage_result()], findings_by_stage=bad, integrity_events=None
+                ),
                 stage_results=[stage_result()],
                 findings_by_stage=bad,
                 integrity_events=None,
@@ -525,8 +569,11 @@ class TestNoteCBuildReportNonMapping:
 
     def test_build_report_none_findings_stays_the_documented_no_findings(self) -> None:
         built = build_report(
+            required_stages=("lint",),
             run_id="r",
-            verdict=passing_verdict(),
+            verdict=passing_verdict(
+                stage_results=[stage_result()], findings_by_stage=None, integrity_events=None
+            ),
             stage_results=[stage_result()],
             findings_by_stage=None,
             integrity_events=None,
@@ -543,7 +590,8 @@ class TestNoteCBuildReportNonMapping:
     def test_run_report_direct_non_mapping_findings_rejected(self) -> None:
         with pytest.raises(ValueError):
             RunReport(
-                schema_version="gate-report/1",
+                required_stages=("lint",),
+                schema_version="gate-report/2",
                 run_id="r",
                 verdict=passing_verdict(),
                 stage_results=(stage_result(),),
@@ -662,27 +710,31 @@ class TestNoteDTimestamps:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=clock,
             stdout=False,
         )
         assert outcome == 0
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         # The run id is the documented canonical second-precision UTC form.
         assert document["run_id"] == "2026-12-19T12:00:00Z"
-        stamps: set[datetime] = set()
+        # Round-5 (B5): stage timestamps are real UTC observations
+        # around each stage's work; the run id stays the canonical
+        # second-precision UTC form of the injected clock.
         for entry in document["stage_results"]:
             for field in ("started", "ended"):
                 value = entry[field]
                 assert isinstance(value, str) and value.endswith("Z")
-                stamps.add(_parse_wire(value))
-        # One clock for the whole run: no skew between fields describing it.
-        assert stamps == {clock.astimezone(UTC)}
+            assert _parse_wire(entry["ended"]) >= _parse_wire(entry["started"])
+        assert document["run_id"] == "2026-12-19T12:00:00Z"
 
     def test_report_reload_rejects_a_tampered_timestamp(self, tmp_path: Any) -> None:
         built = build_report(
+            required_stages=("lint",),
             run_id="r",
-            verdict=passing_verdict(),
+            verdict=passing_verdict(
+                stage_results=[stage_result()], findings_by_stage={"lint": ()}, integrity_events=()
+            ),
             stage_results=[stage_result()],
             findings_by_stage={"lint": ()},
             integrity_events=(),
@@ -752,10 +804,13 @@ class TestNoteEErrorDigest:
             f"diff_guard: FileNotFoundError: [Errno 2] No such file or directory: "
             f"{str(tmp_path / 'definitely-missing.diff')!r}"
         )
-        canonical = f"gate-cli-error/1\n{message}"
+        # Round-5 (B5): the runtime digest is CONFIGURATION only — the
+        # fixed CLI error schema, never the error text. The message is
+        # evidence: its sha256 rides in evidence_hashes instead.
+        canonical = "gate-cli-error/1"
         expected = "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         assert entry["runtime_config_digest"] == expected
-        # The evidence hash binds the same error content (surrogate-safe UTF-8).
+        # The evidence hash binds the error content (surrogate-safe UTF-8).
         expected_hash = hashlib.sha256(message.encode("utf-8", "surrogatepass")).hexdigest()
         assert tuple(entry["evidence_hashes"]) == (expected_hash,)
 
@@ -763,19 +818,23 @@ class TestNoteEErrorDigest:
         cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"ruff={write(tmp_path, 'r.json', '')}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
         )
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         entry = next(
             stage for stage in document["stage_results"] if stage["stage"] == "static_analysis_ruff"
         )
         assert entry["outcome"] == "error"
-        message = "static_analysis_ruff: StaticAnalysisParseError: ruff: empty tool output"
-        canonical = f"gate-cli-error/1\n{message}"
+        # Round-5 (B5): config-only — the same schema digest for every
+        # error stage; the distinct message stays in evidence_hashes.
+        canonical = "gate-cli-error/1"
         expected = "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         assert entry["runtime_config_digest"] == expected
+        message = "static_analysis_ruff: StaticAnalysisParseError: ruff: empty tool output"
+        expected_hash = hashlib.sha256(message.encode("utf-8", "surrogatepass")).hexdigest()
+        assert tuple(entry["evidence_hashes"]) == (expected_hash,)
 
     def test_different_errors_never_collide_and_identical_errors_match(self, tmp_path: Any) -> None:
         def error_identity(missing: str) -> tuple[Any, ...]:
@@ -815,7 +874,7 @@ class TestNoteFStdoutTrace:
         outcome = cli.run_gate(
             diff_path=str(tmp_path / "missing.diff"),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=True,
         )
@@ -832,13 +891,13 @@ class TestNoteFStdoutTrace:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff(".github/workflows/ci.yml")),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=True,
         )
         assert outcome == 1
         captured = capsys.readouterr()
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         trace = list(document["verdict"]["decision_trace"])
         assert captured.out == "gate: decision=block\n" + "".join(f"{line}\n" for line in trace)
         assert captured.err == ""
@@ -855,7 +914,10 @@ class TestNoteFStdoutTrace:
         )
         assert outcome == 2
         captured = capsys.readouterr()
-        assert captured.out == ""
+        # Round-5 (B2): --stdout promises the decision and trace, so they
+        # print BEFORE the write — a failed write (exit 2, stderr) must
+        # not silently suppress them.
+        assert "gate: decision=" in captured.out
         assert "cannot write report" in captured.err
 
 
@@ -888,7 +950,7 @@ class TestNoteGEvidenceBindingCliWiring:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
         )
@@ -918,7 +980,7 @@ class TestNoteGEvidenceBindingCliWiring:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
         )
@@ -926,7 +988,7 @@ class TestNoteGEvidenceBindingCliWiring:
         captured = capsys.readouterr()
         assert captured.out == ""
         assert "gate: error:" in captured.err
-        assert not (tmp_path / "r.json").exists()
+        assert not (tmp_path / "report.json").exists()
 
     def test_missing_diff_evidence_fails_closed_with_a_report(
         self, tmp_path: Any, capsys: Any
@@ -934,12 +996,12 @@ class TestNoteGEvidenceBindingCliWiring:
         outcome = cli.run_gate(
             diff_path=str(tmp_path / "missing.diff"),
             static_paths=(),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
         )
         assert outcome == 2
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         assert document["verdict"]["decision"] == "needs_human"
         captured = capsys.readouterr()
         assert captured.out == ""

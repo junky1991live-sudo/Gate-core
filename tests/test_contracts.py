@@ -246,11 +246,13 @@ class TestFinding:
             make_finding(path="")
 
     def test_backslash_traversal_path_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="parent-directory"):
+        # Round-5 (D1): a backslash is rejected outright (POSIX paths
+        # only) before any segment analysis — never normalised.
+        with pytest.raises(ValidationError, match="backslash"):
             make_finding(path="..\\secrets")
 
     def test_mixed_separator_traversal_path_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="parent-directory"):
+        with pytest.raises(ValidationError, match="backslash"):
             make_finding(path="src\\..\\secrets.txt")
 
     def test_drive_relative_path_rejected(self) -> None:

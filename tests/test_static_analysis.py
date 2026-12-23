@@ -561,9 +561,11 @@ class TestGenericFailClosed:
 
 
 class TestRunStaticAnalysis:
-    def test_ruff_findings_fail_the_stage(self) -> None:
+    def test_ruff_low_findings_keep_the_stage_passing(self) -> None:
+        # Round-5 (B4): ruff errors map to LOW severity — advisory
+        # evidence (counted, cited); only hard severities fail the stage.
         result = run_static_analysis(ruff_json([ruff_diagnostic()]), tool="ruff")
-        assert result.stage_result.outcome == "failed"
+        assert result.stage_result.outcome == "passed"
         assert result.stage_result.stage == STATIC_ANALYSIS_STAGE_NAME
         assert result.stage_result.required is True
 
@@ -619,13 +621,18 @@ class TestRunStaticAnalysis:
         result = run_static_analysis(ruff_json([ruff_diagnostic(), ruff_diagnostic()]), tool="ruff")
         finding_kinds = 2
         assert len(result.events) == finding_kinds + 1  # + duplicate_finding
-        assert all(e.event_class == "hard" for e in result.events)
+        # Round-5 (B4): findings cite as info; the duplicate is a soft
+        # human decision point (never pass, never block).
+        assert all(e.event_class == "info" for e in result.events if e.kind == "finding")
+        assert all(e.event_class == "soft" for e in result.events if e.kind == "duplicate_finding")
 
     def test_stage_result_passed_and_failed_only(self) -> None:
         passed = run_static_analysis(ruff_json([]), tool="ruff")
         failed = run_static_analysis(ruff_json([ruff_diagnostic()]), tool="ruff")
         assert passed.stage_result.outcome == "passed"
-        assert failed.stage_result.outcome == "failed"
+        # Round-5 (B4): low severities are advisory — "failed" is reserved
+        # for hard severities (bandit HIGH below pins that side).
+        assert failed.stage_result.outcome == "passed"
 
     def test_baseline_finding_status_documented(self) -> None:
         # M0 has no baseline store: every finding is "new". The contract
@@ -651,13 +658,17 @@ class TestRunStaticAnalysis:
     def test_exit_code_nonzero_with_findings_consistent(self) -> None:
         # ruff exits 1 when findings exist: consistent, accepted.
         result = run_static_analysis(ruff_json([ruff_diagnostic()]), tool="ruff", tool_exit_code=1)
-        assert result.stage_result.outcome == "failed"
+        # Round-5 (B4): the exit-code cross-check is unchanged; the
+        # low-severity stage itself passes.
+        assert result.stage_result.outcome == "passed"
 
     def test_bandit_exit_code_consistency(self) -> None:
         result = run_static_analysis(
             bandit_json([bandit_finding()]), tool="bandit", tool_exit_code=1
         )
-        assert result.stage_result.outcome == "failed"
+        # Round-5 (B4): a MEDIUM bandit finding is advisory — the stage
+        # passes; bandit HIGH (the hard-severity pin below) still fails.
+        assert result.stage_result.outcome == "passed"
 
     def test_max_findings_config_is_positive_int(self) -> None:
         with pytest.raises(ValueError, match="positive integer"):

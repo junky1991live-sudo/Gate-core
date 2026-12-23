@@ -254,15 +254,17 @@ class TestRunGate:
             now=FIXED_NOW,
             stdout=False,
         )
-        # A failed REQUIRED stage blocks (Session 4 verdict contract).
-        assert outcome == 1
+        # Round-5 (B4): a LOW static finding is advisory — the stage
+        # passes, the finding is counted and cited, and the run passes
+        # with visible evidence (hard severities still block).
+        assert outcome == 0
         document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         static_stage = document["stage_results"][1]
         assert static_stage["stage"] == "static_analysis_ruff"
-        assert static_stage["outcome"] == "failed"
+        assert static_stage["outcome"] == "passed"
         finding = document["findings_by_stage"]["static_analysis_ruff"][0]
         assert finding["rule_id"] == "RUF-F401"
-        assert document["verdict"]["decision"] == "block"
+        assert document["verdict"]["decision"] == "pass"
         assert document["verdict"]["summary"]["findings_by_severity"]["low"] == 1
 
 
@@ -380,7 +382,11 @@ class TestDeterminismAndReport:
         document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
         assert document["run_id"] == "2026-12-19T12:00:00Z"
 
-    def test_report_is_deterministic_for_same_inputs(self, tmp_path: Any) -> None:
+    def test_report_is_deterministic_for_same_inputs(self, tmp_path: Any, monkeypatch: Any) -> None:
+        # Round-5 (B5): stage timestamps are real clock observations, so
+        # determinism is asserted under a FIXED stage clock.
+        ticks = iter([datetime(2026, 12, 19, 12, 0, 1, tzinfo=UTC)] * 8)
+        monkeypatch.setattr(cli, "_utc_now", lambda: next(ticks))
         first = tmp_path / "first.json"
         second = tmp_path / "second.json"
         cli.run_gate(
@@ -741,15 +747,22 @@ class TestStaticStageAnchoring:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"ruff={write(tmp_path, 'r.json', findings_ruff())}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             stdout=False,
         )
-        assert outcome == 1
+        # Round-5 (B4): the LOW ruff finding is advisory — the run passes
+        # while model_copy stays unused (that is what this test pins).
+        assert outcome == 0
 
-    def test_anchored_stage_keeps_every_adapter_field(self, tmp_path: Any) -> None:
+    def test_anchored_stage_keeps_every_adapter_field(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
         from gate_core import static_analysis
 
+        # Round-5 (B5): stage timestamps are real clock observations —
+        # pin them to FIXED_NOW so the adapter comparison is exact.
+        monkeypatch.setattr(cli, "_utc_now", lambda: FIXED_NOW)
         source = write(tmp_path, "ruff.json", findings_ruff())
         output = (tmp_path / "ruff.json").read_text(encoding="utf-8")
         adapter = static_analysis.run_static_analysis(
@@ -927,7 +940,10 @@ class TestRound2EvidencePathHardening:
         document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
         assert document["stage_results"][0]["outcome"] == "error"
 
-    def test_symlinked_regular_evidence_file_still_reads(self, tmp_path: Any) -> None:
+    def test_symlinked_regular_evidence_file_is_rejected(self, tmp_path: Any) -> None:
+        # Round-5 (B3): the final component must be a real name too — a
+        # symlinked evidence file can redirect the read, so it maps to
+        # the stage's error outcome (needs_human), never a hidden pass.
         real_file = write(tmp_path, "d.diff", clean_diff())
         link = tmp_path / "link.diff"
         link.symlink_to(real_file)
@@ -936,7 +952,7 @@ class TestRound2EvidencePathHardening:
             report_path=str(tmp_path / "r.json"),
             now=FIXED_NOW,
         )
-        assert outcome == 0
+        assert outcome == 2
 
 
 class TestRound2TimestampsAllUtc:
@@ -960,9 +976,13 @@ class TestRound2TimestampsAllUtc:
         assert outcome == 0
         document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
         assert document["run_id"] == "2026-12-19T12:00:00Z"
+        # Round-5 (B5): stage timestamps are real UTC observations made
+        # around the stage's work — distinct and accurate, never the
+        # injected run clock repeated.
         stage = document["stage_results"][0]
-        assert stage["started"] == "2026-12-19T12:00:00Z"
-        assert stage["ended"] == "2026-12-19T12:00:00Z"
+        assert stage["started"].endswith("Z")
+        assert stage["ended"].endswith("Z")
+        assert stage["ended"] >= stage["started"]
 
 
 class TestRound2StdoutDiscipline:

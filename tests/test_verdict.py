@@ -186,12 +186,14 @@ class TestPassPath:
         assert result.decision == "pass"
         assert "(optional)" in result.decision_trace[2]
 
-    def test_optional_skipped_stage_still_passes(self) -> None:
+    def test_optional_skipped_stage_is_needs_human(self) -> None:
+        # Round-5 (A3): a skipped stage means the run is incomplete —
+        # optional or not, a human decides; never a pass.
         optional = make_stage_result(stage="audit", required=False, outcome="skipped")
         stages = [make_stage_result(), make_stage_result(stage="tests"), optional]
         result = verdict.render_verdict(stages, REQUIRED)
-        assert result.decision == "pass"
-        assert "outcome=skipped (optional stage not run)" in result.decision_trace[2]
+        assert result.decision == "needs_human"
+        assert "outcome=skipped -> needs_human" in result.decision_trace[2]
 
     def test_optional_not_required_outcome_still_passes(self) -> None:
         optional = make_stage_result(stage="audit", required=False, outcome="not_required")
@@ -210,10 +212,12 @@ class TestPassPath:
         assert result.summary.soft_findings == 2
         assert result.summary.hard_findings == 0
 
-    def test_no_required_stages_passes(self) -> None:
+    def test_no_required_stages_is_needs_human(self) -> None:
+        # Round-5 (A3): a run that required nothing verified nothing as
+        # mandatory — "not-required-only" stages are a human decision.
         result = verdict.render_verdict([make_stage_result(stage="audit", required=False)], ())
-        assert result.decision == "pass"
-        assert result.decision_trace[-1].startswith("no required stages")
+        assert result.decision == "needs_human"
+        assert "no required stages: nothing was verified as mandatory" in result.decision_trace[-1]
         assert result.summary.required_stages == 0
 
 

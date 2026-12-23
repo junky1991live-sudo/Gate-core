@@ -388,7 +388,9 @@ class TestLiveReviewPyrightExitAndWarnings:
         payload = pyright_json([pyright_diagnostic(severity="warning")])
         result = run_static_analysis(payload, tool="pyright", tool_exit_code=0)
         assert result.findings[0].severity == "info"
-        assert result.stage_result.outcome == "failed"
+        # Round-5 (B4): warning findings are advisory info — the stage
+        # passes (hard severities are the only stage failures).
+        assert result.stage_result.outcome == "passed"
 
     def test_pyright_exit_one_with_multiple_errors_parses(self) -> None:
         # B2: exit 1 means one or more error diagnostics — the count is
@@ -399,7 +401,9 @@ class TestLiveReviewPyrightExitAndWarnings:
             tool_exit_code=1,
         )
         assert len(result.findings) == 3
-        assert result.stage_result.outcome == "failed"
+        # Round-5 (B4): error diagnostics are LOW severity — advisory,
+        # cited; the stage passes.
+        assert result.stage_result.outcome == "passed"
 
     def test_pyright_tool_failure_exit_with_errors_raises(self) -> None:
         # Exit 3 is pyright's own failure exit: the output cannot be
@@ -415,7 +419,7 @@ class TestLiveReviewPyrightExitAndWarnings:
         payload = pyright_json([pyright_diagnostic(), pyright_diagnostic(severity="warning")])
         result = run_static_analysis(payload, tool="pyright", tool_exit_code=1)
         assert len(result.findings) == 2
-        assert result.stage_result.outcome == "failed"
+        assert result.stage_result.outcome == "passed"
 
     def test_pyright_exit_code_above_error_count_raises(self) -> None:
         payload = pyright_json([pyright_diagnostic()])
@@ -989,12 +993,14 @@ class TestLiveReviewRepoRootRelativisation:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"pyright={write(tmp_path, 'p.json', output)}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
             repo_root=str(tmp_path),
         )
-        assert outcome == 1  # warning findings fail the required stage
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        # Round-5 (B4): warning findings are advisory info evidence —
+        # the run passes with them cited in the report.
+        assert outcome == 0
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         finding = document["findings_by_stage"]["static_analysis_pyright"][0]
         assert finding["path"] == "src/typed.py"
         assert not finding["path"].startswith("/")
@@ -1005,11 +1011,12 @@ class TestLiveReviewRepoRootRelativisation:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"pyright={write(tmp_path, 'p.json', output)}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
         )
-        assert outcome == 1
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        # Round-5 (B4): the warning findings are advisory — the run passes.
+        assert outcome == 0
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         finding = document["findings_by_stage"]["static_analysis_pyright"][0]
         assert finding["path"] == "src/typed.py"
 
@@ -1026,11 +1033,11 @@ class TestLiveReviewVerdictWiring:
     def test_blocking_diff_trace_records_integrity_events(self, tmp_path: Any) -> None:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff(".github/workflows/ci.yml")),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
         )
         assert outcome == 1
-        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         trace_text = "\n".join(document["verdict"]["decision_trace"])
         assert "integrity event" in trace_text
         assert document["integrity_events"][0]["event_class"] == "hard"
@@ -1038,7 +1045,7 @@ class TestLiveReviewVerdictWiring:
     def test_clean_run_still_passes_with_event_channel(self, tmp_path: Any) -> None:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
         )
         assert outcome == 0
@@ -1108,7 +1115,7 @@ class TestLiveReviewConfigNormalisation:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"RUFF={write(tmp_path, 'r.json', clean_ruff())}",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
         )
         assert outcome == 0
@@ -1118,7 +1125,7 @@ class TestLiveReviewConfigNormalisation:
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
             static_paths=(f"  ruff = {path} ",),
-            report_path=str(tmp_path / "r.json"),
+            report_path=str(tmp_path / "report.json"),
             now=FIXED_NOW,
         )
         assert outcome == 0
@@ -1129,7 +1136,7 @@ class TestLiveReviewConfigNormalisation:
             cli.run_gate(
                 diff_path=write(tmp_path, "d.diff", clean_diff()),
                 static_paths=(f"RUFF={path}", f"ruff={path}"),
-                report_path=str(tmp_path / "r.json"),
+                report_path=str(tmp_path / "report.json"),
                 now=FIXED_NOW,
             )
 

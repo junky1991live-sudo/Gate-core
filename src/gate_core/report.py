@@ -26,7 +26,11 @@ RunReport invariants
 - ``integrity_events`` is a tuple of contract ``IntegrityEvent`` objects.
 - ``verdict`` is a contract ``Verdict``; ``run_id`` is a non-empty
   string (the CLI injects a UTC ISO-8601 timestamp); ``schema_version``
-  is the pinned literal ``gate-report/1``.
+  is the pinned literal ``gate-report/2`` (round-5: the schema gained
+  the stored ``required_stages`` set — see below); ``required_stages``
+  is the run's required set in its canonical (sorted, deduplicated)
+  form, so a reload can re-render the verdict instead of guessing
+  requiredness.
 
 Model construction (Session 4.1 hardening carried forward; Session 5
 review round)
@@ -57,18 +61,35 @@ re-serialises to the identical string — and validated; tampered JSON
 (wrong types, extra or missing fields, findings for stages that did
 not run, a foreign schema version) is rejected with pydantic's
 ``ValidationError`` under strict mode: no silent coercion, ever.
+Round-5 review hardening (A2/A4) tightened the reload further: the
+``evidence_digest`` must be present and non-empty (a missing or empty
+digest is a truncation, never silently recomputed); a duplicate JSON
+key at ANY depth — a forged verdict or severity included — raises
+before validation instead of last-key-wins; and the carried verdict is
+RE-RENDERED from the report's own evidence (stages, stored required
+set, findings, events) and compared in full — decision, trace and
+summary — so an edited needs_human/block/pass verdict, a forged trace
+or a pass over empty, duplicate, optional-skipped or not-required-only
+stages can never reload. ``report_json`` applies the same two checks
+at serialisation time, so in-memory tampering after the build (the
+``object.__setattr__`` path past the read-only wrappers included)
+fails closed instead of serialising a stale digest.
 
 dump_report
 -----------
 Writes ``report_json`` text to the target path (UTF-8, newline-terminated)
-and returns the path. The target must not contain ``..`` segments, a NUL
-byte, a symlinked final component, or a symlinked parent directory —
-every component is checked, not just the last, so the write can never
-be redirected outside the caller's output area. The write is atomic: the
-payload goes to a private temporary file in the target's directory
-(mode ``0o600``, fsynced) and is renamed over the target, so a failed
-write leaves the previous report intact, never a partial file, and a
-hardlinked or symlinked target is replaced, never written through.
+and returns the path. The target must not be empty, contain ``..``
+segments, a NUL byte, be a non-regular file (round-5, B3: a FIFO or
+special file such as ``/dev/null`` is refused, never REPLACED by a
+regular file) or traverse a symlinked component at any depth — the
+parent directory is opened through a component-by-component
+``O_NOFOLLOW`` walk, so the descriptor the write uses is the descriptor
+the walk validated and the check-then-open race is structurally
+impossible. The write is atomic: the payload goes to a private
+temporary file in the target's directory (mode ``0o600``, fsynced) and
+is renamed over the target through the same parent descriptor, so a
+failed write leaves the previous report intact, never a partial file,
+and a hardlinked target is replaced, never written through.
 Absolute caller-owned paths are accepted. Parent directories are NOT
 created implicitly — the CLI passes a path in an existing directory.
 Path-policy violations raise ``ValueError``; I/O failures raise
@@ -99,11 +120,13 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import json
 import os
-import tempfile
+import stat
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal, Self, TypeVar, cast
 
 from pydantic import (
@@ -116,14 +139,39 @@ from pydantic import (
 )
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
-from gate_core.verdict import HARD_SEVERITIES, Verdict, verdict_evidence_digest
+from gate_core.verdict import Verdict, render_verdict, verdict_evidence_digest
 
-SchemaVersion = Literal["gate-report/1"]
+SchemaVersion = Literal["gate-report/2"]
 
 #: Pinned report schema identifier. Bump on any breaking shape change.
-SCHEMA_VERSION: SchemaVersion = "gate-report/1"
+#: Round-5 review hardening (A4) bumped ``gate-report/1`` → ``/2``: the
+#: report now STORES the run's required-stage set (``required_stages``)
+#: so a reload can re-render the verdict from the report's own evidence
+#: instead of guessing the requiredness. A ``gate-report/1`` document
+#: cannot carry that binding, so it is rejected on reload (fail closed)
+#: rather than silently accepted with an unverifiable verdict.
+SCHEMA_VERSION: SchemaVersion = "gate-report/2"
 
 _FindingsValue = TypeVar("_FindingsValue")
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``object_pairs_hook`` for report reloads: no repeated keys, ever.
+
+    Round-5 hardening (A4): ``json`` keeps the LAST value for a repeated
+    key, so a crafted report could shadow a verdict, downgrade a
+    severity or launder a path past any reader comparing only the
+    surviving value. A repeated key at ANY nesting depth raises
+    ``ValueError`` before validation sees the document (local copy of
+    the contracts hook — each module keeps its own private hardening
+    helpers, no cross-module private imports).
+    """
+    seen: set[str] = set()
+    for key, _value in pairs:
+        if key in seen:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        seen.add(key)
+    return dict(pairs)
 
 
 class _ReadOnlyMapping(Mapping[str, _FindingsValue]):
@@ -141,9 +189,22 @@ class _ReadOnlyMapping(Mapping[str, _FindingsValue]):
     re-initialisation, and reads, plain-dict equality,
     ``copy.deepcopy`` (via ``__reduce__``) and serialisation (via the
     field serializer, which unwraps to a plain dict) all keep working.
+
+    Round-5 review hardening (A1): the storage itself is a
+    ``MappingProxyType`` over a private dict — C-level mutation through
+    ``_data`` raises ``TypeError`` — and ``__setattr__``/``__delattr__``
+    refuse rebinding (``mapping._data = ...`` raises instead of swapping
+    the storage under a validated report). The one residual pure-Python
+    escape, ``object.__setattr__`` on the wrapper, has the same power
+    as rewriting any frozen pydantic model; ``report_json`` re-verifies
+    the evidence digest and the verdict binding at serialisation time,
+    so such a tamper fails closed there, never serialises with a stale
+    digest.
     """
 
     __slots__ = ("_data",)
+
+    _data: Mapping[str, _FindingsValue]
 
     def _immutable(self, *args: object, **kwargs: object) -> None:
         raise TypeError("the report findings mapping is read-only")
@@ -153,19 +214,25 @@ class _ReadOnlyMapping(Mapping[str, _FindingsValue]):
     # subclasses dict, so these overrides are the whole surface.
     __setitem__ = _immutable  # type: ignore[assignment]
     __delitem__ = _immutable  # type: ignore[assignment]
-    clear = _immutable  # type: ignore[assignment]
+    clear = _immutable  # type: ignore
     pop = _immutable  # type: ignore
     popitem = _immutable  # type: ignore
     setdefault = _immutable  # type: ignore
     update = _immutable  # type: ignore
     __ior__ = _immutable  # type: ignore
 
+    def __setattr__(self, name: str, value: object) -> None:
+        raise TypeError("the report findings mapping is read-only")
+
+    def __delattr__(self, name: str) -> None:
+        raise TypeError("the report findings mapping is read-only")
+
     def __init__(self, data: Mapping[str, _FindingsValue]) -> None:
         if hasattr(self, "_data"):
             # A re-init call on a live instance would replace the
             # storage past every guard: refuse it like every mutator.
             raise TypeError("the report findings mapping is read-only")
-        self._data = dict(data)
+        object.__setattr__(self, "_data", MappingProxyType(dict(data)))
 
     def __getitem__(self, key: str) -> _FindingsValue:
         return self._data[key]
@@ -284,7 +351,26 @@ class _ValidatedModel(BaseModel):
     producing a broken instance. (Local copy — the verdict module's
     class is private by design; report models must not reach into
     another module's private API.)
+
+    Round-5 hardening (A4): ``model_validate_json`` first runs a
+    duplicate-key-rejecting parse over the whole document, so a
+    repeated key at ANY nesting depth (a forged verdict or severity
+    included) raises ``ValueError`` before pydantic's own last-key-wins
+    parser can accept it.
     """
+
+    @classmethod
+    def model_validate_json(  # type: ignore[override]
+        cls, json_data: str | bytes, *, strict: bool | None = None
+    ) -> Any:
+        try:
+            json.loads(json_data, object_pairs_hook=_reject_duplicate_keys)
+        except json.JSONDecodeError:
+            # Garbage JSON keeps pydantic's own controlled ValidationError
+            # (the documented reload taxonomy); only the duplicate-key
+            # ValueError raised by the hook pre-empts validation.
+            return super().model_validate_json(json_data)
+        return super().model_validate_json(json_data)
 
     @classmethod
     def model_construct(
@@ -328,57 +414,156 @@ class _ValidatedModel(BaseModel):
 class RunReport(_ValidatedModel):
     """Complete evidence record for one Gate run.
 
-    The ``mode="before"`` validator enforces contract types with
+    The ``mode="before"`` validators enforce contract types with
     ``TypeError``: pydantic would otherwise wrap a wrong type into
     ``ValidationError`` (a ``ValueError``), and type confusion is a type
     error, not a value error — the tests pin this, matching the verdict
-    engine's documented error taxonomy.
+    engine's documented error taxonomy. The same discipline applies to
+    DIRECT construction (round-5, A5): a ``str``/``bytes`` or
+    non-sequence container handed to any field raises the structured
+    ``TypeError`` exactly like ``build_report`` and the verdict engine,
+    never a pydantic ``ValidationError`` from deep inside strict
+    validation.
 
     Round-3 review hardening (Perplexity majors + N5): the report binds
     its verdict to its own evidence. ``evidence_digest`` carries the
-    ``verdict_evidence_digest`` over the report's own stages, findings
-    and events; direct construction auto-fills it, a reload recomputes
-    it and refuses any mismatch (tampered findings, a swapped verdict,
-    truncated evidence), and a ``pass`` verdict over dirty evidence —
-    a failed or errored stage, a hard finding, a blocking integrity
-    event or an unevidenced stage — is rejected, never serialised.
+    ``verdict_evidence_digest`` over the report's own stages, required
+    set, findings and events; direct construction auto-fills it, a
+    reload recomputes it and refuses any mismatch (tampered findings, a
+    swapped verdict, truncated evidence).
+
+    Round-5 review hardening (A2/A3/A4): the verdict binding is
+    EXACT. The report stores the run's ``required_stages`` and the
+    model validator re-renders the verdict from the report's own
+    evidence — ``render_verdict(stage_results, required_stages,
+    findings_by_stage, integrity_events)`` — and refuses any verdict
+    whose decision, decision trace or summary counts differ: a
+    needs_human edited to pass, a block downgraded, a forged trace or
+    a hand-built pass over empty/duplicate/optional-skipped/
+    not-required-only evidence can never be carried or reloaded. The
+    reload path (``model_validate_json``) is stricter still: the
+    ``evidence_digest`` must be present and non-empty (a missing or
+    empty digest is a truncation, never silently recomputed), and
+    duplicate JSON keys at any depth are rejected before validation.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    schema_version: Literal["gate-report/1"]
+    schema_version: SchemaVersion
     run_id: str = Field(min_length=1)
     verdict: Verdict
+    required_stages: tuple[str, ...]
     stage_results: tuple[StageResult, ...]
     findings_by_stage: dict[str, tuple[Finding, ...]]
     integrity_events: tuple[IntegrityEvent, ...]
     evidence_digest: str = ""
+
+    @classmethod
+    def model_validate_json(  # type: ignore[override]
+        cls, json_data: str | bytes, *, strict: bool | None = None
+    ) -> Any:
+        """Reload one report, fail closed on truncation and duplicates.
+
+        Round-5 hardening (A2): the reload REQUIRES an explicit
+        non-empty ``evidence_digest``. Direct construction auto-fills
+        the digest over the caller's evidence, but a reloaded document
+        that lost its digest (or carried an empty one) was truncated or
+        edited, and recomputing it would silently bless whatever
+        evidence survived — the reload refuses instead. Duplicate JSON
+        keys at any depth raise before validation (the base class
+        pre-parse), and the model validators then re-verify the digest
+        and re-render the verdict binding.
+        """
+        try:
+            parsed: Any = json.loads(json_data, object_pairs_hook=_reject_duplicate_keys)
+        except json.JSONDecodeError:
+            # Garbage JSON keeps pydantic's own controlled ValidationError
+            # (the documented reload taxonomy); only the duplicate-key
+            # ValueError raised by the hook pre-empts validation.
+            return super().model_validate_json(json_data)
+        if not isinstance(parsed, dict):
+            msg = "a gate report document must be a JSON object"
+            raise ValueError(msg)
+        document = cast("dict[str, Any]", parsed)
+        digest: object = document.get("evidence_digest")
+        if not isinstance(digest, str) or not digest:
+            msg = (
+                "the report reload requires an explicit non-empty evidence_digest: "
+                "a missing or empty digest is a truncation, never recomputed silently"
+            )
+            raise ValueError(msg)
+        return super().model_validate_json(json_data)
 
     @field_validator("stage_results", mode="before")
     @classmethod
     def _check_stage_entries(cls, value: object) -> object:
         """Contract types for direct construction; arrays re-frozen for JSON.
 
-        Direct construction must pass contract instances (``TypeError`` on
-        anything else, as documented). The JSON reload path (round-2 review
-        fix) hands this validator plain dicts in a materialised list —
-        exactly what ``model_validate_json`` produces once a Python-mode
-        validator touches the field — and pydantic validates each entry
-        with the model's own strict rules right after, so accepting dicts
-        here cannot launder a wrong type. A materialised list is the one
+        Direct construction must pass contract instances or JSON-shaped
+        dicts (``TypeError`` on anything else, including ``str``/
+        ``bytes`` containers, as documented). The JSON reload path
+        (round-2 review fix) hands this validator plain dicts in a
+        materialised list, and pydantic validates each entry with the
+        model's own strict rules right after, so accepting dicts here
+        cannot launder a wrong type. A materialised list is the one
         shape conversion permitted (arrays re-freeze into the model's
         tuples); every value stays strict-checked.
         """
+        if isinstance(value, (str, bytes)):
+            raise TypeError(
+                f"stage_results must be an iterable of StageResult, not {type(value).__name__}"
+            )
+        entries: list[object] | tuple[object]
         if isinstance(value, (list, tuple)):
-            entries: list[object] | tuple[object] = cast("list[object] | tuple[object]", value)
-            for index, entry in enumerate(entries):
-                if type(entry) is not StageResult and type(entry) is not dict:
-                    raise TypeError(
-                        f"stage_results[{index}] must be a StageResult, got {type(entry).__name__}"
-                    )
-            if isinstance(entries, list):
-                return tuple(entries)
-        return cast("object", value)
+            entries = cast("list[object] | tuple[object]", value)
+        else:
+            try:
+                entries = tuple(value)  # type: ignore[arg-type]
+            except TypeError as exc:
+                raise TypeError(
+                    f"stage_results must be an iterable of StageResult, not {type(value).__name__}"
+                ) from exc
+        for index, entry in enumerate(entries):
+            if type(entry) is not StageResult and type(entry) is not dict:
+                raise TypeError(
+                    f"stage_results[{index}] must be a StageResult, got {type(entry).__name__}"
+                )
+        return tuple(entries)
+
+    @field_validator("required_stages", mode="before")
+    @classmethod
+    def _check_required_stage_entries(cls, value: object) -> object:
+        """Validate the stored required set (A4): names, no str container.
+
+        The same discipline as the verdict engine's ``_normalise_required``:
+        a ``str``/``bytes`` container would launder characters as stage
+        names, a non-string element is type confusion, an empty name is
+        a value error. The canonical (sorted, deduplicated) form is
+        enforced after validation.
+        """
+        if isinstance(value, (str, bytes)):
+            raise TypeError(
+                f"required_stages must be an iterable of stage names, not {type(value).__name__}"
+            )
+        entries: list[object] | tuple[object]
+        if isinstance(value, (list, tuple)):
+            entries = cast("list[object] | tuple[object]", value)
+        else:
+            try:
+                entries = tuple(value)  # type: ignore[arg-type]
+            except TypeError as exc:
+                raise TypeError(
+                    f"required_stages must be an iterable of stage names, "
+                    f"not {type(value).__name__}"
+                ) from exc
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, str):
+                raise TypeError(
+                    f"required_stages[{index}] must be a string, got {type(entry).__name__}"
+                )
+            if not entry:
+                raise ValueError("required stage names must not be empty")
+        return tuple(entries)
 
     @field_validator("findings_by_stage", mode="before")
     @classmethod
@@ -386,7 +571,9 @@ class RunReport(_ValidatedModel):
         """Contract findings for direct construction; arrays re-frozen.
 
         The same discipline as ``stage_results``: instances or JSON
-        objects only (``TypeError`` otherwise), and materialised lists
+        objects only, and a ``str``/``bytes`` or non-sequence bundle is
+        the structured ``TypeError`` (A5) — never a pydantic
+        ``ValidationError`` from strict validation deep inside. Lists
         re-freeze into tuples for the strict validation that follows.
         """
         if isinstance(value, dict):
@@ -394,19 +581,19 @@ class RunReport(_ValidatedModel):
             rebuilt: dict[Any, object] = {}
             for key, entries in mapping.items():
                 _check_str_key(key)
-                if isinstance(entries, (list, tuple)):
-                    bundle: list[object] | tuple[object] = cast(
-                        "list[object] | tuple[object]", entries
+                if isinstance(entries, (str, bytes)) or not isinstance(entries, Sequence):
+                    raise TypeError(
+                        f"findings_by_stage[{key!r}] must be a sequence of Finding, "
+                        f"not {type(entries).__name__}"
                     )
-                    for index, entry in enumerate(bundle):
-                        if type(entry) is not Finding and type(entry) is not dict:
-                            raise TypeError(
-                                f"findings_by_stage[{key!r}][{index}] must be a Finding, "
-                                f"got {type(entry).__name__}"
-                            )
-                    rebuilt[key] = tuple(bundle) if isinstance(bundle, list) else bundle
-                else:
-                    rebuilt[key] = entries
+                bundle = tuple(cast("Sequence[object]", entries))
+                for index, entry in enumerate(bundle):
+                    if type(entry) is not Finding and type(entry) is not dict:
+                        raise TypeError(
+                            f"findings_by_stage[{key!r}][{index}] must be a Finding, "
+                            f"got {type(entry).__name__}"
+                        )
+                rebuilt[key] = bundle
             return rebuilt
         return value
 
@@ -414,17 +601,29 @@ class RunReport(_ValidatedModel):
     @classmethod
     def _check_event_entries(cls, value: object) -> object:
         """Contract events for direct construction; arrays re-frozen."""
+        if isinstance(value, (str, bytes)):
+            raise TypeError(
+                f"integrity_events must be an iterable of IntegrityEvent, "
+                f"not {type(value).__name__}"
+            )
+        events: list[object] | tuple[object]
         if isinstance(value, (list, tuple)):
-            events: list[object] | tuple[object] = cast("list[object] | tuple[object]", value)
-            for index, entry in enumerate(events):
-                if type(entry) is not IntegrityEvent and type(entry) is not dict:
-                    raise TypeError(
-                        f"integrity_events[{index}] must be an IntegrityEvent, "
-                        f"got {type(entry).__name__}"
-                    )
-            if isinstance(events, list):
-                return tuple(events)
-        return cast("object", value)
+            events = cast("list[object] | tuple[object]", value)
+        else:
+            try:
+                events = tuple(value)  # type: ignore[arg-type]
+            except TypeError as exc:
+                raise TypeError(
+                    f"integrity_events must be an iterable of IntegrityEvent, "
+                    f"not {type(value).__name__}"
+                ) from exc
+        for index, entry in enumerate(events):
+            if type(entry) is not IntegrityEvent and type(entry) is not dict:
+                raise TypeError(
+                    f"integrity_events[{index}] must be an IntegrityEvent, "
+                    f"got {type(entry).__name__}"
+                )
+        return tuple(events)
 
     @model_validator(mode="after")
     def _check_attribution_and_wrap(self) -> Self:
@@ -452,14 +651,23 @@ class RunReport(_ValidatedModel):
         return self
 
     @model_validator(mode="after")
+    def _check_required_stages_canonical(self) -> Self:
+        """The stored required set carries the canonical render form (A4)."""
+        names = self.required_stages
+        if names != tuple(sorted(set(names))):
+            msg = "required_stages must be sorted and deduplicated (the canonical form)"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def _check_evidence_digest(self) -> Self:
         """Bind the report to its own evidence (auto-fill or verify).
 
         The digest is computed over exactly what the report carries —
-        its stage results, the required set derived from the stage names,
-        its findings and its integrity events — with the same validator
-        discipline ``render_verdict`` applies, so a report that does not
-        match its own ``evidence_digest`` is rejected on reload (tampered
+        its stage results, its STORED required set, its findings and its
+        integrity events — with the same validator discipline
+        ``render_verdict`` applies, so a report that does not match its
+        own ``evidence_digest`` is rejected on reload (tampered
         findings, a swapped verdict's evidence, truncated events): a
         report that lies about its evidence is worthless. Direct
         construction without a digest is auto-filled (the CLI and tests
@@ -467,10 +675,9 @@ class RunReport(_ValidatedModel):
         """
         if type(self.verdict) is not Verdict:
             raise ValueError(f"verdict must be a Verdict, got {type(self.verdict).__name__}")
-        required = tuple(sorted({result.stage for result in self.stage_results}))
         computed = verdict_evidence_digest(
             self.stage_results,
-            required,
+            self.required_stages,
             self.findings_by_stage,
             integrity_events=self.integrity_events,
         )
@@ -486,37 +693,40 @@ class RunReport(_ValidatedModel):
         return self
 
     @model_validator(mode="after")
-    def _check_pass_verdict_against_evidence(self) -> Self:
-        """A ``pass`` verdict must sit on clean, evidenced stages (fail closed).
+    def _check_verdict_binding(self) -> Self:
+        """The carried verdict must be exactly what the evidence renders (A3).
 
-        The verdict is the report's claim about its evidence; a ``pass``
-        over a failed or errored stage, a hard-severity finding, a hard
-        or soft integrity event, or an unevidenced stage is a lie the
-        report refuses to carry (needs_human/block verdicts over the
-        same evidence stay legitimate — the claim is honest there).
+        The report re-renders the verdict from its own evidence — the
+        stored required set, the stage results, the findings and the
+        events — and refuses any verdict whose decision, decision trace
+        or summary counts differ. This closes every editing path the
+        round-5 review listed: a needs_human edited to pass, a block
+        downgraded to needs_human, a forged trace or summary, a pass
+        over empty, duplicate, optional-skipped or not-required-only
+        stages, and an unrelated verdict handed to ``build_report``.
+        A needs_human or block verdict over the same evidence stays
+        legitimate only when the evidence really renders it.
         """
-        if self.verdict.decision != "pass":
-            return self
-        problems: list[str] = []
-        for result in self.stage_results:
-            if result.outcome in ("failed", "error"):
-                problems.append(f"stage {result.stage!r} outcome={result.outcome}")
-            elif result.outcome == "skipped" and result.required:
-                problems.append(f"required stage {result.stage!r} skipped")
-            if not result.evidence_hashes:
-                problems.append(f"stage {result.stage!r} carries no evidence hashes")
-        for stage_name, bundle in self.findings_by_stage.items():
-            for finding in bundle:
-                if finding.severity in HARD_SEVERITIES:
-                    problems.append(f"hard finding in stage {stage_name!r}")
-        for event in self.integrity_events:
-            if event.event_class in ("hard", "soft"):
-                problems.append(f"{event.event_class} integrity event kind={event.kind!r}")
-        if problems:
+        rendered = render_verdict(
+            self.stage_results,
+            self.required_stages,
+            self.findings_by_stage,
+            integrity_events=self.integrity_events,
+        )
+        if rendered != self.verdict:
+            if rendered.decision != self.verdict.decision:
+                detail = (
+                    f"decision {self.verdict.decision!r} cannot sit on this evidence "
+                    f"(the evidence renders {rendered.decision!r})"
+                )
+            else:
+                detail = (
+                    "the decision matches but the trace or summary counts do not "
+                    "(the verdict was edited after the render)"
+                )
             raise ValueError(
-                "a 'pass' verdict cannot sit on failed, skipped-required or "
-                f"unevidenced stages, hard findings or blocking integrity events: "
-                f"{problems}"
+                f"verdict binding failed: {detail} — the report refuses to carry "
+                "a verdict its own evidence does not render"
             )
         return self
 
@@ -534,10 +744,19 @@ class RunReport(_ValidatedModel):
         return dict(value)
 
 
+def _check_required_stage_name(index: int, value: object) -> None:
+    """Validate one required-stage name; fail closed on non-strings/empties."""
+    if not isinstance(value, str):
+        raise TypeError(f"required_stages[{index}] must be a string, got {type(value).__name__}")
+    if not value:
+        raise ValueError("required stage names must not be empty")
+
+
 def build_report(
     *,
     run_id: str,
     verdict: Verdict,
+    required_stages: Iterable[str],
     stage_results: Iterable[StageResult],
     findings_by_stage: Mapping[str, Iterable[Finding]] | None,
     integrity_events: Iterable[IntegrityEvent] | None,
@@ -556,6 +775,13 @@ def build_report(
     object) never reaches ``.items()`` as an ``AttributeError`` —
     ``None`` stays the documented "no findings bundle" value.
 
+    ``required_stages`` (round-5, A4) is the run's required set — the
+    exact set handed to ``render_verdict`` — snapshotted and normalised
+    (sorted, deduplicated) into the report so a reload can re-render
+    the verdict instead of guessing requiredness; a ``str``/``bytes``
+    container or non-string element is the same structured
+    ``TypeError``.
+
     Round-3 review hardening: ``verdict`` must be the exact ``Verdict``
     contract (a subclass can lie), every findings key must be a string
     (L2), and ``bound_evidence_digest`` — the digest of a previous render
@@ -564,9 +790,29 @@ def build_report(
     the snapshot and another to the digest cannot smuggle a second view
     into the report, and any mismatch raises ``ValueError`` (fail
     closed, exactly like ``render_verdict``'s own binding check).
+    Round-5 (A3): the model validators re-render the verdict binding
+    and reject an unrelated verdict — a ``pass`` the evidence does not
+    render, a downgraded block, a forged trace — before the report is
+    returned.
     """
     if type(verdict) is not Verdict:
         raise TypeError(f"verdict must be a Verdict, got {type(verdict).__name__}")
+    if isinstance(required_stages, (str, bytes)):
+        raise TypeError(
+            "required_stages must be an iterable of stage names, "
+            f"not {type(required_stages).__name__}"
+        )
+    try:
+        required = tuple(required_stages)
+    except TypeError as exc:
+        raise TypeError(
+            "required_stages must be an iterable of stage names, "
+            f"not {type(required_stages).__name__}"
+        ) from exc
+    for index, name in enumerate(required):
+        _check_required_stage_name(index, name)
+    required = tuple(sorted(set(required)))
+
     if isinstance(stage_results, (str, bytes)):
         raise TypeError(
             f"stage_results must be an iterable of StageResult, not {type(stage_results).__name__}"
@@ -635,7 +881,7 @@ def build_report(
         # bridges the declared parameter type.)
         recomputed = verdict_evidence_digest(
             stages,
-            tuple(sorted(stage_names)),
+            required,
             cast("Mapping[str, Sequence[Finding]]", findings_by_stage),
             integrity_events=integrity_events,
         )
@@ -650,6 +896,7 @@ def build_report(
         schema_version=SCHEMA_VERSION,
         run_id=run_id,
         verdict=verdict,
+        required_stages=required,
         stage_results=stages,
         findings_by_stage=findings,
         integrity_events=events,
@@ -657,9 +904,42 @@ def build_report(
 
 
 def report_json(run: RunReport) -> str:
-    """Serialise one report to deterministic compact JSON (sorted keys)."""
+    """Serialise one report to deterministic compact JSON (sorted keys).
+
+    Round-5 review hardening (A1): serialisation RE-VERIFIES the report
+    against its own evidence first — the evidence digest is recomputed
+    and the verdict is re-rendered and compared — so a report whose
+    in-memory state was tampered with after the build (including the
+    ``object.__setattr__`` path past the read-only wrappers) fails
+    closed here and never serialises with a stale digest or a verdict
+    its evidence does not render.
+    """
     if type(run) is not RunReport:
         raise TypeError(f"expected a RunReport, got {type(run).__name__}")
+    computed = verdict_evidence_digest(
+        run.stage_results,
+        run.required_stages,
+        run.findings_by_stage,
+        integrity_events=run.integrity_events,
+    )
+    if computed != run.evidence_digest:
+        raise ValueError(
+            "evidence digest mismatch at serialisation: the report's evidence "
+            f"does not match its evidence_digest field (expected {computed}, "
+            f"found {run.evidence_digest}) — the evidence changed after the build"
+        )
+    rendered = render_verdict(
+        run.stage_results,
+        run.required_stages,
+        run.findings_by_stage,
+        integrity_events=run.integrity_events,
+    )
+    if rendered != run.verdict:
+        raise ValueError(
+            "verdict binding failed at serialisation: the carried verdict does "
+            "not match the verdict its own evidence renders — the verdict "
+            "changed after the build"
+        )
     payload: dict[str, Any] = json.loads(run.model_dump_json())
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
@@ -671,53 +951,117 @@ def report_json(run: RunReport) -> str:
 _REPORT_MODE: int = 0o600
 
 
-def _reject_symlinked_parents(path: Path) -> None:
-    """Fail closed on a symlinked parent component (any depth)."""
-    for parent in path.parents:
-        if parent.is_symlink():
-            raise ValueError(f"report path must not traverse a symlinked directory: {parent}")
+def _open_parent_dir(path: Path) -> tuple[int, str]:
+    """Walk to the target's parent directory, refusing symlinks (TOCTOU-safe).
+
+    Round-5 review hardening (B3): every directory component is opened
+    with ``O_NOFOLLOW`` relative to the previous component's file
+    descriptor, so a symlinked parent cannot redirect the write — and
+    the check-then-open race a path-by-path ``is_symlink()`` walk leaves
+    open is structurally impossible: the descriptor the write uses is
+    the descriptor the walk validated. A symlinked component raises
+    ``ValueError`` (path policy); a missing or unreadable parent stays
+    ``OSError`` for the caller.
+    """
+    parts = list(path.parts)
+    if not parts:
+        raise ValueError("report path must not be empty")
+    name = parts.pop()
+    absolute = parts and parts[0] == "/"
+    if absolute:
+        parts = parts[1:]
+    current = os.open("/" if absolute else ".", os.O_RDONLY | os.O_DIRECTORY)
+    chain: list[int] = [current]
+    try:
+        for component in parts:
+            if component in ("", "."):
+                continue
+            previous = chain[-1]
+            try:
+                nxt = os.open(
+                    component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=previous
+                )
+            except OSError as exc:
+                # A symlinked directory fails the O_NOFOLLOW open with
+                # ELOOP, or with ENOTDIR on kernels where the O_DIRECTORY
+                # check fires first; the lstat re-check is error
+                # CLASSIFICATION only (the open already refused the
+                # redirect — no TOCTOU window matters here).
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    with contextlib.suppress(OSError):
+                        if stat.S_ISLNK(os.lstat(component, dir_fd=previous).st_mode):
+                            raise ValueError(
+                                f"report path must not traverse a symlinked directory: {path}"
+                            ) from exc
+                raise
+            chain.append(nxt)
+        parent_fd = chain.pop()
+        return parent_fd, name
+    finally:
+        for fd in chain:
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
 
 def dump_report(run: RunReport, target: Path | str) -> Path:
     """Write the report JSON to ``target`` atomically; return the path.
 
-    Fail closed on ``..`` segments, a NUL byte, a symlinked final
-    component, and a symlinked parent component at any depth (the write
-    can never be redirected outside the caller's output area). The write
-    is atomic — private temporary file (mode ``0o600``) in the target's
-    directory, fsync, then ``os.replace`` — so a failed write leaves the
-    previous report intact and no partial file, and a hardlinked target
-    is replaced rather than clobbered through the shared inode.
-    Absolute caller-owned paths are accepted. Path-policy violations
-    raise ``ValueError``; I/O failures (missing parent directory,
-    permissions, a directory target) raise ``OSError`` for the caller —
-    the CLI maps both to a controlled needs_human exit.
+    Fail closed on ``..`` segments, a NUL byte, an empty path, a
+    non-regular target (round-5, B3: a FIFO or special file such as
+    ``/dev/null`` is refused, never REPLACED by a regular file), and
+    symlinked components at any depth — the parent directory is opened
+    through a component-by-component ``O_NOFOLLOW`` walk, and the final
+    component must be a regular file or not exist. The write is atomic —
+    a private temporary file (mode ``0o600``, fsynced) in the target's
+    own directory is renamed over the target through the same parent
+    descriptor, so a failed write leaves the previous report intact and
+    no partial file, a hardlinked target is replaced rather than
+    clobbered through the shared inode, and the write can never be
+    redirected outside the caller's output area.
+    Absolute caller-owned paths are accepted. Parent directories are NOT
+    created implicitly — the CLI passes a path in an existing directory.
+    Path-policy violations raise ``ValueError``; I/O failures (missing
+    parent directory, permissions, a directory target) raise ``OSError``
+    for the caller — the CLI maps both to a controlled needs_human exit.
     """
+    raw = target if isinstance(target, str) else str(target)
+    if not raw.strip() or raw.strip() == ".":
+        raise ValueError(f"report path must not be empty: {raw!r}")
     path = Path(target)
-    if "\x00" in str(path):
-        raise ValueError(f"report path must not contain a NUL byte: {path}")
+    if "\x00" in raw:
+        raise ValueError(f"report path must not contain a NUL byte: {raw}")
     if ".." in path.parts:
         raise ValueError(f"report path must not contain '..' segments: {path}")
-    if path.is_symlink():
-        raise ValueError(f"report path must not be a symlink: {path}")
-    _reject_symlinked_parents(path)
-    payload = (report_json(run) + "\n").encode("utf-8")
-    handle, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".gate-report-", suffix=".tmp")
-    temp_path = Path(temp_name)
-    fd_open = True
+    parent_fd, name = _open_parent_dir(path)
+    tmp_name = f".gate-report-{os.urandom(8).hex()}.tmp"
     try:
-        os.fchmod(handle, _REPORT_MODE)
-        with os.fdopen(handle, "wb") as stream:
-            fd_open = False  # the stream owns (and closes) the descriptor now
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_path, path)
-    except BaseException:
-        if fd_open:
+        try:
+            info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            info = None
+        if info is not None and not stat.S_ISREG(info.st_mode):
+            # A FIFO, socket, device or symlink target must never be
+            # replaced by os.replace: /dev/null stays /dev/null, a named
+            # pipe stays a pipe, and a symlinked target is refused
+            # outright (S_ISLNK is not S_ISREG).
+            raise ValueError(
+                "report target is not a regular file (a FIFO, special file or "
+                f"symlink is refused, never replaced): {path}"
+            )
+        payload = (report_json(run) + "\n").encode("utf-8")
+        fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _REPORT_MODE, dir_fd=parent_fd)
+        try:
+            os.fchmod(fd, _REPORT_MODE)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        except BaseException:
             with contextlib.suppress(OSError):
-                os.close(handle)
+                os.unlink(tmp_name, dir_fd=parent_fd)
+            raise
+    finally:
         with contextlib.suppress(OSError):
-            temp_path.unlink()
-        raise
+            os.close(parent_fd)
     return path

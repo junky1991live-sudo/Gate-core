@@ -42,8 +42,14 @@ needs_human reasons (never a pass)
   ``None``), any stage carrying NO evidence hashes: an unevidenced
   stage cannot back its outcome, so the render fails closed;
 - the stage result list is empty (nothing was verified);
-- a required stage was skipped, errored, or is absent from the results
-  entirely (an absent required stage is treated as skipped);
+- the required set is EMPTY while stages exist (round-5 hardening,
+  A3): a run that required nothing verified nothing as mandatory —
+  "not-required-only" stages are exactly as unproven as no stages;
+- ANY stage was skipped, required or optional (round-5 hardening, A3):
+  a skipped stage means the run is incomplete — an incomplete run is a
+  human decision point, never a pass;
+- a required stage errored, or is absent from the results entirely (an
+  absent required stage is treated as skipped);
 - a required stage says ``not_required`` or declares ``required=False``
   while the run's required set includes it (not_required-when-required);
 - duplicate stage names: the input is rejected as a whole — neither
@@ -62,9 +68,10 @@ needs_human reasons (never a pass)
 
 Pass
 ----
-Only when the list is non-empty and duplicate-free, every required stage
-is present and passed with consistent flags, no stage failed or errored,
-and no finding is hard-severity.
+Only when the list is non-empty and duplicate-free, the required set is
+non-empty, every required stage is present and passed with consistent
+flags, no stage was skipped, no stage failed or errored, and no finding
+is hard-severity.
 
 Findings
 --------
@@ -141,6 +148,8 @@ Integrity events are cited in input order: a hard event as
 ``integrity event (hard, kind=...) blocks the verdict``, a soft event
 as requiring human review, an info event as cited-but-non-blocking,
 and an unevidenced stage (channel engaged) as carrying no evidence.
+A skipped stage is needs_human whether required or optional (round-5,
+A3): the trace says ``outcome=skipped -> needs_human``.
 A pass closes the trace with one summary line.
 
 Evidence digest binding
@@ -174,6 +183,25 @@ from pydantic import BaseModel, ConfigDict, field_serializer, model_validator
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 
 Decision = Literal["pass", "block", "needs_human"]
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``object_pairs_hook`` for JSON reloads: no repeated keys, ever.
+
+    Round-5 hardening (A4): ``json`` keeps the LAST value for a repeated
+    key, so a crafted verdict document could shadow a field (a forged
+    ``decision`` or ``severity``) past any reader that compares only the
+    surviving value. A repeated key at any nesting depth is a hard parse
+    failure instead (local copy of the contracts hook — each module
+    keeps its own private hardening helpers).
+    """
+    seen: set[str] = set()
+    for key, _value in pairs:
+        if key in seen:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        seen.add(key)
+    return dict(pairs)
+
 
 #: Strictness ranking of the three decisions: pass < needs_human < block.
 #: The rendered decision is the maximum strictness over all reasons, so
@@ -217,9 +245,22 @@ class _ReadOnlyCounts(Mapping[str, _CountValue]):
     raises ``TypeError``, and reads, plain-dict equality,
     ``copy.deepcopy`` (via ``__reduce__``) and serialisation (via the
     field serializers, which unwrap to plain dicts) all keep working.
+
+    Round-5 review hardening (A1): the storage itself is a
+    ``MappingProxyType`` over a private dict (C-level dict mutation
+    through ``_data`` raises ``TypeError``), and ``__setattr__`` /
+    ``__delattr__`` refuse rebinding (``counts._data = ...`` raises
+    instead of swapping the storage under a validated verdict). The one
+    residual pure-Python escape, ``object.__setattr__`` on the wrapper,
+    has the same power as rewriting any frozen pydantic model — the
+    report writer re-verifies the digest and re-renders the verdict at
+    serialisation time, so such a tamper fails closed there (see
+    ``gate_core.report.report_json``).
     """
 
     __slots__ = ("_data",)
+
+    _data: Mapping[str, _CountValue]
 
     def _immutable(self, *args: object, **kwargs: object) -> None:
         raise TypeError("the verdict summary counts are read-only")
@@ -229,19 +270,25 @@ class _ReadOnlyCounts(Mapping[str, _CountValue]):
     # subclasses dict, so these overrides are the whole surface.
     __setitem__ = _immutable  # type: ignore[assignment]
     __delitem__ = _immutable  # type: ignore[assignment]
-    clear = _immutable  # type: ignore[assignment]
+    clear = _immutable  # type: ignore
     pop = _immutable  # type: ignore
     popitem = _immutable  # type: ignore
     setdefault = _immutable  # type: ignore
     update = _immutable  # type: ignore
     __ior__ = _immutable  # type: ignore
 
+    def __setattr__(self, name: str, value: object) -> None:
+        raise TypeError("the verdict summary counts are read-only")
+
+    def __delattr__(self, name: str) -> None:
+        raise TypeError("the verdict summary counts are read-only")
+
     def __init__(self, data: Mapping[str, _CountValue]) -> None:
         if hasattr(self, "_data"):
             # A re-init call on a live instance would replace the
             # storage past every guard: refuse it like every mutator.
             raise TypeError("the verdict summary counts are read-only")
-        self._data = dict(data)
+        object.__setattr__(self, "_data", MappingProxyType(dict(data)))
 
     def __getitem__(self, key: str) -> _CountValue:
         return self._data[key]
@@ -282,7 +329,25 @@ class _ValidatedModel(BaseModel):
     signature compatibility: it must be ``None`` or a set or frozenset of
     field names (else ``TypeError``); the tracked field set is always the
     provided keys.
+
+    Round-5 hardening (A4): ``model_validate_json`` first runs a
+    duplicate-key-rejecting parse, so a repeated key anywhere in a
+    reloaded verdict (a forged ``decision`` included) raises
+    ``ValueError`` instead of last-key-wins.
     """
+
+    @classmethod
+    def model_validate_json(  # type: ignore[override]
+        cls, json_data: str | bytes, *, strict: bool | None = None
+    ) -> Any:
+        try:
+            json.loads(json_data, object_pairs_hook=_reject_duplicate_keys)
+        except json.JSONDecodeError:
+            # Garbage JSON keeps pydantic's own controlled ValidationError
+            # (the documented reload taxonomy); only the duplicate-key
+            # ValueError raised by the hook pre-empts validation.
+            return super().model_validate_json(json_data)
+        return super().model_validate_json(json_data)
 
     @classmethod
     def model_construct(
@@ -768,11 +833,11 @@ def render_verdict(
             suffix = "" if externally_required else " (never pass)"
             trace.append(f"stage {stage!r} ({role}): outcome=error -> needs_human{suffix}")
         elif result.outcome == "skipped":
-            if externally_required:
-                needs_human = True
-                trace.append(f"stage {stage!r} ({role}): outcome=skipped -> needs_human")
-            else:
-                trace.append(f"stage {stage!r} ({role}): outcome=skipped (optional stage not run)")
+            # Round-5 hardening (A3): a skipped stage means the run did
+            # not complete its verification, optional or not — an
+            # incomplete run is a human decision point, never a pass.
+            needs_human = True
+            trace.append(f"stage {stage!r} ({role}): outcome=skipped -> needs_human")
         else:  # not_required; the contract guarantees required is False here
             if externally_required:
                 needs_human = True
@@ -871,6 +936,14 @@ def render_verdict(
             f"required stage {name!r} missing from stage results: treated as skipped -> needs_human"
         )
 
+    if not required and stages:
+        # Round-5 hardening (A3): a run whose required set is EMPTY
+        # verified nothing as mandatory — "not-required-only" stages can
+        # never yield a pass, exactly like an empty stage list. The
+        # human decides what (if anything) this run proved.
+        needs_human = True
+        trace.append("no required stages: nothing was verified as mandatory -> needs_human")
+
     decision: Decision
     if block:
         decision = "block"
@@ -878,16 +951,9 @@ def render_verdict(
         decision = "needs_human"
     else:
         decision = "pass"
-        if required:
-            trace.append(
-                f"all {len(required)} required stage(s) satisfied; "
-                f"no hard-severity findings -> pass"
-            )
-        else:
-            trace.append(
-                f"no required stages; {len(stages)} stage result(s) processed; "
-                f"no blocking conditions -> pass"
-            )
+        trace.append(
+            f"all {len(required)} required stage(s) satisfied; no hard-severity findings -> pass"
+        )
 
     summary = VerdictSummary(
         total_stages=len(stages),

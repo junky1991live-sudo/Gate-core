@@ -29,6 +29,7 @@ report, the wire format itself).
 from __future__ import annotations
 
 import copy
+import json
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -47,6 +48,33 @@ from pydantic import (
 _SHA256_PREFIXED: re.Pattern[str] = re.compile(r"sha256:[0-9a-f]{64}")
 _SHA256_HEX: re.Pattern[str] = re.compile(r"[0-9a-f]{64}")
 _WINDOWS_DRIVE: re.Pattern[str] = re.compile(r"[A-Za-z]:")
+
+#: The one canonical wire form for datetimes (Session 5 round-5 review
+#: hardening, D1): strict ISO-8601 with the ``T`` separator, the full
+#: date and time, optional microseconds and a ``Z`` or ``±HH:MM``
+#: offset. ``datetime.fromisoformat`` alone also accepts compact
+#: (``20261223T121000+00:00``), space-separated and week-date spellings
+#: — deceptive forms a contract must never carry.
+_WIRE_DATETIME: re.Pattern[str] = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})"
+)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``object_pairs_hook`` for JSON reloads: no repeated keys, ever.
+
+    Session 5 round-5 review hardening (A4): ``json`` semantics keep the
+    LAST value for a repeated key, so a crafted document can shadow a
+    verdict, downgrade a severity or launder a path past any reader that
+    compares only the surviving value. A repeated key at any nesting
+    depth is a hard parse failure instead.
+    """
+    seen: set[str] = set()
+    for key, _value in pairs:
+        if key in seen:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        seen.add(key)
+    return dict(pairs)
 
 
 def _check_fields_set(value: object) -> None:
@@ -75,7 +103,26 @@ class _ValidatedModel(BaseModel):
     path validate exactly like ``__init__`` (local copy by design: each
     module keeps its own private hardening base, like ``verdict`` and
     ``report`` do; no cross-module private imports).
+
+    Session 5 round-5 hardening (A4): ``model_validate_json`` first runs
+    a duplicate-key-rejecting parse over the whole document, so a
+    repeated key at ANY nesting depth (a forged verdict or severity
+    included) raises ``ValueError`` before pydantic's own last-key-wins
+    parser can accept it.
     """
+
+    @classmethod
+    def model_validate_json(  # type: ignore[override]
+        cls, json_data: str | bytes, *, strict: bool | None = None
+    ) -> Any:
+        try:
+            json.loads(json_data, object_pairs_hook=_reject_duplicate_keys)
+        except json.JSONDecodeError:
+            # Garbage JSON keeps pydantic's own controlled ValidationError
+            # (the documented reload taxonomy); only the duplicate-key
+            # ValueError raised by the hook pre-empts validation.
+            return super().model_validate_json(json_data)
+        return super().model_validate_json(json_data)
 
     @classmethod
     def model_construct(
@@ -157,13 +204,19 @@ class StageResult(_ValidatedModel):
     @field_validator("started", "ended", mode="before")
     @classmethod
     def _parse_wire_datetimes(cls, value: object) -> object:
-        """Accept the ISO-8601 wire form and canonicalise to UTC.
+        """Accept the canonical ISO-8601 wire form and canonicalise to UTC.
 
         Raw JSON input already parses ISO-8601 strings for
         ``AwareDatetime`` in strict mode; a materialised reload hands the
         same wire string to this validator as a Python ``str``, so it is
         parsed here instead (malformed strings still raise — nothing is
         coerced silently). Non-string values pass through untouched.
+
+        Round-5 hardening (D1): a wire string must carry the one
+        canonical form first — ``datetime.fromisoformat`` silently
+        accepts compact, space-separated and week-date spellings, which
+        would let a deceptive timestamp past validation; those are
+        rejected here with a clear error.
 
         Round-3 review hardening (L4): every aware value — parsed wire
         string or datetime instance — is canonicalised to UTC so the
@@ -172,6 +225,12 @@ class StageResult(_ValidatedModel):
         left untouched so ``AwareDatetime`` still rejects it.
         """
         if isinstance(value, str):
+            if _WIRE_DATETIME.fullmatch(value) is None:
+                msg = (
+                    "invalid ISO-8601 datetime (expected the canonical "
+                    f"YYYY-MM-DDTHH:MM:SS[.ffffff](Z|±HH:MM) form): {value!r}"
+                )
+                raise ValueError(msg)
             try:
                 parsed = datetime.fromisoformat(value)
             except ValueError as exc:
@@ -226,8 +285,13 @@ class StageResult(_ValidatedModel):
 class Finding(_ValidatedModel):
     """A single issue reported by an analysis stage.
 
-    ``path`` must be a relative path without parent-directory (``..``)
-    segments; ``line`` is 1-based.
+    ``path`` must be a canonical relative POSIX path (round-5 review
+    hardening, D1): no parent-directory (``..``) or current-directory
+    (``.``) segments, no empty ``//`` segments, no backslash, no leading
+    or trailing space, no absolute or Windows-drive prefix, and every
+    character printable (control, format — zero-width and bidi — and
+    line-separator code points are refused by ``isprintable``), so a
+    deceptive path cannot spoof a benign one. ``line`` is 1-based.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -249,8 +313,27 @@ class Finding(_ValidatedModel):
         if value.startswith(("/", "\\")) or _WINDOWS_DRIVE.match(value) is not None:
             msg = "path must be a relative path"
             raise ValueError(msg)
-        if ".." in value.replace("\\", "/").split("/"):
+        if "\\" in value:
+            msg = "path must be a POSIX path without backslashes"
+            raise ValueError(msg)
+        segments = value.split("/")
+        if any(segment == "" for segment in segments):
+            msg = "path must not contain empty path segments"
+            raise ValueError(msg)
+        if ".." in segments:
             msg = "path must not contain parent-directory ('..') segments"
+            raise ValueError(msg)
+        if "." in segments:
+            msg = "path must not contain current-directory ('.') segments"
+            raise ValueError(msg)
+        if value[0] == " " or value[-1] == " ":
+            msg = "path must not have a leading or trailing space"
+            raise ValueError(msg)
+        if not value.isprintable():
+            msg = (
+                "path must contain only printable characters "
+                "(control, format and line-separator code points are rejected)"
+            )
             raise ValueError(msg)
         return value
 
@@ -265,11 +348,15 @@ class IntegrityEvent(_ValidatedModel):
     event (``hard`` or ``soft``) must be a single clean line — a control
     character (newline, carriage return, tab, NUL, escape, DEL, or the
     Unicode line/paragraph separators) would forge extra lines in the
-    human-readable decision trace. ``info`` events are advisory
-    citations, so their kinds stay constructible; the verdict engine
-    still refuses to render ANY event whose kind forges trace lines
-    (see ``gate_core.verdict``), because the trace is where the forgery
-    would land.
+    human-readable decision trace.
+
+    Round-5 review hardening (B1): ``info`` events get the same rule.
+    The verdict engine cites EVERY event kind in the trace ("integrity
+    event (info, kind=...) cited"), so a newline in an info kind forges
+    trace lines exactly like a hard one would — and the kind would
+    inevitably raise at the trace boundary anyway, so refusing it at
+    construction keeps the error taxonomy honest (a constructed event is
+    always renderable).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -288,12 +375,10 @@ class IntegrityEvent(_ValidatedModel):
 
     @model_validator(mode="after")
     def _check_kind_is_trace_safe(self) -> Self:
-        if self.event_class == "info":
-            return self
         for char in self.kind:
             if unicodedata.category(char) in ("Cc", "Zl", "Zp"):
                 raise ValueError(
-                    "kind must be a single clean line for decision-driving events "
+                    "kind must be a single clean line for every event class "
                     f"(event_class={self.event_class!r}): control or line-separator "
                     f"character {char!r} would forge decision-trace lines"
                 )

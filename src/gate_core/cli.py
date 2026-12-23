@@ -11,10 +11,14 @@ output, exactly as the Session 3 brief fixed. The clock is injected
 timezone-aware: a naive clock is rejected up front with a controlled
 ``GateArgumentError`` instead of crashing inside contract construction
 or being silently reinterpreted as local time; the validated clock is
-normalised to UTC once, at entry, so the run id and every stage
-timestamp carry one canonical form, and a clock near ``datetime``
-min/max whose conversion overflows is the same controlled argument
-error (Session 5 round-2 hardening).
+normalised to UTC once, at entry, so the run id carries one canonical
+form, and a clock near ``datetime`` min/max whose conversion overflows
+is the same controlled argument error (Session 5 round-2 hardening).
+Round-5 (B5): the run id is the injected clock's anchor, while each
+stage's ``started``/``ended`` are REAL UTC observations made around
+that stage's actual work — distinct and accurate, never a fabricated
+``started == ended`` pair (the verdict and every digest stay
+deterministic; only the timestamps describe real elapsed time).
 
 This module closes the recorded future-CLI notes:
 
@@ -38,10 +42,20 @@ Each ``--static`` value is ``tool=path`` with tool one of ruff, bandit,
 pyright; a tool may appear at most once (the stage names embed the tool,
 and a duplicate would launder one tool's evidence under another). The
 report defaults to ``gate-report.json`` in the current directory and
-must not contain ``..`` segments, a NUL byte, or a symlinked component —
-the report writer refuses all of them and writes atomically (Session 5
-round-2 hardening). ``--stdout`` additionally prints the full
-decision trace.
+must not be empty, contain ``..`` segments, a NUL byte, be a
+non-regular file (a FIFO or ``/dev/null`` is refused, never replaced),
+traverse a symlinked component, or name a ``--diff``/``--static``
+evidence file (round-5, B3: the write must never overwrite the evidence
+it just verified) — the report writer refuses all of them and writes
+atomically. ``--require-static`` (round-5, B4) makes static-analysis
+evidence mandatory: with no ``--static`` spec the run synthesizes a
+``static_analysis`` error stage and exits needs_human — never a
+diff-only pass. ``--stdout`` additionally prints the full
+decision trace BEFORE the report write (round-5, B2): a failed write
+(controlled stderr, exit 2) can no longer silently suppress the
+decision, and a consumer closing the pipe early is survived cleanly
+(stdout is redirected to /dev/null, the report is still written, the
+exit code still mirrors the verdict).
 
 Bounded evidence reads
 ----------------------
@@ -51,12 +65,17 @@ is enforced WHILE streaming — an unbounded stream fails closed after
 at most ``max_bytes + 1`` bytes, and no single read ever requests more
 than the chunk size. A hostile oversized file is never fully loaded
 into memory, so no run can be memory-exhausted by a fake evidence file.
-Round-2 path discipline: a NUL byte in the path, a symlinked parent
-directory and non-regular files (FIFOs would hang the run on ``open``;
-directories and devices misbehave) are rejected with a controlled
-``OSError`` that maps to that stage's error outcome — never a crash, a
-hang or a redirected read. A final-component symlink to a regular file
-remains legitimate evidence.
+Round-5 path discipline (B3, TOCTOU-closed): the file is opened through
+a component-by-component ``O_NOFOLLOW`` walk — every directory
+component AND the final component must be real names, never symlinks —
+so the read can never be redirected and the descriptor the read uses
+is the descriptor the walk validated. A NUL byte in the path,
+non-regular files (FIFOs would hang the run; directories and devices
+misbehave) and a replaced-between-stat-and-open inode are rejected
+with a controlled ``OSError`` that maps to that stage's error outcome —
+never a crash, a hang, a redirected read or a hidden pass: a symlinked
+evidence file (final component included) is the stage's ``error``
+outcome.
 Diff evidence is capped at Diff Guard's own ``DEFAULT_MAX_DIFF_BYTES``
 (the stage's documented byte limit) and static-analysis evidence at the
 documented CLI cap ``MAX_STATIC_EVIDENCE_BYTES``. A diff file over the
@@ -123,7 +142,10 @@ the same digests as the real stage would (``stage_config_digest``
 sourced from the stage module itself — ``diff_guard.config_digest()`` /
 ``static_analysis.STATIC_ANALYSIS_CONFIG_DIGEST``, a single spelling
 that cannot drift from the real stage's digest — and
-``runtime_config_digest`` over the CLI's own error config), and
+``runtime_config_digest`` over the CLI's FIXED error schema, which is
+configuration only: the error message is never mixed into the digest
+(round-5, B5) — the message stays fully recorded as the stage's
+evidence hash), and
 ``evidence_hashes`` contains the sha256 of the error text (UTF-8,
 surrogate-safe: unencodable text is hashed over its surrogatepass
 encoding so hostile input still produces stable evidence). The verdict
@@ -185,31 +207,38 @@ cross-checks nothing about exit codes here — ``tool_exit_code`` stays
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import hashlib
 import os
 import stat
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, NoReturn
 
 from gate_core import diff_guard, static_analysis
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 from gate_core.report import build_report, dump_report
-from gate_core.verdict import render_verdict, verdict_evidence_digest
+from gate_core.verdict import Verdict, render_verdict, verdict_evidence_digest
 
 DEFAULT_REPORT: str = "gate-report.json"
 
 #: Names this module exports for its tested surface. ``_read_bounded``,
-#: ``_read_evidence``, ``_EvidenceTooLargeError`` and
+#: ``_read_evidence``, ``_error_stage``, ``_EvidenceTooLargeError`` and
 #: ``_EvidenceMutatedError`` carry a leading
 #: underscore (internal helpers, never part of the CLI's public
 #: promise) yet ARE part of the module's tested API: the test suite
 #: pins them by these exact names. Declaring them in ``__all__`` keeps
 #: pyright's reportPrivateUsage honest for every OTHER private name
 #: while recognising these as deliberate exports.
-__all__ = ["_EvidenceMutatedError", "_EvidenceTooLargeError", "_read_bounded", "_read_evidence"]
+__all__ = [
+    "_EvidenceMutatedError",
+    "_EvidenceTooLargeError",
+    "_error_stage",
+    "_read_bounded",
+    "_read_evidence",
+]
 
 #: Bounded read cap for static-analysis evidence files (bytes). The
 #: adapter deliberately carries no raw byte-size limit (its entry-count
@@ -266,6 +295,10 @@ class _Arguments:
         self.report: str = namespace.report
         self.stdout: bool = namespace.stdout
         self.repo_root: str | None = namespace.repo_root
+        # Round-5 review hardening (B4): the caller can make the static
+        # stage REQUIRED for the run — its absence is then a synthesized
+        # error stage (needs_human), never a silent diff-only pass.
+        self.require_static: bool = namespace.require_static
         # Round-3 review hardening (N1/N6): the tool identity attestations
         # the caller supplies — parsed and validated, never raw strings.
         self.tool_versions: dict[str, str] = tool_versions
@@ -455,6 +488,12 @@ def parse_arguments(argv: list[str]) -> _Arguments:
         help="repository root findings relativise against (default: the working directory)",
     )
     parser.add_argument(
+        "--require-static",
+        action="store_true",
+        help="require static-analysis evidence: with no --static spec the run "
+        "synthesizes an error stage and exits needs_human, never a diff-only pass",
+    )
+    parser.add_argument(
         "--report",
         default=DEFAULT_REPORT,
         help=f"path for the JSON run report (default: {DEFAULT_REPORT})",
@@ -568,37 +607,40 @@ def _read_evidence(path: str, *, max_bytes: int) -> bytes:
     without ever loading the whole file. Anything unreadable raises
     ``OSError`` (missing file, directory, permissions).
 
-    Round-2 path discipline (fail closed, never hang): a NUL byte in the
-    path, a symlinked parent directory (which would redirect the read
-    outside the intended tree) and non-regular files are rejected up
-    front — a FIFO would otherwise hang the run forever on ``open``, a
-    directory or device misbehaves, and a NUL would crash the run with
-    an uncaught ``ValueError``. The regular-file check re-runs on the
-    open handle (``fstat`` after a non-blocking open), so a file swapped
-    for a FIFO between the check and the open cannot hang the run
-    either. A final-component symlink to a regular file remains
-    legitimate evidence.
+    Round-5 path discipline (B3, TOCTOU-closed): the file is opened
+    through a component-by-component ``O_NOFOLLOW`` walk — every
+    directory component AND the final component must be real names,
+    never symlinks, so the read can never be redirected outside the
+    intended tree and the check-then-open race a path-by-path
+    ``is_symlink()`` walk leaves open is structurally impossible: the
+    descriptor the read uses is the descriptor the walk validated.
+    A symlinked evidence file (final component included) is therefore
+    a controlled ``_EvidencePathError`` — a redirected read can never
+    masquerade as legitimate evidence, and the stage maps the error to
+    ``error`` (needs_human), never a hidden pass. Non-regular files
+    (FIFOs would hang the run on ``open``; directories and devices
+    misbehave) are rejected before and after the open, and the open is
+    non-blocking so even a swap cannot hang it.
 
     Round-4 review hardening (note 4, deletion and swap detection): the
-    file the run OPENS must be the file it CHECKED (same device and
-    inode — a replacement between the path check and the open raises
-    ``_EvidenceMutatedError``), and a regular file at or under the cap
-    must read back exactly its size — fewer bytes (deleted or truncated
-    mid-read) or more (appended) means the evidence changed under the
-    read, which is the same controlled error, never a silently
-    truncated-but-clean read. A file unlinked after the open still
-    reads its complete pre-unlink content through the descriptor; that
-    read is internally consistent and accepted (the honest boundary).
+    ``os.stat`` identity taken BEFORE the walk anchors the file the run
+    intends to read — the descriptor the walk opens must land on the
+    same device and inode (a replacement between the stat and the open
+    raises ``_EvidenceMutatedError``), and a regular file at or under
+    the cap must read back exactly its size — fewer bytes (deleted or
+    truncated mid-read) or more (appended) means the evidence changed
+    under the read, which is the same controlled error, never a
+    silently truncated-but-clean read. A file unlinked after the open
+    still reads its complete pre-unlink content through the descriptor;
+    that read is internally consistent and accepted (the honest
+    boundary).
     """
     if "\x00" in path:
         raise _EvidencePathError(f"evidence path contains a NUL byte: {path!r}")
-    for parent in Path(path).parents:
-        if parent.is_symlink():
-            raise _EvidencePathError(f"evidence path traverses a symlinked directory: {parent}")
     info = os.stat(path)
     if not stat.S_ISREG(info.st_mode):
         raise _EvidencePathError(f"evidence path is not a regular file: {path}")
-    handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    handle = _walk_open_evidence(path)
     stream: Any = None
     try:
         handle_info = os.fstat(handle)
@@ -639,6 +681,63 @@ def _read_evidence(path: str, *, max_bytes: int) -> bytes:
             stream.close()
 
 
+def _walk_open_evidence(path: str) -> int:
+    """Open the evidence file through an ``O_NOFOLLOW`` component walk.
+
+    Every directory component and the final name are opened relative to
+    the previous component's file descriptor with ``O_NOFOLLOW``, so a
+    symlinked parent or a symlinked final component cannot redirect the
+    read (round-5, B3) — and the walk's descriptor IS the read's
+    descriptor, which leaves no check-then-open window. A symlinked
+    final component fails with ``ELOOP`` (mapped to the structured
+    ``_EvidencePathError``); a missing or unreadable component stays a
+    plain ``OSError`` for the stage's error mapping.
+    """
+    if "\x00" in path:
+        raise _EvidencePathError(f"evidence path contains a NUL byte: {path!r}")
+    absolute = path.startswith("/")
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if not parts:
+        raise _EvidencePathError(f"evidence path is empty or a directory: {path!r}")
+    name = parts.pop()
+    current = os.open("/" if absolute else ".", os.O_RDONLY | os.O_DIRECTORY)
+    chain: list[int] = [current]
+    try:
+        for component in parts:
+            previous = chain[-1]
+            try:
+                nxt = os.open(
+                    component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=previous
+                )
+            except OSError as exc:
+                # A symlinked directory fails the O_NOFOLLOW open with
+                # ELOOP, or with ENOTDIR on kernels where the O_DIRECTORY
+                # check fires first; the lstat re-check is error
+                # CLASSIFICATION only (the open already refused the
+                # redirect — no TOCTOU window matters here).
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    with contextlib.suppress(OSError):
+                        if stat.S_ISLNK(os.lstat(component, dir_fd=previous).st_mode):
+                            raise _EvidencePathError(
+                                f"evidence path traverses a symlinked directory: {component}"
+                            ) from exc
+                raise
+            chain.append(nxt)
+        previous = chain[-1]
+        try:
+            return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=previous)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise _EvidencePathError(
+                    f"evidence path is a symlink (final component): {path}"
+                ) from exc
+            raise
+    finally:
+        for fd in chain:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
 def _error_evidence_hash(message: str) -> str:
     """Stable evidence hash for an error stage (surrogate-safe)."""
     return hashlib.sha256(message.encode("utf-8", "surrogatepass")).hexdigest()
@@ -663,7 +762,7 @@ def _error_stage(
         outcome="error",
         tool_digest=None,
         stage_config_digest=stage_config_digest,
-        runtime_config_digest=_error_runtime_digest(message),
+        runtime_config_digest=_error_runtime_digest(),
         baseline_ref=None,
         evidence_hashes=(_error_evidence_hash(message),),
         started=started,
@@ -674,10 +773,31 @@ def _error_stage(
 _ERROR_RUNTIME_DIGEST_PAYLOAD: str = "gate-cli-error/1"
 
 
-def _error_runtime_digest(message: str) -> str:
-    """Runtime config digest for an error stage: the CLI error schema."""
-    payload = f"{_ERROR_RUNTIME_DIGEST_PAYLOAD}\n{message}"
-    return "sha256:" + hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
+def _error_runtime_digest() -> str:
+    """Runtime config digest for an error stage: the CLI error schema only.
+
+    Round-5 review hardening (B5): the digest describes the
+    CONFIGURATION the stage ran under, never the error text — an error
+    message is evidence, not configuration, and mixing it in made the
+    digest vary with the failure's wording. The message stays fully
+    recorded as the stage's evidence (the sha256 of the error text in
+    ``evidence_hashes``), so two different errors share one honest
+    config digest while keeping distinct evidence hashes.
+    """
+    return "sha256:" + hashlib.sha256(_ERROR_RUNTIME_DIGEST_PAYLOAD.encode("utf-8")).hexdigest()
+
+
+def _utc_now() -> datetime:
+    """The real UTC clock observed per stage (round-5, B5).
+
+    ``run_gate``'s ``now`` stays the run's injected anchor (the run id
+    and its determinism); each stage's ``started``/``ended`` are real,
+    distinct observations of the clock around the stage's actual work,
+    so the report's timestamps are accurate, never a fabricated
+    ``started == ended`` pair. Tests monkeypatch this helper for
+    deterministic assertions.
+    """
+    return datetime.now(tz=UTC)
 
 
 #: Stage-config digest the real Diff Guard stage carries (single
@@ -688,15 +808,20 @@ _STATIC_CONFIG_DIGEST: str = static_analysis.STATIC_ANALYSIS_CONFIG_DIGEST
 
 
 def _run_diff_stage(
-    diff_text: str, started: datetime, ended: datetime
+    diff_text: str, started: datetime
 ) -> tuple[
     StageResult,
     tuple[Finding, ...],
     tuple[IntegrityEvent, ...],
 ]:
-    """Run Diff Guard, mapping any failure to an error stage result."""
+    """Run Diff Guard, mapping any failure to an error stage result.
+
+    Round-5 (B5): the stage's ``ended`` timestamp is the real clock
+    observed after the stage's work — the caller passes only the
+    ``started`` observation.
+    """
     try:
-        result = diff_guard.run_diff_guard(diff_text, started=started, ended=ended)
+        result = diff_guard.run_diff_guard(diff_text, started=started, ended=_utc_now())
     except (diff_guard.DiffParseError, OSError, UnicodeError) as exc:
         message = f"diff_guard: {type(exc).__name__}: {exc}"
         return (
@@ -705,7 +830,7 @@ def _run_diff_stage(
                 message=message,
                 stage_config_digest=_DIFF_GUARD_DEFAULT_DIGEST,
                 started=started,
-                ended=ended,
+                ended=_utc_now(),
             ),
             (),
             (),
@@ -783,7 +908,6 @@ def _run_static_stage(
     tool: str,
     output: str,
     started: datetime,
-    ended: datetime,
     repo_root: str,
     *,
     tool_version: str | None = None,
@@ -805,7 +929,8 @@ def _run_static_stage(
     ``tool_version``/``tool_executable``/``tool_exit_code`` are the
     caller's identity attestations, bound into ``tool_digest`` and
     cross-checked against the parsed output (N1/N6). Every other field
-    is carried over unchanged, through full validation.
+    is carried over unchanged, through full validation. Round-5 (B5):
+    the stage's ``ended`` is the real clock observed after the work.
     """
     stage = f"static_analysis_{tool}"
     try:
@@ -817,7 +942,7 @@ def _run_static_stage(
             tool_executable=tool_executable,
             tool_exit_code=tool_exit_code,
             started=started,
-            ended=ended,
+            ended=_utc_now(),
         )
     except (static_analysis.StaticAnalysisParseError, OSError, UnicodeError) as exc:
         message = f"{stage}: {type(exc).__name__}: {exc}"
@@ -827,7 +952,7 @@ def _run_static_stage(
                 message=message,
                 stage_config_digest=_STATIC_CONFIG_DIGEST,
                 started=started,
-                ended=ended,
+                ended=_utc_now(),
             ),
             (),
             (),
@@ -890,6 +1015,67 @@ def _validated_repo_root(repo_root: str | None) -> str:
     return root
 
 
+def _print_decision_trace(verdict: Verdict) -> None:
+    """Print the decision line and the trace, surviving a closed pipe (B2).
+
+    Round-5 review hardening: ``--stdout`` promises the decision and
+    the trace, so they print BEFORE the report write — a failed write
+    (a controlled stderr message and exit 2) no longer silently
+    suppresses them, and the trace the caller sees always matches the
+    verdict the run reached. A consumer closing the pipe early
+    (``gate ... | head``) is not a run failure: stdout is redirected to
+    ``/dev/null`` (so the interpreter's shutdown flush cannot raise
+    again), the report write continues, and the exit code still mirrors
+    the verdict.
+    """
+    try:
+        print(f"gate: decision={verdict.decision}", file=sys.stdout)
+        for line in verdict.decision_trace:
+            print(line, file=sys.stdout)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        with contextlib.suppress(OSError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def _reject_report_over_evidence(report_path: str, evidence_paths: Sequence[str]) -> None:
+    """``--report`` must never overwrite an evidence input (B3).
+
+    The report write replaces its target atomically; if that target IS
+    the diff or a static-evidence file, the run would destroy the very
+    evidence it just verified. Both spellings (the same absolute path)
+    and the same file under different spellings (device + inode
+    identity) are rejected up front with a controlled
+    ``GateArgumentError``; a report target that does not exist yet is
+    the normal case and passes.
+    """
+    report_abs = os.path.abspath(report_path)
+    evidence_abs = [os.path.abspath(path) for path in evidence_paths]
+    for evidence, absolute in zip(evidence_paths, evidence_abs, strict=True):
+        if absolute == report_abs:
+            raise GateArgumentError(
+                f"the report path must not overwrite an evidence file: {evidence}"
+            )
+    try:
+        report_stat = os.stat(report_path)
+    except OSError:
+        return
+    for evidence, absolute in zip(evidence_paths, evidence_abs, strict=True):
+        if absolute == report_abs:
+            continue
+        try:
+            evidence_stat = os.stat(evidence)
+        except OSError:
+            continue
+        if (report_stat.st_dev, report_stat.st_ino) == (
+            evidence_stat.st_dev,
+            evidence_stat.st_ino,
+        ):
+            raise GateArgumentError(
+                f"the report path must not overwrite an evidence file: {evidence}"
+            )
+
+
 def run_gate(
     *,
     diff_path: str,
@@ -901,24 +1087,36 @@ def run_gate(
     tool_versions: Mapping[str, str] | None = None,
     tool_executables: Mapping[str, str] | None = None,
     tool_exit_codes: Mapping[str, int] | None = None,
+    require_static: bool = False,
 ) -> int:
     """Run all stages over the evidence files; write the report; exit code.
 
     Every stage failure is contained: the stage reports ``error`` and
     the run continues, so one broken evidence file can never hide
     another stage's findings. Evidence reads are bounded (enforced
-    while streaming); an oversized diff still blocks with the stage's
-    own byte-limit signal. ``repo_root`` (default: the working
-    directory) relativises absolute tool paths inside the repository.
-    The run's integrity events reach the verdict, so a hard tamper
-    signal blocks. The verdict render is evidence-bound: the digest
-    computed over the run's own evidence is handed to
-    ``render_verdict`` as ``bound_evidence_digest``, and a binding
-    mismatch is a controlled exit 2 with a stderr message (never a
-    traceback, never a report) — a verdict that does not match its
-    evidence is exactly a fail-closed stop. The exit code mirrors the
-    verdict, and a report that cannot be written maps to exit 2
-    (needs_human) with a stderr message — never a traceback. Raises
+    while streaming) and walk through ``O_NOFOLLOW`` component opens —
+    no symlinked parent, no symlinked final component, no redirected
+    read, no TOCTOU window (round-5, B3); an oversized diff still
+    blocks with the stage's own byte-limit signal. ``repo_root``
+    (default: the working directory) relativises absolute tool paths
+    inside the repository. The run's integrity events reach the
+    verdict, so a hard tamper signal blocks. The verdict render is
+    evidence-bound: the digest computed over the run's own evidence is
+    handed to ``render_verdict`` as ``bound_evidence_digest``, and a
+    binding mismatch (or a ValueError/TypeError from the binding
+    itself, round-5 B1 — e.g. an event kind that would forge trace
+    lines) is a controlled exit 2 with a stderr message (never a
+    traceback, never a report). ``require_static`` (round-5, B4) makes
+    static-analysis evidence mandatory: with no ``--static`` spec the
+    run synthesizes an ``static_analysis`` error stage and exits
+    needs_human — never a diff-only pass. Per-stage ``started``/
+    ``ended`` timestamps are real ``UTC`` observations (round-5, B5).
+    The exit code mirrors the verdict; with ``--stdout`` the decision
+    and trace print before the report write (a failed write is a
+    controlled exit 2, never a silently suppressed decision), and a
+    consumer closing the pipe early is survived cleanly. A report path
+    that is empty, or that would overwrite a ``--diff``/``--static``
+    input, is a controlled ``GateArgumentError``. Raises
     ``GateArgumentError`` (a ``ValueError``) for malformed ``--static``
     specs, a naive ``now`` or a blank ``repo_root``; it never raises
     ``SystemExit`` and never prints for spec errors itself.
@@ -936,13 +1134,16 @@ def run_gate(
     exit_codes = _validated_exit_codes(tool_exit_codes, specs)
     diff_path = diff_path.strip()
     report_path = report_path.strip()
-    ended = started
+    if not report_path:
+        raise GateArgumentError("--report requires a non-empty path")
+    _reject_report_over_evidence(report_path, [diff_path, *(path for _, path in specs)])
 
     stages: list[StageResult] = []
     findings_by_stage: dict[str, tuple[Finding, ...]] = {}
     events: list[IntegrityEvent] = []
 
     diff_text: str
+    stage_started = _utc_now()
     try:
         diff_text = _read_evidence(diff_path, max_bytes=diff_guard.DEFAULT_MAX_DIFF_BYTES).decode(
             "utf-8"
@@ -951,8 +1152,8 @@ def run_gate(
         oversized = diff_guard.oversized_diff_result(
             exc.total_bytes,
             evidence_hashes=(hashlib.sha256(exc.head_bytes).hexdigest(),),
-            started=started,
-            ended=ended,
+            started=stage_started,
+            ended=_utc_now(),
         )
         stages.append(oversized.stage_result)
         findings_by_stage[oversized.stage_result.stage] = oversized.findings
@@ -964,13 +1165,13 @@ def run_gate(
                 stage="diff_guard",
                 message=message,
                 stage_config_digest=_DIFF_GUARD_DEFAULT_DIGEST,
-                started=started,
-                ended=ended,
+                started=stage_started,
+                ended=_utc_now(),
             )
         )
         findings_by_stage["diff_guard"] = ()
     else:
-        stage_result, findings, stage_events = _run_diff_stage(diff_text, started, ended)
+        stage_result, findings, stage_events = _run_diff_stage(diff_text, stage_started)
         stages.append(stage_result)
         findings_by_stage[stage_result.stage] = findings
         events.extend(stage_events)
@@ -978,6 +1179,7 @@ def run_gate(
     for tool, path in specs:
         stage = f"static_analysis_{tool}"
         output: str
+        stage_started = _utc_now()
         try:
             output = _read_evidence(path, max_bytes=MAX_STATIC_EVIDENCE_BYTES).decode("utf-8")
         except _EvidenceTooLargeError as exc:
@@ -990,8 +1192,8 @@ def run_gate(
                     stage=stage,
                     message=message,
                     stage_config_digest=_STATIC_CONFIG_DIGEST,
-                    started=started,
-                    ended=ended,
+                    started=stage_started,
+                    ended=_utc_now(),
                 )
             )
             findings_by_stage[stage] = ()
@@ -1003,8 +1205,8 @@ def run_gate(
                     stage=stage,
                     message=message,
                     stage_config_digest=_STATIC_CONFIG_DIGEST,
-                    started=started,
-                    ended=ended,
+                    started=stage_started,
+                    ended=_utc_now(),
                 )
             )
             findings_by_stage[stage] = ()
@@ -1012,8 +1214,7 @@ def run_gate(
         stage_result, findings, stage_events = _run_static_stage(
             tool,
             output,
-            started,
-            ended,
+            stage_started,
             root,
             tool_version=versions.get(tool),
             tool_executable=executables.get(tool),
@@ -1023,13 +1224,44 @@ def run_gate(
         findings_by_stage[stage_result.stage] = findings
         events.extend(stage_events)
 
+    if require_static and not any(result.stage.startswith("static_analysis") for result in stages):
+        # Round-5 (B4): static evidence is REQUIRED for this run and
+        # none was supplied — synthesize the missing stage as an error
+        # (required), so the verdict is needs_human, never a diff-only
+        # pass. Honest boundary (documented, pinned by test): Gate
+        # never executes tools, so it cannot verify that a SUPPLIED
+        # output was produced against this diff — that is the M1
+        # execution-attestation deferral.
+        message = (
+            "static_analysis: static analysis evidence is required "
+            "(--require-static) but no --static spec was supplied"
+        )
+        stages.append(
+            _error_stage(
+                stage="static_analysis",
+                message=message,
+                stage_config_digest=_STATIC_CONFIG_DIGEST,
+                started=_utc_now(),
+                ended=_utc_now(),
+            )
+        )
+        findings_by_stage["static_analysis"] = ()
+
     required_names = [result.stage for result in stages]
-    bound_evidence_digest = verdict_evidence_digest(
-        stages,
-        required_names,
-        findings_by_stage,
-        integrity_events=tuple(events),
-    )
+    try:
+        bound_evidence_digest = verdict_evidence_digest(
+            stages,
+            required_names,
+            findings_by_stage,
+            integrity_events=tuple(events),
+        )
+    except (ValueError, TypeError) as exc:
+        # Round-5 (B1): the binding (like the render below) is contained
+        # — an event kind that would forge decision-trace lines, or any
+        # wiring bug, is a controlled fail-closed stop, never a
+        # ValueError escaping main as a traceback.
+        print(f"gate: error: the verdict evidence binding failed: {exc}", file=sys.stderr)
+        return 2
     try:
         verdict = render_verdict(
             stages,
@@ -1050,6 +1282,7 @@ def run_gate(
         run = build_report(
             run_id=_iso_utc(started),
             verdict=verdict,
+            required_stages=required_names,
             stage_results=stages,
             findings_by_stage=findings_by_stage,
             integrity_events=events,
@@ -1059,15 +1292,15 @@ def run_gate(
         # controlled exit 2, never a traceback.
         print(f"gate: error: the report could not be built: {exc}", file=sys.stderr)
         return 2
+    if stdout:
+        # Round-5 (B2): the decision and trace print BEFORE the report
+        # write, so a failed write can never silently suppress them.
+        _print_decision_trace(verdict)
     try:
         dump_report(run, report_path)
     except (OSError, ValueError, TypeError) as exc:
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
         return 2
-    if stdout:
-        print(f"gate: decision={verdict.decision}", file=sys.stdout)
-        for line in verdict.decision_trace:
-            print(line, file=sys.stdout)
     return _decision_status(verdict.decision)
 
 
@@ -1084,6 +1317,7 @@ def main(argv: list[str] | None = None) -> int:
             tool_versions=arguments.tool_versions,
             tool_executables=arguments.tool_executables,
             tool_exit_codes=arguments.tool_exit_codes,
+            require_static=arguments.require_static,
         )
     except GateArgumentError as exc:
         _usage_error(str(exc))

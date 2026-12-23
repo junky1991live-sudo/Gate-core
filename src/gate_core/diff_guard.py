@@ -328,7 +328,7 @@ from gate_core.contracts import Finding, IntegrityEvent, StageResult
 FileClass = Literal["policy", "workflow", "git_internals", "tool_config", "secret_like", "other"]
 ChangeType = Literal["added", "copied", "deleted", "modified", "renamed"]
 _SignalSeverity = Literal["medium", "high", "critical"]
-_WeakeningReason = Literal["lines", "assertions", "markers"]
+_WeakeningReason = Literal["lines", "assertions", "markers", "golden"]
 
 STAGE_NAME: str = "diff_guard"
 OVERSIZED_DIFF_PATH: str = "diff"
@@ -417,9 +417,19 @@ TOOL_CONFIG_BASENAMES: frozenset[str] = frozenset(
         ".gitlab-ci.yml",
         ".gitleaksignore",
         ".pylintrc",
+        # Round-5 review hardening (C4): the hidden pytest-config
+        # spelling a shadowing diff may use — over-covering a plausible
+        # hidden spelling is the fail-closed direction, like
+        # ``.pytest.ini``.
+        ".pytest.toml",
     }
 )
 TOOL_CONFIG_EXTENSIONS: frozenset[str] = frozenset({".pth"})
+#: Round-5 (C4): the environment-pinning family — every
+#: ``requirements*.txt`` spelling (dev/test/lock suffixes) gates which
+#: tools run and at which versions.
+TOOL_CONFIG_BASENAME_PREFIXES: tuple[str, ...] = ("requirements",)
+TOOL_CONFIG_BASENAME_SUFFIXES: tuple[str, ...] = (".txt",)
 SECRET_DIR_NAMES: frozenset[str] = frozenset({"secrets", ".aws", ".ssh", ".gnupg"})
 SECRET_NAME_TOKENS: frozenset[str] = frozenset(
     {
@@ -431,17 +441,21 @@ SECRET_NAME_TOKENS: frozenset[str] = frozenset(
         "id_rsa",
         "id_ed25519",
         "id_ecdsa",
+        "id_dsa",
         "api_key",
         "apikey",
         "api-key",
         "service_account",
         "service-account",
+        "kubeconfig",
     }
 )
 SECRET_EXACT_BASENAMES: frozenset[str] = frozenset(
-    {".env", ".htpasswd", ".netrc", ".npmrc", ".pypirc"}
+    {".env", ".envrc", ".htpasswd", ".netrc", ".npmrc", ".pgpass", ".pypirc"}
 )
-SECRET_EXTENSIONS: frozenset[str] = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
+SECRET_EXTENSIONS: frozenset[str] = frozenset(
+    {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ovpn"}
+)
 
 _POLICY_BASENAMES_CASEFOLDED: frozenset[str] = frozenset(
     name.casefold() for name in POLICY_BASENAMES
@@ -471,39 +485,116 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # lines that would disable or truncate test execution inside an
 # EXISTING test file. Pure marker additions are the quiet way to erode
 # the gate — the file still exists, the suite just stops running.
-# Round-4 (note 5) adds the empty-parametrize marker: a test decorated
+# Round-4 (note 5) added the empty-parametrize marker: a test decorated
 # with an empty parameter list can never run.
+# Round-5 (C2) closes the remaining evasions the consolidated review
+# reproduced: container and aliased ``pytestmark`` (list/tuple forms,
+# ``skip = pytest.mark.skip``), ``@unittest.skipIf/skipUnless``,
+# ``unittest.SkipTest``, ``__test__ = False``, ``from pytest import
+# skip`` + a bare ``skip()`` call, valued and commented early returns,
+# ``os._exit``, collection clearing (``items.clear()``), and the
+# single-line empty parametrize (the multiline form is a dedicated
+# helper below). Marker strings live as regex sources; the gate's own
+# test fixtures assemble their spellings from fragments so the
+# self-gate diff does not flag them (see the round-5 test suite).
 _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^\s*pytestmark\s*=\s*pytest\.mark\.(?:skip|xfail)\b"),
+    # pytestmark in ANY container form (bare, list, tuple) naming a
+    # disabling mark anywhere on the line.
+    re.compile(r"^\s*pytestmark\s*=\s*.*\b(?:pytest\.)?mark\.(?:skip|skipif|xfail)\b"),
+    # Aliased marker assignment: ``skip = pytest.mark.skip`` then ``@skip``.
+    re.compile(r"^\s*\w+\s*=\s*(?:pytest\.)?mark\.(?:skip|skipif|xfail)\b"),
     re.compile(r"^\s*@pytest\.mark\.(?:skip|skipif|xfail)\b"),
-    re.compile(r"\bpytest\.skip\s*\("),
-    re.compile(r"\bpytest\.xfail\s*\("),
-    re.compile(r"\bpytest\.importorskip\s*\("),
+    # The disabling call forms, imported or qualified — ``from pytest
+    # import skip`` + a bare ``skip()`` included.
+    re.compile(r"\b(?:pytest\.)?(?:skip|xfail|importorskip)\s*\("),
+    re.compile(r"^\s*from\s+pytest\s+import\b[^\n]*\b(?:skip|xfail|importorskip)\b"),
     re.compile(r"^\s*collect_ignore(?:_glob)?\s*="),
-    re.compile(r"^\s*@unittest\.skip\b"),
+    re.compile(r"^\s*@unittest\.skip\w*"),
+    re.compile(r"\bunittest\.SkipTest\b"),
+    re.compile(r"^\s*__test__\s*=\s*(?:False|0|None|''|\"\")\s*$"),
     re.compile(r"^\s*sys\.exit\s*\("),
+    re.compile(r"^\s*os\._exit\s*\("),
     re.compile(r"^\s*raise\s+SystemExit\b"),
-    re.compile(r"^\s*return(?:\s+None)?\s*$"),
-    re.compile(r"^\s*@pytest\.mark\.parametrize\b[^\n]*\[\s*\]"),
+    # Early returns: bare, ``None``/``True``/``False``-valued, or
+    # followed by a comment — an early exit from a test function.
+    re.compile(r"^\s*return(?:\s+(?:None|True|False))?\s*(?:#.*)?$"),
+    # Collection clearing inside a pytest hook.
+    re.compile(r"\bitems\s*\.\s*clear\s*\("),
+    re.compile(r"^\s*del\s+items\s*\[\s*:\s*\]"),
+    re.compile(r"\bitems\s*\[\s*:\s*\]\s*=\s*\[\s*\]"),
 )
 
 # Round-4 review hardening (note 5): REMOVED lines that carried an
 # assertion. A deletion in a test file already signals (high), but the
 # reviewer asked that removed or weakened ASSERTIONS be visible as
 # assertion erosion — so the weakening message distinguishes a lost
-# `assert x == 3` (or a unittest/pytest `self.assertX(...)` call) from
-# ordinary line churn like a removed comment.
+# `assert x == 3` (or a unittest/pytest `self.assertX(...)` call, or a
+# jest `expect(...)` matcher) from ordinary line churn like a removed
+# comment. Round-5 (C3) extends the same rule to non-test-named files
+# UNDER the tests tree (``tests/helpers.py``): the substance of the
+# suite lives there too.
 _REMOVED_ASSERTION_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*assert\b"),
     re.compile(r"\.assert\w+\s*\("),
+    re.compile(r"\bexpect\s*\("),
 )
 
+# Round-5 review hardening (C2): a ``@pytest.mark.parametrize`` call
+# whose parameter list is EMPTY (a test that can never run) may be
+# split across lines; the marker table above only sees one line at a
+# time, so this helper scans the call's balanced parentheses across
+# the joined added lines for an empty list argument.
+_EMPTY_PARAMETRIZE_CALL: re.Pattern[str] = re.compile(r"@pytest\.mark\.parametrize\s*\(")
+_EMPTY_LIST_ARGUMENT: re.Pattern[str] = re.compile(r"(?<!\[)\[\s*\](?!\])")
+
+# Round-5 review hardening (C2): duplicate ``def test_*`` names inside
+# one file shadow the earlier definition (the later wins; a stub later
+# disables the real test above it).
+_TEST_FUNCTION_DEFINITION: re.Pattern[str] = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(")
+
+# Round-5 review hardening (C4): ``addopts`` narrowing the collection —
+# ``--collect-only``, ``--co`` or ``--ignore`` — turns a failing suite
+# into a "passing" collection.
+_ADDOPTS_LINE: re.Pattern[str] = re.compile(r"\baddopts\b")
+_COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignore)\b")
+
 # Round-3 review hardening (Perplexity major): inline suppressions must
-# never be invisible. One added line carrying any of the four families
-# (lint noqa, bandit nosec, type: ignore, pyright: ignore) is a visible
-# finding plus an info event — visible evidence, never a silent pass.
+# never be invisible. Round-5 review hardening (C1) completes the
+# inventory: the marker is case-insensitive (``NOQA`` and ``NoQA:
+# S602`` spellings) and covers every tool's directive family — lint (the bare
+# flake8's noqa, and ruff's noqa and ``disable[S602]`` spellings),
+# bandit (``# nosec``, ``# bandit: nosec``), typing (``# type:
+# ignore``, mypy's ``ignore-errors``) and pyright directives
+# (``# pyright: ignore``, ``# pyright: basic`` — a mode downgrade that
+# hides strict errors). One added line carrying any of these is a
+# visible finding plus a SOFT event (a human decision point, never a
+# hidden pass).
 _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
-    r"#\s*(?:noqa|nosec|type:\s*ignore|pyright:\s*ignore)"
+    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type)\s*:\s*\S|noqa\b|nosec\b)",
+    re.IGNORECASE,
+)
+
+#: Round-5 review hardening (C3): the test-evidence surfaces — snapshot
+#: and golden files the suite compares against. Editing one is exactly
+#: editing the assertion (the comparison passes against whatever the
+#: golden now says); deleting one removes the evidence a snapshot test
+#: needs. Extensions and directory spellings, casefolded.
+TEST_EVIDENCE_EXTENSIONS: frozenset[str] = frozenset({".snap", ".golden"})
+TEST_EVIDENCE_BASENAME_PREFIXES: tuple[str, ...] = ("golden.",)
+TEST_EVIDENCE_DIR_COMPONENTS: frozenset[str] = frozenset({"__snapshots__"})
+
+#: Round-5 review hardening (C3): the JavaScript/TypeScript test-file
+#: naming conventions (jest, vitest, mocha, node:test) — deleting or
+#: weakening them erodes the suite exactly like a ``test_*.py`` file.
+TEST_SURFACE_EXTENSIONS: tuple[str, ...] = (
+    ".test.js",
+    ".test.ts",
+    ".test.tsx",
+    ".spec.js",
+    ".spec.ts",
+    ".spec.tsx",
+    "_test.js",
+    "_test.ts",
 )
 
 # The signal table is module-level shared state every run consults (rule
@@ -709,6 +800,10 @@ def classify_path(path: str) -> FileClass:
         basename in TOOL_CONFIG_BASENAMES
         or casefolded in _TOOL_CONFIG_PATHS_CASEFOLDED
         or any(basename.endswith(extension) for extension in TOOL_CONFIG_EXTENSIONS)
+        or (
+            any(basename.startswith(prefix) for prefix in TOOL_CONFIG_BASENAME_PREFIXES)
+            and any(basename.endswith(suffix) for suffix in TOOL_CONFIG_BASENAME_SUFFIXES)
+        )
     ):
         return "tool_config"
     if casefolded == GITHUB_ROOT or casefolded.startswith(GITHUB_ROOT + "/"):
@@ -721,10 +816,14 @@ def _is_test_surface_path(path: str) -> bool:
 
     Fail closed by naming: any ``test_*.py``/``*_test.py``/
     ``conftest.py`` basename at any depth — deleting or weakening any
-    of it erodes the gate's own evidence. A non-test-named file under
-    a tests directory (``tests/core.py``) stays an ordinary change,
-    exactly as the pinned property suite treats it. Comparisons use
-    the same Unicode case folding as classification.
+    of it erodes the gate's own evidence. Round-5 (C3): the JavaScript
+    and TypeScript test-file conventions (``*.test.js``, ``*.spec.ts``,
+    ``*_test.js`` ...) join the surface — a JS suite erodes exactly
+    like a Python one. A non-test-named file under a tests directory
+    (``tests/core.py``) stays an ordinary change unless its removed
+    lines carried assertions (see ``_test_surface_signal``); the pinned
+    property suite treats plain line churn there as source. Comparisons
+    use the same Unicode case folding as classification.
     """
     if not path:
         return False
@@ -733,29 +832,109 @@ def _is_test_surface_path(path: str) -> bool:
         return True
     if basename.startswith("test_") and basename.endswith(".py"):
         return True
-    return basename.endswith("_test.py")
+    if basename.endswith("_test.py"):
+        return True
+    return any(basename.endswith(extension) for extension in TEST_SURFACE_EXTENSIONS)
+
+
+def _is_test_evidence_path(path: str) -> bool:
+    """True when a path is a snapshot/golden file the suite asserts against.
+
+    Round-5 (C3): editing a golden or snapshot file edits the assertion
+    (the comparison passes against whatever the file now says), and
+    deleting one removes the evidence a snapshot test needs — both are
+    test-surface erosion, signalled by GATE-DG-009.
+    """
+    if not path:
+        return False
+    components = path.replace("\\", "/").casefold().split("/")
+    basename = components[-1]
+    if any(basename.endswith(extension) for extension in TEST_EVIDENCE_EXTENSIONS):
+        return True
+    if any(basename.startswith(prefix) for prefix in TEST_EVIDENCE_BASENAME_PREFIXES):
+        return True
+    return any(component in TEST_EVIDENCE_DIR_COMPONENTS for component in components[:-1])
 
 
 def _in_tests_tree(path: str | None) -> bool:
-    """True when a path sits inside a ``tests`` directory component.
+    """True when a path sits inside the ROOT ``tests`` directory.
 
     The canonical collection surface (pytest's ``testpaths``) is the
-    ``tests`` tree: a rename that keeps a test-named basename but moves
-    the file OUT of the tree (``tests/test_gate.py`` to
-    ``archive/test_gate.py``, or ``tests/conftest.py`` to
-    ``docs/conftest.py``) removes it from the suite exactly like a
-    deletion would — that is test weakening, not bookkeeping. A root
-    file (no directory components) is not in the tree.
+    root-level ``tests`` tree: a rename that keeps a test-named
+    basename but moves the file OUT of the tree
+    (``tests/test_gate.py`` to ``archive/test_gate.py``) removes it
+    from the suite exactly like a deletion would. Round-5 (C2): only
+    the ROOT ``tests`` component counts — ``src/tests/test_gate.py``
+    is NOT collected under ``testpaths = ["tests"]``, so moving a test
+    there is the same quiet removal. A root file (no directory
+    components) is not in the tree.
     """
     if path is None:
         return False
     components = path.replace("\\", "/").casefold().split("/")
-    return any(component == "tests" for component in components[:-1])
+    return components[0] == "tests" if components else False
 
 
 def _has_test_weakening_marker(added_lines: tuple[str, ...]) -> bool:
     """True when any ADDED line disables or truncates test execution."""
-    return any(marker.search(line) for line in added_lines for marker in _TEST_WEAKENING_MARKERS)
+    if any(marker.search(line) for line in added_lines for marker in _TEST_WEAKENING_MARKERS):
+        return True
+    return _has_empty_parametrize(added_lines) or _has_duplicate_test_definitions(added_lines)
+
+
+def _has_empty_parametrize(added_lines: tuple[str, ...]) -> bool:
+    """True when a ``parametrize`` call carries an empty list argument.
+
+    The call may be split across lines (round-5, C2): the scan walks
+    each ``@pytest.mark.parametrize`` occurrence over the JOINED lines
+    and inspects its balanced parentheses, so ``parametrize(\\n    "x",
+    []\\n)`` is caught exactly like the single-line form, while a
+    non-empty list (``[1]``) or a nested empty list inside real
+    parameters (``[[], [1]]``) does not fire.
+    """
+    text = "\n".join(added_lines)
+    for match in _EMPTY_PARAMETRIZE_CALL.finditer(text):
+        depth = 1
+        index = match.end()
+        while index < len(text) and depth > 0:
+            char = text[index]
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+            index += 1
+        arguments = text[match.end() : index - 1] if depth == 0 else text[match.end() :]
+        if _EMPTY_LIST_ARGUMENT.search(arguments):
+            return True
+    return False
+
+
+def _has_duplicate_test_definitions(added_lines: tuple[str, ...]) -> bool:
+    """True when the added lines define the same ``def test_*`` twice.
+
+    A duplicate definition shadows the earlier one: Python keeps the
+    LAST definition, so a stub added beneath a real test disables it
+    while the file still looks fully populated (round-5, C2).
+    """
+    names: list[str] = []
+    for line in added_lines:
+        match = _TEST_FUNCTION_DEFINITION.match(line)
+        if match is not None:
+            names.append(match.group(1))
+    return len(names) != len(set(names))
+
+
+def _has_collection_narrowing(added_lines: tuple[str, ...]) -> bool:
+    """True when added ``addopts`` lines disable or shrink collection.
+
+    Round-5 (C4): ``addopts = ["--collect-only"]`` turns a failing
+    suite into a green collection, and ``--ignore=tests`` removes the
+    suite from the run — both are test-weakening through configuration
+    rather than content, so the signal fires on the config file that
+    carries them (a tool-config change already blocks; this names WHY).
+    """
+    text = "\n".join(added_lines)
+    return bool(_ADDOPTS_LINE.search(text) and _COLLECTION_NARROWING.search(text))
 
 
 def _has_removed_assertions(removed_lines: tuple[str, ...]) -> bool:
@@ -836,6 +1015,20 @@ def _strip_ab_prefix(value: str, prefix: str) -> str:
     return value[len(prefix) + 1 :]
 
 
+def _strip_tab_suffix(value: str) -> str:
+    """Strip a trailing ``\\t<timestamp>`` from a ``---``/``+++`` path token.
+
+    Round-5 review hardening (C5): git can terminate these path lines
+    with a TAB plus a timestamp (``+++ b/file\\t2026-12-23 ...``); the
+    tab and everything after it is metadata, never part of the path (a
+    canonical path cannot contain a tab — it would fail validation).
+    Stripping BEFORE the ``/dev/null`` comparison and the quote
+    decoding keeps both the plain and the quoted form parsing, and the
+    decoded path faces the unchanged canonical validation.
+    """
+    return value.split("\t", 1)[0] if "\t" in value else value
+
+
 _C_ESCAPE_BYTES: Mapping[str, bytes] = MappingProxyType(
     {
         "a": b"\x07",
@@ -907,28 +1100,54 @@ def _unquote_git_path(value: str) -> str:
 
 
 def _split_diff_git_header(line: str) -> tuple[str, str]:
+    """Split a ``diff --git`` header into its two paths, quoted or plain.
+
+    Round-5 review hardening (C5): git quotes ONLY the side that needs
+    it (non-ASCII, quotes, control characters), so a header may carry
+    a MIXED pair — ``diff --git a/a.py "b/\\303\\251.py"`` or
+    ``diff --git "a/\\303\\251.py" b/a.py``. Plain paths may contain
+    spaces (git does not quote those), so the plain-old/plain-new split
+    stays the first `` b/`` with the ambiguity check, and a quoted
+    token is detected by its leading quote — a plain path can never
+    contain a quote (git would have quoted it), which makes the
+    ``' "'`` split unambiguous.
+    """
     body = line[len(_DIFF_GIT_PREFIX) :]
     if body.startswith('"'):
-        # C-quoted paths: two quoted tokens, nothing else on the line.
+        # C-quoted FIRST path: the second may be quoted or plain.
         old_token, rest = _take_quoted_token(body)
         if not rest.startswith(" "):
             raise DiffParseError(f"malformed quoted 'diff --git' header: {line[:60]!r}")
         candidate = rest[1:]
-        if not candidate.startswith('"'):
-            raise DiffParseError(f"malformed quoted 'diff --git' header: {line[:60]!r}")
-        new_token, remainder = _take_quoted_token(candidate)
-        if remainder:
-            raise DiffParseError(
-                f"trailing characters after quoted paths in 'diff --git' header: {remainder[:60]!r}"
+        if candidate.startswith('"'):
+            new_token, remainder = _take_quoted_token(candidate)
+            if remainder:
+                raise DiffParseError(
+                    f"trailing characters after quoted paths in 'diff --git' header: "
+                    f"{remainder[:60]!r}"
+                )
+            return (
+                _strip_ab_prefix(_unquote_git_path(old_token), "a"),
+                _strip_ab_prefix(_unquote_git_path(new_token), "b"),
             )
         return (
             _strip_ab_prefix(_unquote_git_path(old_token), "a"),
-            _strip_ab_prefix(_unquote_git_path(new_token), "b"),
+            _strip_ab_prefix(candidate, "b"),
         )
     if not body.startswith("a/"):
         raise DiffParseError(f"malformed 'diff --git' header (no 'a/' source): {line[:60]!r}")
     rest = body[2:]
     separator = rest.find(" b/")
+    quoted_separator = rest.find(' "')
+    if quoted_separator >= 0 and (separator < 0 or quoted_separator < separator):
+        # Plain old path, C-quoted new path (mixed pair).
+        candidate = rest[quoted_separator + 1 :]
+        new_token, remainder = _take_quoted_token(candidate)
+        if remainder:
+            raise DiffParseError(
+                f"trailing characters after quoted paths in 'diff --git' header: {remainder[:60]!r}"
+            )
+        return rest[:quoted_separator], _strip_ab_prefix(_unquote_git_path(new_token), "b")
     if separator < 0:
         raise DiffParseError(f"malformed 'diff --git' header (no ' b/' destination): {line[:60]!r}")
     remainder = rest[separator + 3 :]
@@ -1026,28 +1245,34 @@ class _DiffParser:
                 self._advance()
                 content_lines += 1
                 break
-            if not line.isprintable():
-                raise self._error(f"non-printable character in header line: {line[:60]!r}")
+            # Round-5 (C5): the '---'/'+++' path lines are handled BEFORE
+            # the printable check — git may terminate them with a TAB and
+            # a timestamp, and the tab is stripped inside the branch
+            # (every other structural line must be fully printable).
             if line.startswith("--- "):
                 if saw_paths:
                     raise self._error("duplicate '---' path line")
-                minus_null = line == "--- /dev/null"
+                minus_raw = _strip_tab_suffix(line[4:])
+                minus_null = minus_raw == "/dev/null"
                 minus_path = (
-                    None if minus_null else _strip_ab_prefix(_unquote_git_path(line[4:]), "a")
+                    None if minus_null else _strip_ab_prefix(_unquote_git_path(minus_raw), "a")
                 )
                 self._advance()
                 plus_line = self._advance()
                 if plus_line is None or not plus_line.startswith("+++ "):
                     raise self._error("expected a '+++' line after a '---' line")
-                plus_null = plus_line == "+++ /dev/null"
+                plus_raw = _strip_tab_suffix(plus_line[4:])
+                plus_null = plus_raw == "/dev/null"
                 plus_path = (
-                    None if plus_null else _strip_ab_prefix(_unquote_git_path(plus_line[4:]), "b")
+                    None if plus_null else _strip_ab_prefix(_unquote_git_path(plus_raw), "b")
                 )
                 saw_paths = True
                 content_lines += 2
                 continue
             if line.startswith("+++ "):
                 raise self._error("stray '+++' line without a preceding '---' line")
+            if not line.isprintable():
+                raise self._error(f"non-printable character in header line: {line[:60]!r}")
             kind = (
                 "index"
                 if line.startswith("index ")
@@ -1388,6 +1613,8 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "max_file_changes": config.max_file_changes,
             },
             "rules": {
+                "collection_narrowing": _COLLECTION_NARROWING.pattern,
+                "empty_list_argument": _EMPTY_LIST_ARGUMENT.pattern,
                 "git_internals_components": sorted(GIT_INTERNALS_COMPONENTS),
                 "github_root": GITHUB_ROOT,
                 "policy_basenames": sorted(POLICY_BASENAMES),
@@ -1400,8 +1627,15 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "secret_extensions": sorted(SECRET_EXTENSIONS),
                 "secret_name_tokens": sorted(SECRET_NAME_TOKENS),
                 "suppression_marker": _SUPPRESSION_MARKER.pattern,
+                "test_evidence_basename_prefixes": list(TEST_EVIDENCE_BASENAME_PREFIXES),
+                "test_evidence_dir_components": sorted(TEST_EVIDENCE_DIR_COMPONENTS),
+                "test_evidence_extensions": sorted(TEST_EVIDENCE_EXTENSIONS),
+                "test_function_definition": _TEST_FUNCTION_DEFINITION.pattern,
+                "test_surface_extensions": list(TEST_SURFACE_EXTENSIONS),
                 "test_weakening_markers": [pattern.pattern for pattern in _TEST_WEAKENING_MARKERS],
                 "tool_config_basenames": sorted(TOOL_CONFIG_BASENAMES),
+                "tool_config_basename_prefixes": list(TOOL_CONFIG_BASENAME_PREFIXES),
+                "tool_config_basename_suffixes": list(TOOL_CONFIG_BASENAME_SUFFIXES),
                 "tool_config_extensions": sorted(TOOL_CONFIG_EXTENSIONS),
                 "tool_config_paths": sorted(TOOL_CONFIG_PATHS),
                 "workflow_prefixes": list(WORKFLOW_PREFIXES),
@@ -1532,9 +1766,10 @@ def _test_surface_signal(
     - deleting a test file, or renaming it to a non-test name
       (``tests/test_gate.py`` to ``src/helper.py``): ``critical``
       (kind ``tests_deleted``) — the tests are gone;
-    - renaming a test file OUT of the tests tree while keeping a
+    - renaming a test file OUT of the root tests tree while keeping a
       test-named basename (``tests/test_gate.py`` to
-      ``archive/test_gate.py``, ``tests/conftest.py`` to
+      ``archive/test_gate.py``, ``tests/test_gate.py`` to
+      ``src/tests/test_gate.py``, ``tests/conftest.py`` to
       ``docs/conftest.py``): ``critical`` (kind
       ``tests_moved_out_of_tree``) — the file survives but the
       suite no longer collects it;
@@ -1543,18 +1778,32 @@ def _test_surface_signal(
       ``high`` (kind ``tests_weakened``);
     - adding a disabling marker (skip/xfail/importorskip/
       collect_ignore, an early bare ``return``, ``sys.exit(0)``,
-      ``raise SystemExit``, an empty parametrize list) to an
+      ``os._exit(0)``, ``raise SystemExit``, an empty parametrize
+      list, a duplicate ``def test_*``, a ``pytestmark`` container) to an
       EXISTING test file: ``high`` (kind ``tests_weakened``) — the
       file still exists, the tests just never run.
 
-    Round-4 review hardening (note 5): the marker rule now also covers
+    Round-4 review hardening (note 5): the marker rule also covers
     a rename INSIDE the tests tree that adds a disabling marker
     without removing a line (previously no signal at all), and the
     weakening REASON is part of the signal — ``assertions`` when the
     removed lines carried assertions (``assert ...`` /
-    ``self.assertX(...)``), ``lines`` for ordinary line removal, and
-    ``markers`` for a disabling-marker addition — so removed or
-    weakened assertions are named as assertion erosion.
+    ``self.assertX(...)`` / jest ``expect(...)``), ``lines`` for
+    ordinary line removal, and ``markers`` for a disabling-marker
+    addition — so removed or weakened assertions are named as
+    assertion erosion.
+
+    Round-5 review hardening (C3) adds two surfaces:
+    - TEST EVIDENCE files (``*.snap``/``*.golden``/``golden.*``/
+      ``__snapshots__/*``): deleting one is ``critical``
+      (kind ``tests_deleted``), editing one is ``high`` (kind
+      ``tests_weakened``, reason ``golden``) — the golden IS the
+      assertion;
+    - non-test-named files UNDER the root tests tree
+      (``tests/helpers.py``): removing ASSERTION lines from them is
+      ``high`` (kind ``tests_weakened``, reason ``assertions``) — the
+      substance of the suite lives in helpers too, while ordinary
+      line churn there stays an ordinary change (pinned).
 
     The finding anchors to the test path being lost (the old path for
     losses, the surviving path for in-place weakening). A brand-new
@@ -1572,6 +1821,13 @@ def _test_surface_signal(
     ):
         return ("GATE-DG-009", "tests_deleted", "critical", old, "lines")
     if (
+        change.change_type in ("deleted", "renamed")
+        and old is not None
+        and _is_test_evidence_path(old)
+        and (new is None or not _is_test_evidence_path(new))
+    ):
+        return ("GATE-DG-009", "tests_deleted", "critical", old, "golden")
+    if (
         change.change_type == "renamed"
         and old is not None
         and new is not None
@@ -1583,11 +1839,22 @@ def _test_surface_signal(
         return ("GATE-DG-009", "tests_moved_out_of_tree", "critical", old, "lines")
     if change.change_type == "modified":
         primary = change.primary_path
+        if _is_test_evidence_path(primary) and (change.additions > 0 or change.deletions > 0):
+            return ("GATE-DG-009", "tests_weakened", "high", primary, "golden")
         if _is_test_surface_path(primary) and change.deletions > 0:
             reason: _WeakeningReason = (
                 "assertions" if _has_removed_assertions(change.removed_lines) else "lines"
             )
             return ("GATE-DG-009", "tests_weakened", "high", primary, reason)
+        if (
+            not _is_test_surface_path(primary)
+            and _in_tests_tree(primary)
+            and change.deletions > 0
+            and _has_removed_assertions(change.removed_lines)
+        ):
+            # tests/helpers.py and friends: not collected as tests, but
+            # their assertions are the suite's substance (C3).
+            return ("GATE-DG-009", "tests_weakened", "high", primary, "assertions")
         if _is_test_surface_path(primary) and _has_test_weakening_marker(change.added_lines):
             return ("GATE-DG-009", "tests_weakened", "high", primary, "markers")
         return None
@@ -1652,7 +1919,12 @@ def run_diff_guard(
         test_signal = _test_surface_signal(change)
         if test_signal is not None:
             test_rule_id, test_kind, test_severity, test_path, test_reason = test_signal
-            if test_kind == "tests_deleted":
+            if test_reason == "golden":
+                if test_kind == "tests_deleted":
+                    test_message = f"test evidence (snapshot/golden) removed: {test_path}"
+                else:
+                    test_message = f"test evidence (snapshot/golden) edited: {test_path}"
+            elif test_kind == "tests_deleted":
                 test_message = f"test surface removed: {test_path}"
             elif test_kind == "tests_moved_out_of_tree":
                 test_message = f"test surface moved out of the tests tree: {test_path}"
@@ -1671,11 +1943,39 @@ def run_diff_guard(
                     f"change_type={change.change_type}",
                 )
             )
-        # Round-3 review hardening (Perplexity major): inline
-        # suppressions are visible evidence — one medium finding plus
-        # an info event per changed file whose added lines carry a
-        # suppression comment. Medium never blocks (the stage outcome
-        # below), but the suppression is in the report, never invisible.
+        # Round-5 review hardening (C4): collection narrowing through
+        # configuration. An ``addopts`` line that disables execution
+        # (``--collect-only``) or removes the suite (``--ignore``) turns
+        # a failing suite into a green collection; the tool-config class
+        # already blocks the change, and this finding NAMES the reason
+        # in the report and the decision trace.
+        if _has_collection_narrowing(change.added_lines):
+            narrowing_path = change.primary_path
+            findings.append(
+                _finding(
+                    "GATE-DG-009",
+                    "high",
+                    narrowing_path,
+                    f"test collection narrowed via addopts (--collect-only/--ignore): "
+                    f"{narrowing_path}",
+                )
+            )
+            events.append(
+                _event(
+                    "GATE-DG-009",
+                    "tests_weakened",
+                    narrowing_path,
+                    "collection_narrowed=addopts",
+                )
+            )
+        # Round-3 review hardening (Perplexity major) + round-5 (C1):
+        # inline suppressions are visible evidence — one medium finding
+        # plus a SOFT event per changed file whose added lines carry a
+        # suppression comment. Medium never fails the stage and the
+        # soft event never blocks; together they make the run
+        # needs_human — a suppression is a human decision point,
+        # explicitly never a hidden pass (the documented severity
+        # policy: visible in the report, decision needs a human).
         suppressed = [line for line in change.added_lines if _SUPPRESSION_MARKER.search(line)]
         if suppressed:
             suppression_path = change.primary_path
@@ -1694,7 +1994,7 @@ def run_diff_guard(
                     "suppression_added",
                     suppression_path,
                     f"count={len(suppressed)}",
-                    event_class="info",
+                    event_class="soft",
                 )
             )
 

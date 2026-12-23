@@ -31,7 +31,7 @@ from __future__ import annotations
 import copy
 import json
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
@@ -74,14 +74,25 @@ def stage_result(name: str = "lint", outcome: str = "passed") -> StageResult:
     )
 
 
-def passing_verdict() -> verdict.Verdict:
-    return render_verdict([stage_result()], ["lint"], {"lint": ()})
+def passing_verdict(
+    stage_results: Any = None,
+    findings_by_stage: Any = None,
+    integrity_events: Any = (),
+) -> verdict.Verdict:
+    """The verdict the report's own evidence renders (round-5 binding)."""
+    stages = list(stage_results) if stage_results is not None else [stage_result()]
+    return render_verdict(stages, ["lint"], findings_by_stage, integrity_events=integrity_events)
 
 
 def built_report() -> RunReport:
     return build_report(
+        required_stages=("lint",),
         run_id="2026-12-19T12:00:00Z",
-        verdict=passing_verdict(),
+        verdict=passing_verdict(
+            stage_results=[stage_result()],
+            findings_by_stage={"lint": (finding(),)},
+            integrity_events=(),
+        ),
         stage_results=[stage_result()],
         findings_by_stage={"lint": (finding(),)},
         integrity_events=(),
@@ -194,8 +205,11 @@ class TestReadOnlyMappingStillBehavesLikeAMapping:
     def test_mutating_the_caller_dict_after_the_build_changes_nothing(self) -> None:
         caller: dict[str, tuple[Finding, ...]] = {"lint": (finding(),)}
         built = build_report(
+            required_stages=("lint",),
             run_id="r",
-            verdict=passing_verdict(),
+            verdict=passing_verdict(
+                stage_results=[stage_result()], findings_by_stage=caller, integrity_events=()
+            ),
             stage_results=[stage_result()],
             findings_by_stage=caller,
             integrity_events=(),

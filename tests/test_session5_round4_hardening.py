@@ -741,7 +741,9 @@ class TestReportWriteFailureContainment:
         real_replace = os.replace
 
         def failing_replace(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
-            if os.fspath(dst) == str(report_path):
+            # Round-5 (B3): the atomic rename goes through dir-fds, so the
+            # destination may arrive as the bare final name — match both.
+            if os.fspath(dst) in (str(report_path), report_path.name):
                 raise OSError("simulated disk failure during the atomic rename")
             return real_replace(src, dst, *args, **kwargs)
 
@@ -756,7 +758,9 @@ class TestReportWriteFailureContainment:
         captured = capsys.readouterr()
         assert outcome == 2
         assert "cannot write report" in captured.err
-        assert captured.out == ""
+        # Round-5 (B2): --stdout prints the decision BEFORE the write, so
+        # a failed write cannot silently suppress it (exit stays 2).
+        assert "gate: decision=" in captured.out
         assert report_path.read_text(encoding="utf-8") == previous
         assert list(tmp_path.glob(".gate-report-*")) == []
 
@@ -873,6 +877,7 @@ def write_clean_report() -> Any:
     )
     verdict = render_verdict([stage], ["lint"], {"lint": (finding,)})
     return report.build_report(
+        required_stages=("lint",),
         run_id="r",
         verdict=verdict,
         stage_results=[stage],

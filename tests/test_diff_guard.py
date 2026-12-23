@@ -66,7 +66,7 @@ END: datetime = START + timedelta(minutes=1)
 # the .pytest.ini basename, the empty-parametrize and
 # removed-assertion markers), so the literal moved with them.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:7a6cec0bcf842bd565c86c8beef7fd5950d9079708716c66541ac291ee0e55e0"
+    "sha256:7cfce899e2a0b204a0a767ec19db965a0dbc8a1fdd6f17f61f1c8b2bd4bc08e2"
 )
 FILE_CLASSES: set[str] = {
     "policy",

@@ -153,18 +153,27 @@ adapter honest about what it actually knows.
 Events
 ------
 
-One ``IntegrityEvent`` (``event_class="hard"``) per finding with kind
-``"finding"``, plus one per duplicated fingerprint with kind
-``duplicate_finding``. Their ``evidence_hash`` is sha256 over
-``"<rule_id>\n<path>\n<message>"`` (``"...duplicate"`` for the
-duplicate variant).
+One ``IntegrityEvent`` (``event_class="info"``) per finding with kind
+``"finding"`` — a citation, not a tamper signal: the finding itself
+already drives the decision through its severity, and a hard event per
+low finding made the run block while the trace called the findings
+"(non-blocking)" (round-5 review hardening, B4). One event per
+duplicated fingerprint (kind ``duplicate_finding``) carries
+``event_class="soft"`` — a bookkeeping anomaly is a human decision
+point (never a pass), not tampering (never a block). Their
+``evidence_hash`` is sha256 over ``"<rule_id>\n<path>\n<message>"``
+(``"...duplicate"`` for the duplicate variant).
 
 StageResult
 -----------
 
 ``stage`` = ``"static_analysis"``; ``required`` = ``True`` (the M0
-stage is mandatory); ``outcome`` = ``"failed"`` iff any finding was
-emitted, else ``"passed"``; ``tool_digest`` =
+stage is mandatory); ``outcome`` = ``"failed"`` iff any finding carries
+a HARD severity (``high``/``critical``) and ``"passed"`` otherwise —
+soft findings are advisory evidence, counted and cited, never a
+failed stage (round-5, B4: a failed required stage would block the
+run and contradict the documented "soft severities never block"
+policy); ``tool_digest`` =
 ``tool_identity_digest(tool, ...)`` — sha256 over the tool name alone
 when the caller attests nothing, or over the canonical
 ``tool=``/``version=``/``executable=`` payload when the caller attests
@@ -227,6 +236,7 @@ from types import MappingProxyType
 from typing import Literal, NamedTuple, cast
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
+from gate_core.verdict import HARD_SEVERITIES
 
 FindingSeverity = Literal["info", "low", "medium", "high", "critical"]
 
@@ -741,16 +751,34 @@ def _cross_check_pyright_summary(
 
 
 def _finding_event(tool: str, rule_id: str, path: str, message: str) -> IntegrityEvent:
+    """One INFO citation event per finding (round-5, B4 policy).
+
+    The finding itself is already the evidence — its severity drives
+    the decision (high/critical findings block through the verdict's
+    hard-severity rule, soft findings are cited non-blockingly). A HARD
+    event would mean a tamper signal, which an ordinary lint finding is
+    not: previously every low ruff finding arrived with a hard event,
+    so the trace called the findings "(non-blocking)" while the run
+    blocked anyway — the decision-driving channel and the wording now
+    agree (documented in the module's "Severity policy" section).
+    """
     return IntegrityEvent(
-        event_class="hard",
+        event_class="info",
         kind="finding",
         evidence_hash=_sha256(tool, f"{rule_id}\n{path}\n{message}"),
     )
 
 
 def _duplicate_event(tool: str, rule_id: str, path: str) -> IntegrityEvent:
+    """One SOFT duplicate event per duplicated fingerprint (round-5, B4).
+
+    A duplicated fingerprint is a bookkeeping anomaly in the tool's
+    output — suspicious enough for a human decision point (never a
+    pass), not evidence of tampering (never a block): soft is exactly
+    that signal.
+    """
     return IntegrityEvent(
-        event_class="hard",
+        event_class="soft",
         kind="duplicate_finding",
         evidence_hash=_sha256(tool, f"{rule_id}\n{path}\nduplicate"),
     )
@@ -915,7 +943,17 @@ def _assemble(
     findings, events = _emit_findings(tool, entries)
     if tool_exit_code is not None:
         _check_exit_code(tool, tool_exit_code, len(findings), error_count)
-    outcome: Literal["passed", "failed"] = "failed" if findings else "passed"
+    # Round-5 review hardening (B4): the stage FAILS only on hard
+    # severities. Soft findings are advisory evidence — counted, cited
+    # in the trace and carried in the report — and a "failed" required
+    # stage would block the run through the verdict engine, making the
+    # documented "soft severities never block" policy a lie in the
+    # decision while the trace wording claimed "(non-blocking)". A
+    # high/critical finding fails the stage AND blocks through the
+    # verdict's hard-severity rule: both channels agree.
+    outcome: Literal["passed", "failed"] = (
+        "failed" if any(finding.severity in HARD_SEVERITIES for finding in findings) else "passed"
+    )
     stage_result = StageResult(
         stage=STAGE_NAME,
         required=True,

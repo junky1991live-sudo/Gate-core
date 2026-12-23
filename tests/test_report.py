@@ -93,10 +93,16 @@ def make_event(**overrides: Any) -> IntegrityEvent:
     return IntegrityEvent(**data)
 
 
-def make_verdict(stage_results: list[StageResult] | None = None) -> Verdict:
-    """Return a rendered verdict over one passed stage (default)."""
-    stages = stage_results if stage_results is not None else [make_stage_result()]
-    return render_verdict(stages, ("diff_guard",))
+def make_verdict(
+    stage_results: Any = None,
+    findings_by_stage: Any = None,
+    integrity_events: Any = (),
+) -> Verdict:
+    """Return a rendered verdict over the evidence the report will carry."""
+    stages = list(stage_results) if stage_results is not None else [make_stage_result()]
+    return render_verdict(
+        stages, ("diff_guard",), findings_by_stage, integrity_events=integrity_events
+    )
 
 
 class TestRunReportModel:
@@ -108,9 +114,14 @@ class TestRunReportModel:
 
     def test_run_report_is_frozen_strict_extra_forbid(self) -> None:
         run = report.RunReport(
+            required_stages=("diff_guard",),
             schema_version=report.SCHEMA_VERSION,
             run_id=UTC_RUN_ID,
-            verdict=make_verdict(),
+            verdict=make_verdict(
+                stage_results=(make_stage_result(),),
+                findings_by_stage={"diff_guard": (make_finding(),)},
+                integrity_events=(make_event(),),
+            ),
             stage_results=(make_stage_result(),),
             findings_by_stage={"diff_guard": (make_finding(),)},
             integrity_events=(make_event(),),
@@ -119,9 +130,14 @@ class TestRunReportModel:
             run.run_id = "2026-12-19T13:00:00+00:00"  # type: ignore[misc]
         with pytest.raises(ValidationError):
             report.RunReport(
+                required_stages=("diff_guard",),
                 schema_version=report.SCHEMA_VERSION,
                 run_id=UTC_RUN_ID,
-                verdict=make_verdict(),
+                verdict=make_verdict(
+                    stage_results=(make_stage_result(),),
+                    findings_by_stage={"diff_guard": (make_finding(),)},
+                    integrity_events=(make_event(),),
+                ),
                 stage_results=(make_stage_result(),),
                 findings_by_stage={"diff_guard": (make_finding(),)},
                 integrity_events=(make_event(),),
@@ -129,14 +145,17 @@ class TestRunReportModel:
             )
 
     def test_schema_version_is_pinned_literal(self) -> None:
-        assert report.SCHEMA_VERSION == "gate-report/1"
+        assert report.SCHEMA_VERSION == "gate-report/2"
 
     def test_run_report_rejects_non_stage_result_entries(self) -> None:
         with pytest.raises(TypeError):
             report.RunReport(
+                required_stages=("diff_guard",),
                 schema_version=report.SCHEMA_VERSION,
                 run_id=UTC_RUN_ID,
-                verdict=make_verdict(),
+                verdict=make_verdict(
+                    stage_results=("diff_guard",), findings_by_stage={}, integrity_events=()
+                ),
                 stage_results=("diff_guard",),  # type: ignore[list-item]
                 findings_by_stage={},
                 integrity_events=(),
@@ -145,9 +164,12 @@ class TestRunReportModel:
     def test_run_report_rejects_non_finding_entries(self) -> None:
         with pytest.raises(TypeError):
             report.RunReport(
+                required_stages=("diff_guard",),
                 schema_version=report.SCHEMA_VERSION,
                 run_id=UTC_RUN_ID,
-                verdict=make_verdict(),
+                verdict=make_verdict(
+                    stage_results=(), findings_by_stage={"diff_guard": ("x",)}, integrity_events=()
+                ),
                 stage_results=(),
                 findings_by_stage={"diff_guard": ("x",)},  # type: ignore[dict-item]
                 integrity_events=(),
@@ -156,9 +178,12 @@ class TestRunReportModel:
     def test_run_report_rejects_non_integrity_events(self) -> None:
         with pytest.raises(TypeError):
             report.RunReport(
+                required_stages=("diff_guard",),
                 schema_version=report.SCHEMA_VERSION,
                 run_id=UTC_RUN_ID,
-                verdict=make_verdict(),
+                verdict=make_verdict(
+                    stage_results=(), findings_by_stage={}, integrity_events=("x",)
+                ),
                 stage_results=(),
                 findings_by_stage={},
                 integrity_events=("x",),  # type: ignore[list-item]
@@ -167,9 +192,14 @@ class TestRunReportModel:
     def test_run_report_rejects_findings_for_unknown_stages(self) -> None:
         with pytest.raises(ValidationError):
             report.RunReport(
+                required_stages=("diff_guard",),
                 schema_version=report.SCHEMA_VERSION,
                 run_id=UTC_RUN_ID,
-                verdict=make_verdict(),
+                verdict=make_verdict(
+                    stage_results=(make_stage_result(),),
+                    findings_by_stage={"ghost": ()},
+                    integrity_events=(),
+                ),
                 stage_results=(make_stage_result(),),
                 findings_by_stage={"ghost": ()},
                 integrity_events=(),
@@ -182,8 +212,11 @@ class TestBuildReport:
         finding = make_finding()
         event = make_event()
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict(
+                [stage], findings_by_stage={"diff_guard": [finding]}, integrity_events=[event]
+            ),
             stage_results=[stage],
             findings_by_stage={"diff_guard": [finding]},
             integrity_events=[event],
@@ -204,8 +237,9 @@ class TestBuildReport:
             yield stage
 
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict([stage], findings_by_stage=None, integrity_events=None),
             stage_results=one_shot(),
             findings_by_stage=None,
             integrity_events=None,
@@ -219,8 +253,9 @@ class TestBuildReport:
         stage = make_stage_result()
         with pytest.raises(ValueError):
             report.build_report(
+                required_stages=("diff_guard",),
                 run_id=UTC_RUN_ID,
-                verdict=make_verdict([stage]),
+                verdict=make_verdict([stage], findings_by_stage={"ghost": []}, integrity_events=[]),
                 stage_results=[stage],
                 findings_by_stage={"ghost": []},
                 integrity_events=[],
@@ -230,8 +265,11 @@ class TestBuildReport:
         stage = make_stage_result()
         with pytest.raises(TypeError):
             report.build_report(
+                required_stages=("diff_guard",),
                 run_id=UTC_RUN_ID,
-                verdict=make_verdict([stage]),
+                verdict=make_verdict(
+                    [stage], findings_by_stage={"diff_guard": "no"}, integrity_events=[]
+                ),
                 stage_results=[stage],
                 findings_by_stage={"diff_guard": "no"},  # type: ignore[dict-item]
                 integrity_events=[],
@@ -240,8 +278,11 @@ class TestBuildReport:
     def test_build_report_rejects_str_stage_results(self) -> None:
         with pytest.raises(TypeError):
             report.build_report(
+                required_stages=("diff_guard",),
                 run_id=UTC_RUN_ID,
-                verdict=make_verdict([make_stage_result()]),
+                verdict=make_verdict(
+                    [make_stage_result()], findings_by_stage=None, integrity_events=None
+                ),
                 stage_results="diff_guard",  # type: ignore[arg-type]
                 findings_by_stage=None,
                 integrity_events=None,
@@ -253,15 +294,20 @@ class TestReportJson:
         stage = make_stage_result()
         finding = make_finding()
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict(
+                [stage],
+                findings_by_stage={"diff_guard": [finding]},
+                integrity_events=[make_event()],
+            ),
             stage_results=[stage],
             findings_by_stage={"diff_guard": [finding]},
             integrity_events=[make_event()],
         )
         text = report.report_json(run)
         parsed = json.loads(text)
-        assert parsed["schema_version"] == "gate-report/1"
+        assert parsed["schema_version"] == "gate-report/2"
         assert parsed["run_id"] == UTC_RUN_ID
         assert parsed["verdict"]["decision"] == "pass"
         assert parsed["verdict"]["summary"]["total_stages"] == 1
@@ -272,8 +318,13 @@ class TestReportJson:
     def test_report_json_is_deterministic(self) -> None:
         stage = make_stage_result()
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict(
+                [stage],
+                findings_by_stage={"diff_guard": [make_finding()]},
+                integrity_events=[make_event()],
+            ),
             stage_results=[stage],
             findings_by_stage={"diff_guard": [make_finding()]},
             integrity_events=[make_event()],
@@ -283,8 +334,13 @@ class TestReportJson:
     def test_report_json_is_compact_sorted(self) -> None:
         stage = make_stage_result()
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict(
+                [stage],
+                findings_by_stage={"diff_guard": [make_finding()]},
+                integrity_events=[make_event()],
+            ),
             stage_results=[stage],
             findings_by_stage={"diff_guard": [make_finding()]},
             integrity_events=[make_event()],
@@ -301,8 +357,13 @@ class TestDumpReport:
     def test_dump_report_writes_file_and_returns_path(self, tmp_path: Any) -> None:
         stage = make_stage_result()
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict(
+                [stage],
+                findings_by_stage={"diff_guard": [make_finding()]},
+                integrity_events=[make_event()],
+            ),
             stage_results=[stage],
             findings_by_stage={"diff_guard": [make_finding()]},
             integrity_events=[make_event()],
@@ -316,8 +377,9 @@ class TestDumpReport:
     def test_dump_report_refuses_parent_traversal(self, tmp_path: Any) -> None:
         stage = make_stage_result()
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict([stage], findings_by_stage=None, integrity_events=None),
             stage_results=[stage],
             findings_by_stage=None,
             integrity_events=None,
@@ -338,8 +400,9 @@ class TestDumpReportHardening:
     def test_dump_report_refuses_symlink_target(self, tmp_path: Any) -> None:
         stage = make_stage_result()
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict([stage], findings_by_stage=None, integrity_events=None),
             stage_results=[stage],
             findings_by_stage=None,
             integrity_events=None,
@@ -377,12 +440,16 @@ class TestBuildReportSnapshotRobustness:
 
         mapping["diff_guard"] = EvilIterable()
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict([stage], findings_by_stage={"diff_guard": (finding,)}),
             stage_results=[stage],
             findings_by_stage=mapping,
             integrity_events=None,
         )
+        # The verdict renders the CLEAN bundle the snapshot will freeze;
+        # the EVIL mapping goes only to build_report, whose one-pass
+        # snapshot discipline is what this test targets.
         assert run.findings_by_stage == {"diff_guard": (finding,)}
 
 
@@ -399,8 +466,13 @@ class TestModelCopyHardening:
     def _run() -> report.RunReport:
         stage = make_stage_result()
         return report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict(
+                [stage],
+                findings_by_stage={"diff_guard": [make_finding()]},
+                integrity_events=[make_event()],
+            ),
             stage_results=[stage],
             findings_by_stage={"diff_guard": [make_finding()]},
             integrity_events=[make_event()],
@@ -443,8 +515,9 @@ class TestReportJsonTimestamps:
     def test_aware_utc_datetimes_serialise_with_z_suffix(self) -> None:
         stage = make_stage_result(started=AWARE_NOW, ended=AWARE_NOW)
         run = report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict([stage], findings_by_stage=None, integrity_events=None),
             stage_results=[stage],
             findings_by_stage=None,
             integrity_events=None,
@@ -470,8 +543,13 @@ class TestRound2ReadOnlyFindingsExposure:
     def _run() -> report.RunReport:
         stage = make_stage_result()
         return report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict(
+                [stage],
+                findings_by_stage={"diff_guard": [make_finding()]},
+                integrity_events=[make_event()],
+            ),
             stage_results=[stage],
             findings_by_stage={"diff_guard": [make_finding()]},
             integrity_events=[make_event()],
@@ -512,8 +590,9 @@ class TestRound2AtomicDumpReport:
     def _run(run_id: str = "2026-12-19T12:00:00+00:00") -> report.RunReport:
         stage = make_stage_result()
         return report.build_report(
+            required_stages=("diff_guard",),
             run_id=run_id,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict([stage], findings_by_stage=None, integrity_events=None),
             stage_results=[stage],
             findings_by_stage=None,
             integrity_events=None,
@@ -570,8 +649,9 @@ class TestRound2DumpReportPathPolicy:
     def _run() -> report.RunReport:
         stage = make_stage_result()
         return report.build_report(
+            required_stages=("diff_guard",),
             run_id=UTC_RUN_ID,
-            verdict=make_verdict([stage]),
+            verdict=make_verdict([stage], findings_by_stage=None, integrity_events=None),
             stage_results=[stage],
             findings_by_stage=None,
             integrity_events=None,
@@ -609,8 +689,13 @@ class TestRound2ReportJsonReload:
     def _full_run() -> report.RunReport:
         stage = make_stage_result(started=AWARE_NOW, ended=AWARE_NOW)
         return report.build_report(
+            required_stages=("diff_guard",),
             run_id="2026-12-19T12:00:00Z",
-            verdict=make_verdict([stage]),
+            verdict=make_verdict(
+                [stage],
+                findings_by_stage={"diff_guard": [make_finding()]},
+                integrity_events=[make_event()],
+            ),
             stage_results=[stage],
             findings_by_stage={"diff_guard": [make_finding()]},
             integrity_events=[make_event()],
@@ -668,7 +753,7 @@ class TestRound2ReportJsonReload:
 
     def test_wrong_schema_version_is_rejected(self) -> None:
         def mutate(document: Any) -> None:
-            document["schema_version"] = "gate-report/2"
+            document["schema_version"] = "gate-report/1"
 
         with pytest.raises(ValidationError):
             report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))
