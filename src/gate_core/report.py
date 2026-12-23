@@ -73,6 +73,26 @@ Absolute caller-owned paths are accepted. Parent directories are NOT
 created implicitly — the CLI passes a path in an existing directory.
 Path-policy violations raise ``ValueError``; I/O failures raise
 ``OSError`` (the CLI maps both to a controlled needs_human exit).
+
+Evidence digest trust model (round-4 review hardening, note 9)
+---------------------------------------------------------------
+``evidence_digest`` is an UNKEYED sha256 over the report's own evidence
+(stages, findings, integrity events) — an integrity digest, not a
+signature and not authentication. What it honestly provides: reload
+self-consistency (a report whose carried digest does not recompute over
+its own evidence was truncated or edited after the build, and the
+reload refuses it) and byte-identical serialisation for identical runs.
+What it does NOT prove: origin, author or identity — anyone who can
+write the report file can recompute a matching digest over any
+evidence they like, so the digest cannot distinguish an honest report
+from an attacker-authored one. Who/what must be trusted: the machine,
+account and filesystem protections around the report file, and the
+caller who produced the evidence (see ``gate_core.cli``'s attestation
+trust boundary for the tool-output side of the same boundary).
+Signature-based verification (signing the digest, or the whole report,
+with a key Gate or a verifier holds) is M1 scope and explicitly
+deferred — no document in this project claims the digest is a
+signature.
 """
 
 from __future__ import annotations
