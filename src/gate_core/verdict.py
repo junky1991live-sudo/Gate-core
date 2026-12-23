@@ -479,8 +479,15 @@ def _normalise_required(required_stages: Iterable[str]) -> tuple[str, ...]:
             "required_stages must be an iterable of stage names, "
             f"not {type(required_stages).__name__}"
         )
-    names = [_check_required_name(index, name) for index, name in enumerate(required_stages)]
-    return tuple(sorted(set(names)))
+    try:
+        iterator = iter(required_stages)
+        except TypeError:
+            raise TypeError(
+            "required_stages must be an iterable of stage names, "
+            f"not {type(required_stages).__name__}"
+            ) from None
+        names = [_check_required_name(index, name) for index, name in enumerate(iterator)]
+        return tuple(sorted(set(names)))
 
 
 def _check_not_str_bytes(key: str, value: object) -> None:
