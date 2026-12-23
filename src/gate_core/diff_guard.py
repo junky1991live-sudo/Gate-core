@@ -663,7 +663,7 @@ def _validate_diff_path(path: str) -> None:
         raise DiffParseError(f"leading or trailing space in diff path: {path[:60]!r}")
     segments = path.replace("\\", "/").split("/")
     if any(segment == "" for segment in segments):
-        raise DiffParseError(f"empty path segment in diff path: {path[:60]!r}")
+        raise DiffParseError(f"empty path segment in diff: {path[:60]!r}")
     if ".." in segments:
         raise DiffParseError(f"parent-directory segment in diff path: {path[:60]!r}")
     if "." in segments:
