@@ -30,8 +30,9 @@ from __future__ import annotations
 
 import copy
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, Self, cast
 
 from pydantic import (
@@ -116,6 +117,12 @@ class StageResult(_ValidatedModel):
 
     - ``outcome == "not_required"`` is only valid when ``required`` is false.
     - When both ``started`` and ``ended`` are set, ``ended >= started``.
+    - ``started``/``ended`` are canonicalised to UTC at validation: an
+      aware input in any offset is stored as the same instant in UTC, so
+      the documented ``Z``-suffix serialisation holds for every accepted
+      input and the evidence digest is offset-independent (a naive value
+      still fails the ``AwareDatetime`` strict check — it is never
+      silently reinterpreted as local time).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -150,19 +157,34 @@ class StageResult(_ValidatedModel):
     @field_validator("started", "ended", mode="before")
     @classmethod
     def _parse_wire_datetimes(cls, value: object) -> object:
-        """Accept the ISO-8601 wire form for a materialised JSON datetime.
+        """Accept the ISO-8601 wire form and canonicalise to UTC.
 
         Raw JSON input already parses ISO-8601 strings for
         ``AwareDatetime`` in strict mode; a materialised reload hands the
         same wire string to this validator as a Python ``str``, so it is
         parsed here instead (malformed strings still raise — nothing is
         coerced silently). Non-string values pass through untouched.
+
+        Round-3 review hardening (L4): every aware value — parsed wire
+        string or datetime instance — is canonicalised to UTC so the
+        same instant always serialises to the identical ``Z``-suffixed
+        form regardless of the offset it arrived in; a naive value is
+        left untouched so ``AwareDatetime`` still rejects it.
         """
         if isinstance(value, str):
             try:
-                return datetime.fromisoformat(value)
+                parsed = datetime.fromisoformat(value)
             except ValueError as exc:
                 raise ValueError(f"invalid ISO-8601 datetime: {value!r}") from exc
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                return parsed
+            return parsed.astimezone(UTC)
+        if (
+            isinstance(value, datetime)
+            and value.tzinfo is not None
+            and value.utcoffset() is not None
+        ):
+            return value.astimezone(UTC)
         return value
 
     @field_validator("tool_digest")
@@ -238,6 +260,16 @@ class IntegrityEvent(_ValidatedModel):
 
     ``event_class`` is named that way (not ``class``) because ``class`` is a
     reserved Python keyword.
+
+    Round-3 review hardening (N15): the ``kind`` of a decision-driving
+    event (``hard`` or ``soft``) must be a single clean line — a control
+    character (newline, carriage return, tab, NUL, escape, DEL, or the
+    Unicode line/paragraph separators) would forge extra lines in the
+    human-readable decision trace. ``info`` events are advisory
+    citations, so their kinds stay constructible; the verdict engine
+    still refuses to render ANY event whose kind forges trace lines
+    (see ``gate_core.verdict``), because the trace is where the forgery
+    would land.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -253,3 +285,16 @@ class IntegrityEvent(_ValidatedModel):
             msg = "evidence_hash must be 64 lowercase hex characters (sha256 hexdigest)"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def _check_kind_is_trace_safe(self) -> Self:
+        if self.event_class == "info":
+            return self
+        for char in self.kind:
+            if unicodedata.category(char) in ("Cc", "Zl", "Zp"):
+                raise ValueError(
+                    "kind must be a single clean line for decision-driving events "
+                    f"(event_class={self.event_class!r}): control or line-separator "
+                    f"character {char!r} would forge decision-trace lines"
+                )
+        return self
