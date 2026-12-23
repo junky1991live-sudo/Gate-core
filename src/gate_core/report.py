@@ -63,8 +63,8 @@ dump_report
 Writes ``report_json`` text to the target path (UTF-8, newline-terminated)
 and returns the path. The target must not contain ``..`` segments, a NUL
 byte, a symlinked final component, or a symlinked parent directory —
-every component is checked, not just the last, so the write can never
-be redirected outside the caller's output area. The write is atomic: the
+every component is checked, not just the last, so the write can never be
+redirected outside the caller's output area. The write is atomic: the
 payload goes to a private temporary file in the target's directory
 (mode ``0o600``, fsynced) and is renamed over the target, so a failed
 write leaves the previous report intact, never a partial file, and a
@@ -82,7 +82,7 @@ import copy
 import json
 import os
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, Self, TypeVar, cast
 
@@ -96,7 +96,7 @@ from pydantic import (
 )
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
-from gate_core.verdict import Verdict
+from gate_core.verdict import HARD_SEVERITIES, Verdict, verdict_evidence_digest
 
 SchemaVersion = Literal["gate-report/1"]
 
@@ -173,22 +173,41 @@ class _ReadOnlyMapping(Mapping[str, _FindingsValue]):
 
 
 def _check_stage_result(index: int, value: object) -> None:
-    if not isinstance(value, StageResult):
+    # Exact type (round-3 review hardening, Perplexity blocker 2): a
+    # StageResult subclass can override accessors and lie; only the
+    # exact contract instance is accepted.
+    if type(value) is not StageResult:
         raise TypeError(f"stage_results[{index}] must be a StageResult, got {type(value).__name__}")
 
 
 def _check_finding(stage: str, index: int, value: object) -> None:
-    if not isinstance(value, Finding):
+    # Exact type (Perplexity blocker 2): a Finding subclass can forge its
+    # dumps; only the exact contract instance is accepted.
+    if type(value) is not Finding:
         raise TypeError(
             f"findings_by_stage[{stage!r}][{index}] must be a Finding, got {type(value).__name__}"
         )
 
 
 def _check_integrity_event(index: int, value: object) -> None:
-    if not isinstance(value, IntegrityEvent):
+    # Exact type (Perplexity blocker 2): an IntegrityEvent subclass can
+    # forge its dumps; only the exact contract instance is accepted.
+    if type(value) is not IntegrityEvent:
         raise TypeError(
             f"integrity_events[{index}] must be an IntegrityEvent, got {type(value).__name__}"
         )
+
+
+def _check_str_key(key: object) -> None:
+    """A findings key that is not a string is type confusion (L2).
+
+    A non-string key would surface as a misleading orphan-stage message
+    (or a pydantic ``ValidationError`` deep inside strict dict
+    validation); the structured ``TypeError`` at the boundary keeps the
+    error taxonomy honest.
+    """
+    if not isinstance(key, str):
+        raise TypeError(f"findings_by_stage keys must be strings, got {type(key).__name__}")
 
 
 def _check_not_str_bytes(key: str, value: object) -> None:
@@ -294,6 +313,15 @@ class RunReport(_ValidatedModel):
     ``ValidationError`` (a ``ValueError``), and type confusion is a type
     error, not a value error — the tests pin this, matching the verdict
     engine's documented error taxonomy.
+
+    Round-3 review hardening (Perplexity majors + N5): the report binds
+    its verdict to its own evidence. ``evidence_digest`` carries the
+    ``verdict_evidence_digest`` over the report's own stages, findings
+    and events; direct construction auto-fills it, a reload recomputes
+    it and refuses any mismatch (tampered findings, a swapped verdict,
+    truncated evidence), and a ``pass`` verdict over dirty evidence —
+    a failed or errored stage, a hard finding, a blocking integrity
+    event or an unevidenced stage — is rejected, never serialised.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -304,6 +332,7 @@ class RunReport(_ValidatedModel):
     stage_results: tuple[StageResult, ...]
     findings_by_stage: dict[str, tuple[Finding, ...]]
     integrity_events: tuple[IntegrityEvent, ...]
+    evidence_digest: str = ""
 
     @field_validator("stage_results", mode="before")
     @classmethod
@@ -323,7 +352,7 @@ class RunReport(_ValidatedModel):
         if isinstance(value, (list, tuple)):
             entries: list[object] | tuple[object] = cast("list[object] | tuple[object]", value)
             for index, entry in enumerate(entries):
-                if not isinstance(entry, (StageResult, dict)):
+                if type(entry) is not StageResult and type(entry) is not dict:
                     raise TypeError(
                         f"stage_results[{index}] must be a StageResult, got {type(entry).__name__}"
                     )
@@ -344,12 +373,13 @@ class RunReport(_ValidatedModel):
             mapping: dict[object, object] = cast("dict[object, object]", value)
             rebuilt: dict[Any, object] = {}
             for key, entries in mapping.items():
+                _check_str_key(key)
                 if isinstance(entries, (list, tuple)):
                     bundle: list[object] | tuple[object] = cast(
                         "list[object] | tuple[object]", entries
                     )
                     for index, entry in enumerate(bundle):
-                        if not isinstance(entry, (Finding, dict)):
+                        if type(entry) is not Finding and type(entry) is not dict:
                             raise TypeError(
                                 f"findings_by_stage[{key!r}][{index}] must be a Finding, "
                                 f"got {type(entry).__name__}"
@@ -367,7 +397,7 @@ class RunReport(_ValidatedModel):
         if isinstance(value, (list, tuple)):
             events: list[object] | tuple[object] = cast("list[object] | tuple[object]", value)
             for index, entry in enumerate(events):
-                if not isinstance(entry, (IntegrityEvent, dict)):
+                if type(entry) is not IntegrityEvent and type(entry) is not dict:
                     raise TypeError(
                         f"integrity_events[{index}] must be an IntegrityEvent, "
                         f"got {type(entry).__name__}"
@@ -401,6 +431,75 @@ class RunReport(_ValidatedModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_evidence_digest(self) -> Self:
+        """Bind the report to its own evidence (auto-fill or verify).
+
+        The digest is computed over exactly what the report carries —
+        its stage results, the required set derived from the stage names,
+        its findings and its integrity events — with the same validator
+        discipline ``render_verdict`` applies, so a report that does not
+        match its own ``evidence_digest`` is rejected on reload (tampered
+        findings, a swapped verdict's evidence, truncated events): a
+        report that lies about its evidence is worthless. Direct
+        construction without a digest is auto-filled (the CLI and tests
+        build honest reports); an explicit digest is verified.
+        """
+        if type(self.verdict) is not Verdict:
+            raise ValueError(f"verdict must be a Verdict, got {type(self.verdict).__name__}")
+        required = tuple(sorted({result.stage for result in self.stage_results}))
+        computed = verdict_evidence_digest(
+            self.stage_results,
+            required,
+            self.findings_by_stage,
+            integrity_events=self.integrity_events,
+        )
+        if self.evidence_digest == "":
+            object.__setattr__(self, "evidence_digest", computed)
+        elif self.evidence_digest != computed:
+            raise ValueError(
+                "evidence digest mismatch: the report's evidence does not match "
+                f"its evidence_digest field (expected {computed}, found "
+                f"{self.evidence_digest}) — the evidence changed, was truncated "
+                "or was tampered with"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_pass_verdict_against_evidence(self) -> Self:
+        """A ``pass`` verdict must sit on clean, evidenced stages (fail closed).
+
+        The verdict is the report's claim about its evidence; a ``pass``
+        over a failed or errored stage, a hard-severity finding, a hard
+        or soft integrity event, or an unevidenced stage is a lie the
+        report refuses to carry (needs_human/block verdicts over the
+        same evidence stay legitimate — the claim is honest there).
+        """
+        if self.verdict.decision != "pass":
+            return self
+        problems: list[str] = []
+        for result in self.stage_results:
+            if result.outcome in ("failed", "error"):
+                problems.append(f"stage {result.stage!r} outcome={result.outcome}")
+            elif result.outcome == "skipped" and result.required:
+                problems.append(f"required stage {result.stage!r} skipped")
+            if not result.evidence_hashes:
+                problems.append(f"stage {result.stage!r} carries no evidence hashes")
+        for stage_name, bundle in self.findings_by_stage.items():
+            for finding in bundle:
+                if finding.severity in HARD_SEVERITIES:
+                    problems.append(f"hard finding in stage {stage_name!r}")
+        for event in self.integrity_events:
+            if event.event_class in ("hard", "soft"):
+                problems.append(f"{event.event_class} integrity event kind={event.kind!r}")
+        if problems:
+            raise ValueError(
+                "a 'pass' verdict cannot sit on failed, skipped-required or "
+                f"unevidenced stages, hard findings or blocking integrity events: "
+                f"{problems}"
+            )
+        return self
+
     @field_serializer("findings_by_stage")
     def _serialise_findings_by_stage(
         self, value: dict[str, tuple[Finding, ...]]
@@ -422,6 +521,7 @@ def build_report(
     stage_results: Iterable[StageResult],
     findings_by_stage: Mapping[str, Iterable[Finding]] | None,
     integrity_events: Iterable[IntegrityEvent] | None,
+    bound_evidence_digest: str | None = None,
 ) -> RunReport:
     """Snapshot, validate and assemble one run report (fail closed).
 
@@ -435,7 +535,18 @@ def build_report(
     non-mapping ``findings_by_stage`` (a list, a string, a set, a bare
     object) never reaches ``.items()`` as an ``AttributeError`` —
     ``None`` stays the documented "no findings bundle" value.
+
+    Round-3 review hardening: ``verdict`` must be the exact ``Verdict``
+    contract (a subclass can lie), every findings key must be a string
+    (L2), and ``bound_evidence_digest`` — the digest of a previous render
+    over the same evidence — is recomputed over the CALLER'S objects
+    (not the snapshot): a findings mapping that presents one view to
+    the snapshot and another to the digest cannot smuggle a second view
+    into the report, and any mismatch raises ``ValueError`` (fail
+    closed, exactly like ``render_verdict``'s own binding check).
     """
+    if type(verdict) is not Verdict:
+        raise TypeError(f"verdict must be a Verdict, got {type(verdict).__name__}")
     if isinstance(stage_results, (str, bytes)):
         raise TypeError(
             f"stage_results must be an iterable of StageResult, not {type(stage_results).__name__}"
@@ -458,6 +569,7 @@ def build_report(
         # built from exactly the pairs that existed at snapshot time.
         items: list[tuple[str, Iterable[Finding]]] = list(findings_by_stage.items())
         for key, value in items:
+            _check_str_key(key)
             _check_not_str_bytes(key, value)
             try:
                 entries = tuple(value)
@@ -491,6 +603,28 @@ def build_report(
     orphans = sorted(set(findings) - stage_names)
     if orphans:
         raise ValueError(f"findings_by_stage names stages not present in stage_results: {orphans}")
+
+    if bound_evidence_digest is not None:
+        # Recompute over the CALLER'S objects (not the snapshot above):
+        # the digest helper re-snapshots the mapping, so a flip-flopping
+        # mapping that showed one view to the snapshot and would show
+        # another to a later reader fails closed here — exactly the
+        # TOCTOU discipline render_verdict applies to its own binding.
+        # (The caller's declared ``Iterable`` values are re-validated
+        # element-wise by the helper's own snapshot, so the cast only
+        # bridges the declared parameter type.)
+        recomputed = verdict_evidence_digest(
+            stages,
+            tuple(sorted(stage_names)),
+            cast("Mapping[str, Sequence[Finding]]", findings_by_stage),
+            integrity_events=integrity_events,
+        )
+        if recomputed != bound_evidence_digest:
+            raise ValueError(
+                f"bound evidence digest mismatch: expected {bound_evidence_digest}, "
+                f"computed {recomputed} — the evidence handed to the build changed, "
+                "was truncated or was tampered with between the binding and the build"
+            )
 
     return RunReport(
         schema_version=SCHEMA_VERSION,
