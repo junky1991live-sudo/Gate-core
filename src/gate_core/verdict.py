@@ -479,14 +479,7 @@ def _normalise_required(required_stages: Iterable[str]) -> tuple[str, ...]:
             "required_stages must be an iterable of stage names, "
             f"not {type(required_stages).__name__}"
         )
-    try:
-        iterator = iter(required_stages)
-    except TypeError as exc:
-        raise TypeError(
-            "required_stages must be an iterable of stage names, "
-            f"not {type(required_stages).__name__}"
-        ) from exc
-    names = [_check_required_name(index, name) for index, name in enumerate(iterator)]
+    names = [_check_required_name(index, name) for index, name in enumerate(required_stages)]
     return tuple(sorted(set(names)))
 
 
