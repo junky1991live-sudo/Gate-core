@@ -1,6 +1,6 @@
 # NOW.md — current state of Gate
 
-Last updated: 2026-12-21, M0 Session 5 (CLI + report) — round-2 review fixes applied.
+Last updated: 2026-12-23, M0 Session 5 (CLI + report) — round-3 consolidated cross-model review fixes applied.
 
 ## What exists right now
 
@@ -65,12 +65,45 @@ Last updated: 2026-12-21, M0 Session 5 (CLI + report) — round-2 review fixes a
   and stage-config digest are exported from the stage module
   (`oversized_diff_result`, `config_digest`) so the CLI never re-derives
   them.
-- Tests: 638 tests across contracts, Diff Guard, static analysis,
+- Round-3 consolidated hardening (cross-model review of the Session 5
+  tree: DeepSeek / Manus / Perplexity / Claude notes, 2026-12-23):
+  the contract models accept only EXACT contract instances (a subclass
+  can override accessors and lie), timestamps canonicalise to UTC at
+  validation (the documented `Z`-suffix serialisation holds for every
+  accepted input, and the evidence digest is offset-independent),
+  `IntegrityEvent.kind` for decision-driving events must be a single
+  clean line and the verdict engine refuses to render ANY event kind
+  that would forge decision-trace lines (N15), scalar `required_stages`
+  and non-string findings keys get the structured type errors (L1/L2),
+  the report carries and verifies an `evidence_digest` binding its own
+  evidence (tampered reloads and flip-flop mappings are rejected, N5)
+  and a `pass` verdict over failed stages, hard findings or blocking
+  events is refused; Diff Guard covers the remaining tool-config
+  surfaces (pyright/pytest/bandit/pip/poetry/nox/coverage/requirements/
+  Makefile/gitlab-CI/gitleaksignore/pylintrc), treats the hyphen
+  `service-account` spelling as credential-like, exempts test files
+  from the secret-name false positive (`tests/test_api_key.py` is test
+  code), binds its config digest to the rule tables (N11), detects
+  test-weakening markers and out-of-tree renames (blocker 1 / B3 /
+  N12), and surfaces inline suppressions as medium findings plus info
+  events (never invisible); the static analysis adapter follows the
+  REAL pyright exit semantics (0 = no errors, 1 = one or more, 2/3/4 =
+  the tool failed — B2), anchors rangeless diagnostics at line 1 (N8),
+  keeps repo-root paths out of finding messages (N9) and binds its
+  config digest to the severity maps; the CLI accepts caller
+  attestations (`--tool-version` / `--tool-executable` /
+  `--tool-exit-code`, pyright included — N1/N6) that bind into the
+  stage `tool_digest` and are cross-checked against the output, plus
+  `--repo-root` for cwd-independent runs.
+- Tests: 961 tests across contracts, Diff Guard, static analysis,
   verdict, report, CLI and the format gate — each session's tests
   written before its implementation (red -> green), including the 42
-  tests of the Session 5 consolidated review round and the 56 tests of
-  the Session 5 round-2 review round (35 written red-first against the
-  round-1 head; 21 immediate pins of already-correct behaviour).
+  tests of the Session 5 consolidated review round, the 56 tests of
+  the Session 5 round-2 review round, the 14 dict-bypass tests and the
+  139 tests of the round-3 consolidated cross-model review round
+  (verified red against the round-3 starting head before the fixes
+  landed; existing tests that pinned superseded behaviour were aligned
+  in the same commits as the fixes).
   `ruff format --check .` is enforced by a test, so a formatting
   regression fails the suite.
 - Tooling: uv project with exact version pins and a committed `uv.lock`,
@@ -103,5 +136,9 @@ uv sync && uv run pytest && uv run ruff check . && uv run pyright && uv run band
 
 ## Next step
 
-Cross-model review of the Session 5 round-2 review fixes, then the owner
-decides on merging (the agent never merges its own PRs).
+The Session 5 round-3 consolidated cross-model review fixes have landed
+(this branch). The upstream pull request's body still describes the
+round-2 state and is stale: the PR body is owned by the coordinator and
+is updated only by the coordinator — the agent never edits, rebases,
+merges or closes its own PR. The owner decides on merging (the agent
+never merges its own PRs).
