@@ -164,6 +164,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Literal, Self, TypeVar, cast
@@ -403,14 +404,19 @@ def _check_findings_sequence(key: str, value: object) -> None:
 
 
 def _check_finding(key: str, index: int, value: object) -> None:
-    if not isinstance(value, Finding):
+    # Exact type (round-3 review hardening, Perplexity blocker 2): a
+    # Finding subclass can override accessors and lie; a dynamically-typed
+    # caller passing one is type confusion, not a usable finding.
+    if type(value) is not Finding:
         raise TypeError(
             f"findings_by_stage[{key!r}][{index}] must be a Finding, got {type(value).__name__}"
         )
 
 
 def _check_stage_result(index: int, value: object) -> None:
-    if not isinstance(value, StageResult):
+    # Exact type (Perplexity blocker 2): a StageResult subclass can forge
+    # its dumps; only the exact contract instance is accepted.
+    if type(value) is not StageResult:
         raise TypeError(f"stage_results[{index}] must be a StageResult, got {type(value).__name__}")
 
 
@@ -461,14 +467,26 @@ def _normalise_required(required_stages: Iterable[str]) -> tuple[str, ...]:
 
     ``str``/``bytes`` containers are rejected up front: iterating a string
     element-wise would launder its characters as stage names (and an empty
-    string would silently mean "nothing is required").
+    string would silently mean "nothing is required"). Any other
+    NON-ITERABLE scalar (an int, float, bool, None, bare object) gets the
+    same structured ``TypeError`` instead of CPython's bare
+    "'int' object is not iterable" (round-3 review hardening, L1):
+    iterating the caller's object only after ``iter()`` accepted it keeps
+    the message honest for every dynamically-typed input.
     """
     if isinstance(required_stages, (str, bytes)):
         raise TypeError(
             "required_stages must be an iterable of stage names, "
             f"not {type(required_stages).__name__}"
         )
-    names = [_check_required_name(index, name) for index, name in enumerate(required_stages)]
+    try:
+        iterator = iter(required_stages)
+    except TypeError as exc:
+        raise TypeError(
+            "required_stages must be an iterable of stage names, "
+            f"not {type(required_stages).__name__}"
+        ) from exc
+    names = [_check_required_name(index, name) for index, name in enumerate(iterator)]
     return tuple(sorted(set(names)))
 
 
@@ -544,12 +562,36 @@ def _check_integrity_event(index: int, value: object) -> None:
     The declared ``Iterable[IntegrityEvent]`` type is trusted statically;
     dynamically-typed callers can still pass anything, so the runtime
     check takes the value as plain ``object`` (the same discipline as
-    ``_check_stage_result`` and ``_check_finding``).
+    ``_check_stage_result`` and ``_check_finding``). Exact type
+    (round-3 review hardening, Perplexity blocker 2): an event subclass
+    can override accessors and lie; only the exact contract instance is
+    accepted.
     """
-    if not isinstance(value, IntegrityEvent):
+    if type(value) is not IntegrityEvent:
         raise TypeError(
             f"integrity_events[{index}] must be an IntegrityEvent, got {type(value).__name__}"
         )
+
+
+def _check_kind_is_single_line(event: IntegrityEvent) -> None:
+    """Refuse an event kind that would forge decision-trace lines (N15).
+
+    The render cites ``kind`` inside a human-readable trace line; a
+    control or line-separator character (newline, carriage return, tab,
+    NUL, escape, DEL, U+2028/U+2029) would splice forged lines into the
+    trace. This guard runs on EVERY event regardless of class — the
+    contracts module rejects such kinds for decision-driving
+    (``hard``/``soft``) events at construction; here at the trace
+    boundary no event class is exempt.
+    """
+    for char in event.kind:
+        if unicodedata.category(char) in ("Cc", "Zl", "Zp"):
+            raise ValueError(
+                f"integrity event kind must be a single clean line "
+                f"(event_class={event.event_class!r}): control or line-separator "
+                f"character {char!r} in kind={event.kind[:40]!r} would forge "
+                "decision-trace lines"
+            )
 
 
 def _validate_integrity_events(
@@ -578,6 +620,7 @@ def _validate_integrity_events(
         ) from exc
     for index, event in enumerate(events):
         _check_integrity_event(index, event)
+        _check_kind_is_single_line(event)
     return events
 
 
