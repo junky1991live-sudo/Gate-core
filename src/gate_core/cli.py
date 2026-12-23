@@ -113,7 +113,12 @@ Error mapping (fail closed)
 A malformed diff, a malformed tool output, an unreadable or missing
 evidence file, an invalid-UTF-8 file, or a directory passed where a file
 was expected all map to a ``StageResult(outcome="error")`` for that
-stage — never a crash, never a skipped stage. The error stage carries
+stage — never a crash, never a skipped stage. Round-4 review hardening
+(note 4): an evidence file replaced between the check and the open, or
+changed in size under the bounded read (deleted, truncated or appended
+mid-read), is the same ``error`` mapping via ``_EvidenceMutatedError``
+— a mutated read is never treated as absent-but-clean evidence. The
+error stage carries
 the same digests as the real stage would (``stage_config_digest``
 sourced from the stage module itself — ``diff_guard.config_digest()`` /
 ``static_analysis.STATIC_ANALYSIS_CONFIG_DIGEST``, a single spelling
@@ -124,6 +129,13 @@ surrogate-safe: unencodable text is hashed over its surrogatepass
 encoding so hostile input still produces stable evidence). The verdict
 engine then treats error outcomes as needs_human (required stage
 errored), which is exactly the documented contract.
+
+Round-4 review hardening (note 6): the render, the report build and the
+report write are all contained — a ``TypeError`` (a wiring bug) or any
+``ValueError``/``OSError`` from those steps is a controlled stderr
+message and exit 2, never a traceback, and a failed report write
+prints no decision to stdout (no misleading pass or partial-evidence
+claim).
 
 Library boundary
 ----------------
@@ -145,6 +157,24 @@ Exit codes
 else would invite callers to script against an unstable convention).
 Argument errors exit 2 via argparse before any stage runs, and a failed
 report write also exits 2 (needs_human), as documented above.
+
+Attestation trust boundary (round-4 review hardening, note 8)
+--------------------------------------------------------------
+The ``--tool-version`` / ``--tool-executable`` / ``--tool-exit-code``
+flags are CALLER ATTESTATIONS — claims about the tool that produced
+each ``--static`` output — not proof that a tool actually ran. Gate
+(M0) never executes tools itself, so the strongest honest binding
+available is implemented: the attested identity binds into the
+stage's ``tool_digest`` and the attested exit code is cross-checked
+against the parsed output (a contradiction is the stage's error).
+What that binding honestly does NOT prove: a dishonest caller can
+fabricate a consistent (version, executable, exit code, output)
+quadruple, because Gate never observed the execution. Genuine
+execution attestation — Gate running the tool itself, or signed
+attestation records — is M1 scope and explicitly deferred; nothing in
+this module or its report claims execution was verified. The same
+boundary applies to the report's unsigned ``evidence_digest`` (see
+``gate_core.report``): it is an integrity digest, not a signature.
 
 Out of M0 scope (documented decision): running the tools, capturing
 exit codes/stderr (the caller supplies ``tool=path`` files; the adapter
@@ -172,13 +202,14 @@ from gate_core.verdict import render_verdict, verdict_evidence_digest
 DEFAULT_REPORT: str = "gate-report.json"
 
 #: Names this module exports for its tested surface. ``_read_bounded``,
-#: ``_read_evidence`` and ``_EvidenceTooLargeError`` carry a leading
+#: ``_read_evidence``, ``_EvidenceTooLargeError`` and
+#: ``_EvidenceMutatedError`` carry a leading
 #: underscore (internal helpers, never part of the CLI's public
 #: promise) yet ARE part of the module's tested API: the test suite
 #: pins them by these exact names. Declaring them in ``__all__`` keeps
 #: pyright's reportPrivateUsage honest for every OTHER private name
 #: while recognising these as deliberate exports.
-__all__ = ["_EvidenceTooLargeError", "_read_bounded", "_read_evidence"]
+__all__ = ["_EvidenceMutatedError", "_EvidenceTooLargeError", "_read_bounded", "_read_evidence"]
 
 #: Bounded read cap for static-analysis evidence files (bytes). The
 #: adapter deliberately carries no raw byte-size limit (its entry-count
@@ -353,7 +384,10 @@ def parse_arguments(argv: list[str]) -> _Arguments:
       exit code is cross-checked against the parsed output (a
       contradiction is the stage's error, never a silent pass). The
       attested tool must have a ``--static`` spec; values are stripped;
-      a non-integer exit code is rejected.
+      a non-integer exit code is rejected. These are caller
+      attestations, not proof of execution — see the module's
+      "Attestation trust boundary" section for the exact trust
+      boundary and the M1 deferral of genuine execution attestation.
     - ``--report PATH``: path for the JSON run report, default
       ``gate-report.json`` in the current directory. The path must not
       contain ``..`` segments, a NUL byte, or a symlinked component
@@ -465,6 +499,29 @@ class _EvidencePathError(OSError):
     """
 
 
+class _EvidenceMutatedError(OSError):
+    """An evidence file that changed identity or content mid-read (fail closed).
+
+    Round-4 review hardening (note 4): an evidence file that is REPLACED
+    between the pre-open check and the open (the run would read a
+    different inode than it validated), or that changes SIZE under the
+    bounded read (deleted, truncated or appended mid-read — the read
+    returns a prefix that would otherwise parse as clean, complete
+    evidence), is a controlled error: the stage's ``error`` outcome,
+    never a truncated-but-clean pass. A subtype of ``OSError`` so the
+    existing error mapping catches it like any unreadable evidence.
+
+    Honest boundary (documented, not silently narrower): a file that is
+    unlinked AFTER the open but before/during the read still reads its
+    complete pre-unlink content through the open descriptor — that read
+    is internally consistent, so it is accepted; what this class catches
+    is every detectable swap and size change.
+    """
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"evidence file {path!r} mutated during the read: {reason}")
+
+
 def _read_bounded(
     read: Callable[[int], bytes],
     *,
@@ -521,6 +578,17 @@ def _read_evidence(path: str, *, max_bytes: int) -> bytes:
     for a FIFO between the check and the open cannot hang the run
     either. A final-component symlink to a regular file remains
     legitimate evidence.
+
+    Round-4 review hardening (note 4, deletion and swap detection): the
+    file the run OPENS must be the file it CHECKED (same device and
+    inode — a replacement between the path check and the open raises
+    ``_EvidenceMutatedError``), and a regular file at or under the cap
+    must read back exactly its size — fewer bytes (deleted or truncated
+    mid-read) or more (appended) means the evidence changed under the
+    read, which is the same controlled error, never a silently
+    truncated-but-clean read. A file unlinked after the open still
+    reads its complete pre-unlink content through the descriptor; that
+    read is internally consistent and accepted (the honest boundary).
     """
     if "\x00" in path:
         raise _EvidencePathError(f"evidence path contains a NUL byte: {path!r}")
@@ -533,11 +601,18 @@ def _read_evidence(path: str, *, max_bytes: int) -> bytes:
     handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     stream: Any = None
     try:
-        if not stat.S_ISREG(os.fstat(handle).st_mode):
+        handle_info = os.fstat(handle)
+        if not stat.S_ISREG(handle_info.st_mode):
             raise _EvidencePathError(f"evidence path is not a regular file: {path}")
+        # Round-4 (note 4): the open must land on the inode that was
+        # checked — a swap between the stat and the open is a mutation.
+        if (handle_info.st_dev, handle_info.st_ino) != (info.st_dev, info.st_ino):
+            raise _EvidenceMutatedError(
+                path, "the file was replaced between the check and the open"
+            )
         stream = os.fdopen(handle, "rb")
         try:
-            return _read_bounded(
+            data = _read_bounded(
                 stream.read, max_bytes=max_bytes, chunk_size=_READ_CHUNK_BYTES, path=path
             )
         except _EvidenceTooLargeError as exc:
@@ -547,6 +622,16 @@ def _read_evidence(path: str, *, max_bytes: int) -> bytes:
             raise _EvidenceTooLargeError(
                 path=path, total_bytes=int(size), head_bytes=exc.head_bytes
             ) from exc
+        # Round-4 (note 4): a regular file at or under the cap must read
+        # back exactly its size — a short read (deletion/truncation
+        # mid-read) or a long read (appending mid-read) is a mutation.
+        expected = os.fstat(stream.fileno()).st_size
+        if expected <= max_bytes and len(data) != expected:
+            raise _EvidenceMutatedError(
+                path,
+                f"the file changed during the read: {len(data)} bytes read, {expected} expected",
+            )
+        return data
     finally:
         if stream is None:
             os.close(handle)
@@ -956,16 +1041,27 @@ def run_gate(
     except ValueError as exc:
         print(f"gate: error: the verdict evidence binding failed: {exc}", file=sys.stderr)
         return 2
-    run = build_report(
-        run_id=_iso_utc(started),
-        verdict=verdict,
-        stage_results=stages,
-        findings_by_stage=findings_by_stage,
-        integrity_events=events,
-    )
+    except TypeError as exc:
+        # Round-4 (note 6): a wiring bug is a fail-closed stop, not a
+        # traceback — the run ends needs_human with a stderr diagnostic.
+        print(f"gate: error: the verdict could not be rendered: {exc}", file=sys.stderr)
+        return 2
+    try:
+        run = build_report(
+            run_id=_iso_utc(started),
+            verdict=verdict,
+            stage_results=stages,
+            findings_by_stage=findings_by_stage,
+            integrity_events=events,
+        )
+    except (ValueError, TypeError) as exc:
+        # Round-4 (note 6): same containment for the report build — a
+        # controlled exit 2, never a traceback.
+        print(f"gate: error: the report could not be built: {exc}", file=sys.stderr)
+        return 2
     try:
         dump_report(run, report_path)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
         return 2
     if stdout:
