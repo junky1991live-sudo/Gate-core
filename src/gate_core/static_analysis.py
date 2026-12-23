@@ -156,7 +156,7 @@ Events
 One ``IntegrityEvent`` (``event_class="hard"``) per finding with kind
 ``"finding"``, plus one per duplicated fingerprint with kind
 ``duplicate_finding``. Their ``evidence_hash`` is sha256 over
-``"<rule_id>\\n<path>\\n<message>"`` (``"...duplicate"`` for the
+``"<rule_id>\n<path>\n<message>"`` (``"...duplicate"`` for the
 duplicate variant).
 
 StageResult
