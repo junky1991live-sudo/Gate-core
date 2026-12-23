@@ -188,6 +188,24 @@ realistic ruff JSON on this repo is ~200 entries) and configurable via
 ``StaticAnalysisConfig.max_findings``. A raw byte-size limit is out of
 M0 scope: the entry-count limit bounds the work done per output.
 
+Attestation trust boundary (round-4 review hardening, note 8)
+----------------------------------------------------------------
+``tool_version`` / ``tool_executable`` / ``tool_exit_code`` are CALLER
+ATTESTATIONS — claims about the tool that produced the output — not
+proof that a tool actually ran: this adapter never invokes tools
+(callers run them and pass the captured stdout). The strongest honest
+binding available is implemented: the attested identity binds into
+``tool_digest`` (two builds of the same tool name with different
+attested versions/executables never share a digest) and the attested
+exit code is cross-checked against the parsed output — an INTERNALLY
+inconsistent quadruple fails closed. The residual trust boundary,
+stated plainly: a dishonest caller can fabricate a fully consistent
+(version, executable, exit code, output) quadruple, because no
+execution was observed by Gate. Genuine execution attestation (Gate
+running the tools itself, or signed attestation records) is M1 scope
+and deferred — no doc, digest or report in this project claims the
+execution was verified.
+
 Out of M0 scope (documented decision): running the tools, capture of
 exit codes/stderr, baseline persistence, config files, sarif/other
 formats, text (non-JSON) output of the three tools, and any tool
@@ -854,6 +872,10 @@ def tool_identity_digest(
     versions or executables never share a digest; recomputing the
     helper over the same attestations verifies it. Blank or
     non-printable attestations fail closed.
+
+    The attestations are CALLER CLAIMS about what ran, not proof of
+    execution — see the module's "Attestation trust boundary" section
+    (round-4, note 8) for the exact boundary and the M1 deferral.
     """
     if tool not in TOOL_IDS:
         raise StaticAnalysisParseError(f"unknown tool: {tool!r}")
@@ -969,11 +991,12 @@ def run_static_analysis(
     normalised per tool and a mismatch fails closed; ``repo_root`` (an
     absolute POSIX path) relativises absolute tool paths inside it,
     keeping host paths out of findings, reports and verdicts;
-    ``tool_version`` and ``tool_executable`` attest the identity of
-    what actually ran and bind it into ``tool_digest``. Raises
-    ``StaticAnalysisParseError`` on malformed or inconsistent input;
-    the Session 5 CLI (``gate_core.cli``) maps that to a
-    ``StageResult`` with outcome ``error``.
+    ``tool_version`` and ``tool_executable`` are the caller's identity
+    attestations — claims, not proof of execution — and bind into
+    ``tool_digest`` (see the module's "Attestation trust boundary"
+    section). Raises ``StaticAnalysisParseError`` on malformed or
+    inconsistent input; the Session 5 CLI (``gate_core.cli``) maps that
+    to a ``StageResult`` with outcome ``error``.
     """
     if tool not in TOOL_IDS:
         raise StaticAnalysisParseError(f"unknown tool: {tool!r}")
