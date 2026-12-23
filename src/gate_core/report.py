@@ -116,10 +116,10 @@ class _ReadOnlyMapping(Mapping[str, _FindingsValue]):
     subclass can be mutated straight through the C level with
     ``dict.__setitem__``/``dict.update``/``dict.clear`` and
     ``mapping.__init__``, past every overridden mutator. As a plain
-    ``Mapping`` implementation each of those raises ``TypeError``
+    "Mapping" implementation each of those raises ``TypeError``
     (the descriptor requires a real ``dict``), ``__init__`` refuses
     re-initialisation, and reads, plain-dict equality,
-    ``copy.deepcopy`` (via ``__reduce__``) and serialisation (via the
+    "copy.deepcopy" (via ``__reduce__``) and serialisation (via the
     field serializer, which unwraps to a plain dict) all keep working.
     """
 
@@ -308,9 +308,9 @@ class _ValidatedModel(BaseModel):
 class RunReport(_ValidatedModel):
     """Complete evidence record for one Gate run.
 
-    The ``mode="before"`` validator enforces contract types with
-    ``TypeError``: pydantic would otherwise wrap a wrong type into
-    ``ValidationError`` (a ``ValueError``), and type confusion is a type
+    The ``mode="before"" validator enforces contract types with
+    "TypeError": pydantic would otherwise wrap a wrong type into
+    "ValidationError" (a ``ValueError``), and type confusion is a type
     error, not a value error — the tests pin this, matching the verdict
     engine's documented error taxonomy.
 
@@ -339,7 +339,7 @@ class RunReport(_ValidatedModel):
     def _check_stage_entries(cls, value: object) -> object:
         """Contract types for direct construction; arrays re-frozen for JSON.
 
-        Direct construction must pass contract instances (``TypeError`` on
+        Direct construction must pass contract instances ("TypeError" on
         anything else, as documented). The JSON reload path (round-2 review
         fix) hands this validator plain dicts in a materialised list —
         exactly what ``model_validate_json`` produces once a Python-mode
@@ -411,7 +411,7 @@ class RunReport(_ValidatedModel):
         """Orphan findings are bookkeeping corruption; exposure is read-only.
 
         Runs after field validation, so every stage result is a validated
-        ``StageResult`` — instances and JSON-loaded objects alike — and
+        "StageResult" — instances and JSON-loaded objects alike — and
         the orphan check sees the real attribution. The findings mapping
         is then wrapped read-only (round-2 review): no caller can add a
         ghost stage or strip findings past this invariant.
@@ -533,8 +533,8 @@ def build_report(
     a non-iterable ``stage_results``/``integrity_events``/findings value
     never surfaces CPython's bare "'int' object is not iterable", and a
     non-mapping ``findings_by_stage`` (a list, a string, a set, a bare
-    object) never reaches ``.items()`` as an ``AttributeError`` —
-    ``None`` stays the documented "no findings bundle" value.
+    object) never reaches ``.items()`` as an ``AttributeError" —
+    "None" stays the documented "no findings bundle" value.
 
     Round-3 review hardening: ``verdict`` must be the exact ``Verdict``
     contract (a subclass can lie), every findings key must be a string
@@ -542,7 +542,7 @@ def build_report(
     over the same evidence — is recomputed over the CALLER'S objects
     (not the snapshot): a findings mapping that presents one view to
     the snapshot and another to the digest cannot smuggle a second view
-    into the report, and any mismatch raises ``ValueError`` (fail
+    into the report, and any mismatch raises "ValueError" (fail
     closed, exactly like ``render_verdict``'s own binding check).
     """
     if type(verdict) is not Verdict:
