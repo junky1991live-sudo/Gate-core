@@ -71,9 +71,12 @@ END: datetime = START + timedelta(minutes=1)
 # Round-7 (owner notes 1/2/5) retuned them once more (the ten new
 # disabled-test spellings, the consolidated dotted-decorator rule, the
 # mark-object false-positive removals, and the fmt:skip/isort/yapf
-# suppression families), so the literal moved with it.
+# suppression families), so the literal moved with it; round-8 (Claude
+# H1/H2/M1/L2/L3) retuned them again (the alias-tracking rules, the
+# exact disabling-name set, the marks=/string-hook rules and the
+# isort/yapf disabling-directive split), so the literal moves with it.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:2f79528d87f9bb4a03fb6eac77300b5b9f1cf871df98d7f88a7659d36c8a58f6"
+    "sha256:12be045951df5e05345ea2dc41b06bd9907774cb14822037cb797acf8f7b2bfe"
 )
 FILE_CLASSES: set[str] = {
     "policy",

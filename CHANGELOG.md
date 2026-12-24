@@ -50,6 +50,25 @@ kept green throughout.
   pyproject classifiers and keywords, this changelog, and the
   repo-local mutation-sensitivity tests for the gate's own rules.
 
+### Changed (round 8)
+
+- The disabling-marker inventory tracks aliases: a disabling mark
+  referenced through any dotted chain (`pytestmark = m.skip`,
+  `d = m.skip`, the inline `@getattr(pytest, 'mark').skip`) blocks,
+  while importing or binding the mark object stays clean; the
+  disabling names are exact (`skip`, `skipIf`, `skipUnless`,
+  `skipif`, `xfail`, `expectedFailure`), so skip-prefixed legitimate
+  names are not flagged; `pytest.param(marks=…)` and string-form hook
+  injections block; the marker emission is per occurrence (two marks
+  on one line — two findings).
+- The isort/yapf suppression families match disabling directives only
+  (`# isort:on`, `# isort:split`, `#yapf:enable` raise nothing).
+- `RunReport.model_json_schema(mode='serialization')` returns the
+  full schema again (an `Any` serializer return annotation had
+  collapsed it to `{}`); the wrap serializer keeps its tamper refusal.
+- `py.typed` ships in the wheel (PEP 561), backing the
+  `Typing :: Typed` classifier.
+
 ### Changed
 
 - The verdict's evidence digest is timestamp-free (identical evidence

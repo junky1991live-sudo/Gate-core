@@ -432,8 +432,13 @@ class TestAssertionWeakening:
         finding = next(f for f in result.findings if f.rule_id == "GATE-DG-009")
         assert finding.severity == "high"
         assert finding.path == "tests/test_gate2.py"
+        # Round-8 (M1) alignment: the markers emission is per
+        # occurrence — one added marker line yields one finding whose
+        # message names the added-line ordinal and the matched
+        # fragment.
         assert finding.message == (
             "test surface weakened (disabling marker added): tests/test_gate2.py"
+            ": added line 1: pytestmark = pytest.mark.skip"
         )
 
     def test_rename_with_assertion_removal_names_assertions(self) -> None:

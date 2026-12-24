@@ -208,6 +208,25 @@ not line-level; severity is ``critical`` for secret-like paths and
   (decorators, calls, assignments, hook injections and fetches naming
   a disabling name) signal, and the round-6 CLI scenarios
   (``@mark.skip`` and friends) still block.
+  Round-8 review hardening (Claude H1/H2/M1/L2/L3) tracks the ALIAS
+  surface and sharpens the names: a disabling mark referenced through
+  any dotted chain signals (``pytestmark = m.skip`` /
+  ``pytestmark = [m.xfail]``, ``d = m.skip`` then ``@d``, the inline
+  ``@getattr(pytest, 'mark').skip`` decorator, ``g =
+  getattr(pytest, 'mark')`` with ``pytestmark = g.skip``, and the
+  ``marks=pytest.mark.skip`` / ``marks=pytest.mark.xfail`` arguments
+  to ``pytest.param``); the string-form hook injections
+  (``request.node.add_marker('xfail')``, ``request.applymarker('skip')``)
+  signal; ``__test__: bool = False`` (the annotated form) and
+  ``tc.skipTest(...)`` with any receiver signal; and a line carrying
+  TWO weakening marks produces TWO findings — one per occurrence, each
+  naming its added line and fragment (both are detected). The
+  disabling names are EXACT everywhere (``skip``, ``skipIf``,
+  ``skipUnless``, ``skipif``, ``xfail``, ``expectedFailure``), so a
+  ``skip*``-prefixed legitimate name (``@app.skip_auth_for_health``)
+  is not flagged; and the isort/yapf suppression families match their
+  DISABLING directives only — re-enable comments (``# isort:on``,
+  ``# isort: split``, ``#yapf:enable``) raise nothing.
   Deleting or quietly weakening tests is exactly how an agent erodes
   the gate, so none of it may pass as an ordinary change. Files under
   a tests directory that are not test-named (``tests/core.py``) stay
@@ -573,22 +592,49 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # line-matching-detectable; the inventory covers every spelling the
 # review evidence reproduced, and the config digest binds the rule
 # tables so any future retune changes it.
+# Round-8 (Claude H1/H2/M1/L2): the disabling-NAME set is now EXACT
+# (``skip``, ``skipIf``, ``skipUnless``, ``skipif``, ``xfail``,
+# ``expectedFailure``) everywhere — a ``skip*``-prefixed legitimate
+# name (``@app.skip_auth_for_health``) is NOT a disabling spelling
+# (L2) — and the alias surface is tracked: a disabling mark referenced
+# through ANY dotted chain (``m.skip``, ``g.skip``, ``d = m.skip``,
+# ``pytestmark = [m.xfail]``) signals, because the alias itself is
+# what round 8 reproduced as still passing the real CLI. Importing or
+# binding the mark OBJECT (``from pytest import mark``, ``mark =
+# pytest.mark``, ``getattr(pytest, 'mark')``) stays NOT weakening —
+# only the disabling USE flags (H1's both-directions requirement).
 _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     # pytestmark in ANY form — bare, annotated (``pytestmark: list =
     # [...]``), augmented (``+=``) or recomposed — naming a disabling
-    # mark anywhere on the assignment line.
+    # mark through ANY dotted chain (``pytest.mark.skip`` and the
+    # aliased ``m.skip``/``g.skip`` forms).
     re.compile(
         r"^\s*pytestmark\s*(?::[^=\n]+)?\s*\+?=\s*"
-        r".*\b(?:pytest\s*\.\s*)?mark\s*\.\s*(?:skip|skipif|xfail)\b"
+        r".*\b\w+\s*\.\s*(?:skip|skipIf|skipUnless|skipif|xfail)\b"
     ),
-    # Round-7 (note 1): a multiline pytestmark container's ITEM lines —
-    # a line that IS a bare disabling-mark reference
-    # (``pytest.mark.skip,`` / the aliased ``mark.skip,``); the
-    # disabling NAME is required, so ``mark.slow,`` (a legitimate
-    # custom marker) does not match.
-    re.compile(r"^\s*(?:pytest\s*\.\s*)?mark\s*\.\s*(?:skip|skipif|xfail)\b\s*,?\s*(?:#.*)?$"),
-    # Aliased marker assignment: ``skip = pytest.mark.skip`` then ``@skip``.
-    re.compile(r"^\s*\w+\s*=\s*(?:pytest\.)?mark\.(?:skip|skipif|xfail)\b"),
+    # Round-8 (H1/M1): a disabling-mark REFERENCE — one entry of a
+    # multiline ``pytestmark`` container or any dotted disabling
+    # reference. The rule is deliberately UNANCHORED so that TWO
+    # marks on one line (``pytest.mark.skip, pytest.mark.xfail,``)
+    # match TWICE (the emission reports one finding per occurrence —
+    # both are detected, M1); the disabling NAME is exact, so
+    # ``mark.slow,`` (a legitimate custom marker) does not match.
+    re.compile(r"(?:pytest\s*\.\s*)?\w+\s*\.\s*(?:skip|skipIf|skipUnless|skipif|xfail)\b"),
+    # Aliased marker assignment through ANY dotted chain —
+    # ``skip = pytest.mark.skip`` and the alias-to-alias forms
+    # ``d = m.skip`` / ``d = pytest.mark.skipif`` then ``@d``.
+    re.compile(r"^\s*\w+\s*=\s*(?:\w+\s*\.\s*)+(?:skip|skipIf|skipUnless|skipif|xfail)\b"),
+    # Round-8 (H2): the disabling mark handed to ``pytest.param`` via
+    # ``marks=`` — ``pytest.param(1, marks=pytest.mark.skip)`` and the
+    # aliased ``marks=m.skip``; a custom mark (``marks=pytest.mark.slow``)
+    # does not match.
+    re.compile(r"\bmarks\s*=\s*(?:\w+\s*\.\s*)*(?:skip|skipIf|skipUnless|skipif|xfail)\b"),
+    # Round-8 (H1): the INLINE getattr mark decorator —
+    # ``@getattr(pytest, 'mark').skip``. The quoted-name getattr rule
+    # below covers the fetch form (``@getattr(pytest.mark, 'skip')``).
+    re.compile(
+        r"^\s*@\s*get\s*attr\s*\([^)\n]*\)\s*\.\s*(?:skip|skipIf|skipUnless|skipif|xfail)\b"
+    ),
     # Round-6/round-7 (notes 1-2): every DOTTED disabling decorator in
     # one rule — ``@pytest.mark.skip``, the aliased mark forms
     # (``@mark.skip``, ``@m.skipif(True)``), unittest's own
@@ -597,32 +643,46 @@ _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     # (``@ut.skip``, ``@ut.expectedFailure``): two or more dotted
     # names with the LAST a disabling name. A legitimate mark use
     # (``@mark.parametrize``) does not end in a disabling name and is
-    # deliberately NOT flagged (round-7, note 2).
-    re.compile(r"^\s*@\s*\w+(?:\s*\.\s*\w+)*\s*\.\s*(?:skip\w*|xfail|expectedFailure)\b"),
+    # deliberately NOT flagged (round-7, note 2); the name is EXACT
+    # (round-8, L2), so ``@app.skip_auth_for_health`` does not match.
+    re.compile(
+        r"^\s*@\s*\w+(?:\s*\.\s*\w+)*\s*\.\s*"
+        r"(?:skip|skipIf|skipUnless|skipif|xfail|expectedFailure)\b"
+    ),
     # The bare disabling decorators — pytest's lowercase (``@skip``,
     # ``@skipif``, ``@xfail``) and unittest's camelCase (``@skipIf``,
     # ``@skipUnless``, ``@expectedFailure``).
     re.compile(r"^\s*@\s*(?:skip|skipif|skipIf|skipUnless|xfail|expectedFailure)\b"),
     # The bare unittest imports carrying the same decorators
-    # (``from unittest import skipIf``) — weakening-only imports.
-    re.compile(r"^\s*from\s+unittest\s+import\b[^\n]*\b(?:skip\w*|expectedFailure)\b"),
-    # Round-7 (note 1): the unittest instance skip call and every
-    # qualified SkipTest raise (``raise unittest.case.SkipTest`` and
-    # the bare imported form included).
-    re.compile(r"\b(?:self|cls)\s*\.\s*skipTest\s*\("),
+    # (``from unittest import skipIf``) — weakening-only imports; the
+    # names are EXACT (round-8, L2): ``skip_``-prefixed helpers do not
+    # match.
+    re.compile(
+        r"^\s*from\s+unittest\s+import\b[^\n]*\b(?:skip|skipIf|skipUnless|skipTest|expectedFailure)\b"
+    ),
+    # The unittest instance skip call — ANY receiver (round-8, M1:
+    # ``tc.skipTest(...)`` with a receiver that is not self/cls) — and
+    # every qualified SkipTest raise (``raise unittest.case.SkipTest``
+    # and the bare imported form included).
+    re.compile(r"\b\w+\s*\.\s*skipTest\s*\("),
     re.compile(r"\braise\s+(?:\w+\s*\.\s*)*SkipTest\b"),
-    # Round-7 (note 1): the request-hook marker injections — the
-    # disabling mark handed to a hook at runtime.
-    re.compile(r"\b(?:applymarker|add_marker)\s*\([^)\n]*\bmark\s*\.\s*(?:skip|skipif|xfail)\b"),
+    # The request-hook marker injections — the disabling mark handed
+    # to a hook at runtime, as a mark reference (round-7, note 1) or in
+    # the STRING form (round-8, H2: ``request.node.add_marker('xfail')``,
+    # ``request.applymarker('skip')``).
+    re.compile(
+        r"\b(?:applymarker|add_marker)\s*\([^)\n]*\bmark\s*\.\s*(?:skip|skipIf|skipUnless|skipif|xfail)\b"
+    ),
+    re.compile(r"\b(?:applymarker|add_marker)\s*\(\s*['\"](?:skip|skipif|xfail)['\"]"),
     # The detectable getattr fetches of a DISABLING name off
     # pytest/unittest (``skip``, ``SkipTest``, ``expectedFailure``…).
     # Fetching the mark OBJECT (``getattr(pytest, 'mark')``) is
     # deliberately NOT matched: the mark object has legitimate uses
     # (parametrize), and its disabling USE is caught by the decorator
-    # rules above (round-7, note 2).
+    # rules above (round-7, note 2). The names are EXACT (round-8, L2).
     re.compile(
         r"\bgetattr\s*\(\s*(?:pytest|unittest)\b[^)\n]*['\"]"
-        r"(?:skip\w*|xfail\w*|importorskip|expectedFailure|SkipTest)['\"]"
+        r"(?:skip|skipIf|skipUnless|skipif|xfail|importorskip|expectedFailure|SkipTest)['\"]"
     ),
     # The disabling call forms, imported or qualified — ``from pytest
     # import skip`` + a bare ``skip()`` included.
@@ -630,7 +690,10 @@ _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*from\s+pytest\s+import\b[^\n]*\b(?:skip|xfail|importorskip)\b"),
     re.compile(r"^\s*collect_ignore(?:_glob)?\s*="),
     re.compile(r"\bunittest\.SkipTest\b"),
-    re.compile(r"^\s*__test__\s*=\s*(?:False|0|None|''|\"\")\s*$"),
+    # ``__test__ = False`` and the ANNOTATED form
+    # (``__test__: bool = False`` — round-8, M1): the module-level
+    # switch that stops pytest collecting the module at all.
+    re.compile(r"^\s*__test__\s*(?::[^=\n]+)?\s*=\s*(?:False|0|None|''|\"\")\s*$"),
     re.compile(r"^\s*sys\.exit\s*\("),
     re.compile(r"^\s*os\._exit\s*\("),
     re.compile(r"^\s*raise\s+SystemExit\b"),
@@ -688,7 +751,7 @@ _COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignor
 # mode downgrade that hides strict errors). Round-6 (note 10) adds the
 # families the review reproduced as invisible: pylint (``# pylint:
 # disable=all`` / any ``pylint:`` directive with an argument), coverage
-# pragrams (``# pragma: no cover`` / ``no branch``) and the formatter
+# pragmas (``# pragma: no cover`` / ``no branch``) and the formatter
 # off-switch (``# fmt: off``, ``# fmt:off`` — ``fmt: on``, the
 # re-enable, deliberately does not match). Round-7 (note 5) adds the
 # remaining formatter/import-tool spellings the review reproduced:
@@ -696,9 +759,19 @@ _COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignor
 # ``skip_file``, ``off``) and yapf's ``# yapf: disable``. One added
 # line carrying any of these is a visible finding plus a SOFT event (a
 # human decision point, never a hidden pass).
+#: Round-8 review hardening (Claude L3): the isort and yapf families
+#: are matched by their DISABLING directives only — ``# isort: skip``,
+#: ``# isort: skip_file``, ``# isort: off`` and ``# yapf: disable`` —
+#: because re-enable and neutral isort/yapf directives (``# isort:on``,
+#: ``# isort: split``, ``#yapf:enable``) are not suppressions and must
+#: not raise. One added line carrying a disabling directive is a
+#: visible finding plus a SOFT event (a human decision point, never a
+#: hidden pass).
 _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
-    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pragma|isort|yapf)\s*:\s*\S"
-    r"|noqa\b|nosec\b|fmt\s*:\s*(?:off|skip)\b)",
+    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pragma)\s*:\s*\S"
+    r"|noqa\b|nosec\b|fmt\s*:\s*(?:off|skip)\b"
+    r"|isort\s*:\s*(?:skip|skip_file|off)\b"
+    r"|yapf\s*:\s*disable\b)",
     re.IGNORECASE,
 )
 
@@ -1008,6 +1081,56 @@ def _has_test_weakening_marker(added_lines: tuple[str, ...]) -> bool:
     if any(marker.search(line) for line in added_lines for marker in _TEST_WEAKENING_MARKERS):
         return True
     return _has_empty_parametrize(added_lines) or _has_duplicate_test_definitions(added_lines)
+
+
+def _test_weakening_marker_findings(
+    *,
+    rule_id: str,
+    severity: _SignalSeverity,
+    path: str,
+    added_lines: tuple[str, ...],
+) -> list[Finding]:
+    """One finding per disabling-marker OCCURRENCE (round-8, M1).
+
+    A line carrying TWO weakening marks (``pytest.mark.skip,
+    pytest.mark.xfail,`` in a multiline pytestmark) must have BOTH
+    detected, so the emission reports every distinct occurrence —
+    one finding per matched span, with the added-line ordinal and the
+    matched fragment in the message. Overlapping spans (one rule
+    matching the whole statement, another matching the mark inside it)
+    are deduplicated to one finding per occurrence; the added-line
+    ordinal (1-based, position among the added lines) is reported as
+    ``line`` — the message names it explicitly, so it is never
+    mistaken for a file line number.
+    """
+    spans: list[tuple[int, int, int, str]] = []
+    for ordinal, line in enumerate(added_lines, start=1):
+        for marker in _TEST_WEAKENING_MARKERS:
+            for match in marker.finditer(line):
+                spans.append((ordinal, match.start(), match.end(), match.group()))
+    spans.sort(key=lambda span: (span[0], span[1], -span[2]))
+    findings: list[Finding] = []
+    kept_end: dict[int, int] = {}
+    for ordinal, start, end, fragment in spans:
+        if start < kept_end.get(ordinal, -1):
+            # Overlaps an already-reported occurrence on this line.
+            continue
+        kept_end[ordinal] = end
+        findings.append(
+            Finding(
+                fingerprint=f"{rule_id}:{path}:{ordinal}",
+                severity=severity,
+                status="new",
+                rule_id=rule_id,
+                path=path,
+                line=ordinal,
+                message=(
+                    f"test surface weakened (disabling marker added): {path}"
+                    f": added line {ordinal}: {fragment}"
+                ),
+            )
+        )
+    return findings
 
 
 def _has_empty_parametrize(added_lines: tuple[str, ...]) -> bool:
@@ -1909,7 +2032,12 @@ def _test_surface_signal(
       ``os._exit(0)``, ``raise SystemExit``, an empty parametrize
       list, a duplicate ``def test_*``, a ``pytestmark`` container) to an
       EXISTING test file: ``high`` (kind ``tests_weakened``) — the
-      file still exists, the tests just never run.
+      file still exists, the tests just never run. Round-8 (M1): the
+      marker emission is per OCCURRENCE — a line with two weakening
+      marks yields two findings (one per matched span, naming the
+      added-line ordinal and fragment); non-marker weakening (an
+      empty parametrize list, duplicate test names) keeps the single
+      file-level finding.
 
     Round-4 review hardening (note 5): the marker rule also covers
     a rename INSIDE the tests tree that adds a disabling marker
@@ -2062,7 +2190,26 @@ def run_diff_guard(
                 test_message = f"test surface weakened (lines removed): {test_path}"
             else:
                 test_message = f"test surface weakened (disabling marker added): {test_path}"
-            findings.append(_finding(test_rule_id, test_severity, test_path, test_message))
+            if test_reason == "markers":
+                # Round-8 (M1): one finding per disabling-marker
+                # OCCURRENCE — two marks on one line are BOTH detected,
+                # each with its added-line ordinal and fragment. When
+                # the weakening came from the non-marker detectors
+                # (an empty parametrize list or duplicate test names)
+                # there is no marker span and the single file-level
+                # finding stands.
+                marker_findings = _test_weakening_marker_findings(
+                    rule_id=test_rule_id,
+                    severity=test_severity,
+                    path=test_path,
+                    added_lines=change.added_lines,
+                )
+                if marker_findings:
+                    findings.extend(marker_findings)
+                else:
+                    findings.append(_finding(test_rule_id, test_severity, test_path, test_message))
+            else:
+                findings.append(_finding(test_rule_id, test_severity, test_path, test_message))
             events.append(
                 _event(
                     test_rule_id,

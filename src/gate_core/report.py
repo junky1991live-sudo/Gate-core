@@ -26,8 +26,10 @@ RunReport invariants
 - ``integrity_events`` is a tuple of contract ``IntegrityEvent`` objects.
 - ``verdict`` is a contract ``Verdict``; ``run_id`` is a non-empty
   string (the CLI injects a UTC ISO-8601 timestamp); ``schema_version``
-  is the pinned literal ``gate-report/2`` (round-5: the schema gained
-  the stored ``required_stages`` set — see below); ``required_stages``
+  is the pinned literal ``gate-report/3`` (round-5 added the stored
+  ``required_stages`` set; round-7 versioned the round-6
+  ``run_binding_digest`` shape change off the ambiguous ``/2`` label —
+  see below); ``required_stages``
   is the run's required set in its canonical (sorted, deduplicated)
   form, so a reload can re-render the verdict instead of guessing
   requiredness; ``run_binding_digest`` (round-6, notes 2/7) is the
@@ -900,7 +902,7 @@ class RunReport(_ValidatedModel):
         return super().model_dump_json(**kwargs)
 
     @model_serializer(mode="wrap")
-    def _verified_serialisation(self, handler: Callable[[Any], Any]) -> Any:
+    def _verified_serialisation(self, handler: Callable[[Any], Any]):
         """Every core-schema serialisation path re-verifies (round-7, note 3).
 
         ``model_dump``/``model_dump_json`` re-verified since round 6, but
@@ -911,6 +913,16 @@ class RunReport(_ValidatedModel):
         serializer sits inside the core schema itself, so every one of
         those paths re-verifies (evidence digest, run binding digest,
         verdict re-render) before producing a single byte.
+
+        Round-8 (M2): the function deliberately carries NO return type
+        annotation. pydantic builds the model's serialization JSON
+        schema from the serializer's return type — an ``Any``/``object``
+        annotation collapsed ``model_json_schema(mode='serialization')``
+        to ``{}`` (the round-7 regression) — and with the return type
+        left undefined pydantic falls back to the model's own FULL
+        schema (properties, required, title), which the round-8 suite
+        pins against the validation schema. The tamper refusal itself
+        is unaffected: it runs inside this body at serialisation time.
         """
 
         _verify_serialisable(self)
