@@ -28,12 +28,22 @@ jobs:
       - run: uv run pyright
 
   test:
+    # Round-7 (DeepSeek note 9): the supported Python versions are
+    # matrixed; the floor matches pyproject's requires-python (>=3.11).
+    # Round-7 (DeepSeek note 16): coverage is enforced with a threshold
+    # (--cov-fail-under) so a coverage regression fails the build; the
+    # threshold sits below the measured level on purpose (a floor, not
+    # a pin — the measured level at round-7 is 94%).
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: uv sync
-      - run: uv run pytest
+      - run: uv sync --python ${{ matrix.python-version }}
+      - run: uv run pytest --cov=src/gate_core --cov-fail-under=90 --cov-report=term-missing
 
   security:
     runs-on: ubuntu-latest
