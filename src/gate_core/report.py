@@ -142,7 +142,7 @@ import hashlib
 import json
 import os
 import stat
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, Self, TypeVar, cast
@@ -153,22 +153,35 @@ from pydantic import (
     Field,
     field_serializer,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 from gate_core.verdict import Verdict, render_verdict, verdict_evidence_digest
 
-SchemaVersion = Literal["gate-report/2"]
+SchemaVersion = Literal["gate-report/3"]
 
 #: Pinned report schema identifier. Bump on any breaking shape change.
 #: Round-5 review hardening (A4) bumped ``gate-report/1`` → ``/2``: the
 #: report now STORES the run's required-stage set (``required_stages``)
 #: so a reload can re-render the verdict from the report's own evidence
-#: instead of guessing the requiredness. A ``gate-report/1`` document
+#: instead of guessing requiredness. A ``gate-report/1`` document
 #: cannot carry that binding, so it is rejected on reload (fail closed)
 #: rather than silently accepted with an unverifiable verdict.
-SCHEMA_VERSION: SchemaVersion = "gate-report/2"
+#: Round-7 review hardening (owner note 6) bumped ``/2`` → ``/3``: the
+#: round-6 fix added ``run_binding_digest`` (the run-id + stage-timing
+#: binding) while the shape was still labelled ``gate-report/2``, so
+#: two different document shapes shared one label and round-5-era /2
+#: documents stopped reloading with a generic truncation message. The
+#: /3 label names exactly the current shape (both digests required on
+#: reload); a ``gate-report/2`` document of either era is rejected with
+#: a clear legacy-schema error that names the change and the rebuild
+#: path — there is deliberately NO in-place migration, because a
+#: document missing ``run_binding_digest`` is indistinguishable from a
+#: truncated current-shape document (fail closed, no silent breakage
+#: under one label).
+SCHEMA_VERSION: SchemaVersion = "gate-report/3"
 
 _FindingsValue = TypeVar("_FindingsValue")
 
@@ -412,10 +425,21 @@ class _ValidatedModel(BaseModel):
         again. Without ``update``, the already-validated frozen value is
         its own copy; ``deep`` only deep-copies the nested mutable
         containers (revalidation reconstructs them anyway).
+
+        Round-7 review hardening (owner note 4): the BASE is verified
+        against its own bindings BEFORE any rebuild — a report whose
+        in-memory state was tampered with after the build (swapped
+        stage results, edited evidence hashes, forged digest, edited
+        run id or verdict — the ``object.__setattr__`` path past the
+        read-only wrappers) is refused instead of being re-blessed
+        with freshly derived digests over the tampered content. A copy
+        of an honest report with a legitimate update still rebuilds
+        through full validation (pinned by test).
         """
         if not update and not deep:
             return self
         base = copy.deepcopy(self) if deep else self
+        _verify_serialisable(cast("RunReport", base))
         if not update:
             return base
         merged: dict[str, Any] = {name: getattr(base, name) for name in type(base).model_fields}
@@ -503,9 +527,18 @@ class RunReport(_ValidatedModel):
         hardening (owner notes 2/7): the reload equally REQUIRES an
         explicit non-empty ``run_binding_digest`` — a document that
         lost its run binding was truncated or edited the same way.
-        Duplicate JSON keys at any depth raise before validation (the
-        base class pre-parse), and the model validators then re-verify
-        both digests and re-render the verdict binding.
+        Round-7 hardening (owner note 6): the SCHEMA is checked FIRST
+        and a legacy or unknown label is rejected with a clear error
+        naming the change and the rebuild path — round 6 changed the
+        document shape (``run_binding_digest``) while the shape was
+        still labelled ``gate-report/2``, so round-5-era /2 documents
+        failed with a generic truncation message; under ``/3`` the
+        legacy label is itself the named error, and there is no
+        in-place migration (a missing binding is indistinguishable
+        from a truncated document). Duplicate JSON keys at any depth
+        raise before validation (the base class pre-parse), and the
+        model validators then re-verify both digests and re-render
+        the verdict binding.
         """
         try:
             parsed: Any = json.loads(json_data, object_pairs_hook=_reject_duplicate_keys)
@@ -518,6 +551,17 @@ class RunReport(_ValidatedModel):
             msg = "a gate report document must be a JSON object"
             raise ValueError(msg)
         document = cast("dict[str, Any]", parsed)
+        schema: object = document.get("schema_version")
+        if schema != SCHEMA_VERSION:
+            msg = (
+                f"legacy or unknown report schema {schema!r}: the current schema is "
+                f"{SCHEMA_VERSION!r} — round-6 changed the document shape "
+                "(run_binding_digest) while it was still labelled 'gate-report/2', "
+                "so a gate-report/2 document may be either shape and is not "
+                "migrated in place; rebuild the report from its evidence with the "
+                "current code"
+            )
+            raise ValueError(msg)
         digest: object = document.get("evidence_digest")
         if not isinstance(digest, str) or not digest:
             msg = (
@@ -854,6 +898,35 @@ class RunReport(_ValidatedModel):
         """
         _verify_serialisable(self)
         return super().model_dump_json(**kwargs)
+
+    @model_serializer(mode="wrap")
+    def _verified_serialisation(self, handler: Callable[[Any], Any]) -> Any:
+        """Every core-schema serialisation path re-verifies (round-7, note 3).
+
+        ``model_dump``/``model_dump_json`` re-verified since round 6, but
+        the pydantic CORE-schema serialisers bypassed them: a
+        ``TypeAdapter(RunReport)`` dump, ``pydantic_core.to_json``, and a
+        PARENT model embedding the report each emitted a tampered
+        document straight from ``__dict__``. The wrap-mode model
+        serializer sits inside the core schema itself, so every one of
+        those paths re-verifies (evidence digest, run binding digest,
+        verdict re-render) before producing a single byte.
+        """
+
+        _verify_serialisable(self)
+        return handler(self)
+
+    def __iter__(self) -> Iterator[tuple[str, Any]]:  # type: ignore[override]
+        """``dict(report)`` re-verifies too (round-7, note 3).
+
+        pydantic's ``__iter__`` yields the field pairs straight from
+        ``__dict__``, so ``dict(tampered_report)`` produced the stale
+        document without any check. The override runs the same
+        re-verification first; the honest document is unchanged.
+        """
+
+        _verify_serialisable(self)
+        return super().__iter__()
 
 
 def _check_required_stage_name(index: int, value: object) -> None:

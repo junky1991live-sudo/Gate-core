@@ -68,8 +68,12 @@ END: datetime = START + timedelta(minutes=1)
 # (owner notes 1/10) retuned them again (the aliased-import weakening
 # markers, the bare disabling decorators, the getattr fetches, and the
 # pylint/pragma/fmt suppression families), so the literal moved again.
+# Round-7 (owner notes 1/2/5) retuned them once more (the ten new
+# disabled-test spellings, the consolidated dotted-decorator rule, the
+# mark-object false-positive removals, and the fmt:skip/isort/yapf
+# suppression families), so the literal moved with it.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:5a5a270397aa3a7bc18dec9de4b3c186e4d2362d7b52c226e6ab4027fa995057"
+    "sha256:2f79528d87f9bb4a03fb6eac77300b5b9f1cf871df98d7f88a7659d36c8a58f6"
 )
 FILE_CLASSES: set[str] = {
     "policy",

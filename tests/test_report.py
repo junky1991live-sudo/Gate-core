@@ -145,7 +145,7 @@ class TestRunReportModel:
             )
 
     def test_schema_version_is_pinned_literal(self) -> None:
-        assert report.SCHEMA_VERSION == "gate-report/2"
+        assert report.SCHEMA_VERSION == "gate-report/3"
 
     def test_run_report_rejects_non_stage_result_entries(self) -> None:
         with pytest.raises(TypeError):
@@ -307,7 +307,7 @@ class TestReportJson:
         )
         text = report.report_json(run)
         parsed = json.loads(text)
-        assert parsed["schema_version"] == "gate-report/2"
+        assert parsed["schema_version"] == "gate-report/3"
         assert parsed["run_id"] == UTC_RUN_ID
         assert parsed["verdict"]["decision"] == "pass"
         assert parsed["verdict"]["summary"]["total_stages"] == 1
@@ -752,10 +752,13 @@ class TestRound2ReportJsonReload:
             report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))
 
     def test_wrong_schema_version_is_rejected(self) -> None:
+        # Round-7 (note 6) alignment: a foreign schema label is the
+        # clear legacy-schema ValueError naming the current schema and
+        # the rebuild path, not pydantic's ValidationError.
         def mutate(document: Any) -> None:
             document["schema_version"] = "gate-report/1"
 
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError, match="gate-report/3"):
             report.RunReport.model_validate_json(self._tampered(self._full_run(), mutate))
 
     def test_tampered_stage_name_breaking_attribution_is_rejected(self) -> None:

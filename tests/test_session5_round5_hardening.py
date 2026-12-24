@@ -335,7 +335,7 @@ class TestReloadFailClosed:
     """A tampered or truncated reload must never validate."""
 
     def test_schema_version_is_gate_report_2(self) -> None:
-        assert SCHEMA_VERSION == "gate-report/2"
+        assert SCHEMA_VERSION == "gate-report/3"
 
     def test_report_carries_required_stages(self) -> None:
         run = make_run()
@@ -358,10 +358,13 @@ class TestReloadFailClosed:
             RunReport.model_validate_json(json.dumps(payload))
 
     def test_reload_stale_schema_is_rejected(self) -> None:
+        # Round-7 (note 6) alignment: a stale schema label is the clear
+        # legacy-schema ValueError (naming the current schema and the
+        # rebuild path), not pydantic's ValidationError.
         text = report_json(make_run())
         payload = json.loads(text)
         payload["schema_version"] = "gate-report/1"
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError, match="gate-report/3"):
             RunReport.model_validate_json(json.dumps(payload))
 
     def test_duplicate_top_level_key_is_rejected(self) -> None:

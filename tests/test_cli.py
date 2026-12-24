@@ -890,9 +890,13 @@ class TestRound2EvidencePathHardening:
         assert document["stage_results"][0]["outcome"] == "error"
 
     def test_nul_in_static_path_maps_to_error_stage(self, tmp_path: Any) -> None:
+        # The NUL-bearing path is precomputed outside the f-string:
+        # PEP 701 (backslashes inside f-string expressions) is 3.12-only
+        # and this suite must collect under 3.11 too (round-7, note 9).
+        bad_static = tmp_path / "bad\x00name.json"
         outcome = cli.run_gate(
             diff_path=write(tmp_path, "d.diff", clean_diff()),
-            static_paths=(f"ruff={tmp_path / 'bad\x00name.json'}",),
+            static_paths=(f"ruff={bad_static}",),
             report_path=str(tmp_path / "r.json"),
             now=FIXED_NOW,
         )

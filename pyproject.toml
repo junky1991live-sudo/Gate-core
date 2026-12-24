@@ -3,7 +3,32 @@ name = "gate-core"
 version = "0.1.0"
 description = "Gate: an evidence-first verification gate for AI coding agents (M0: local CLI, contracts)."
 readme = "README.md"
-requires-python = ">=3.12"
+# Round-7 (DeepSeek note 9): 3.11 and 3.12 are the supported and
+# CI-matrixed versions; the code is linted for the py311 target so no
+# 3.12-only syntax (PEP 701 f-strings included) can land.
+requires-python = ">=3.11"
+keywords = [
+    "verification",
+    "evidence",
+    "code-review",
+    "ci",
+    "quality-gate",
+    "ai-agents",
+]
+# Round-7 (DeepSeek note 13). No license classifier: the repository
+# carries no LICENSE file yet — the license choice is an owner decision
+# (reported separately, not claimed).
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
 # Exact version pins plus a committed uv.lock keep CI installs
 # reproducible. Dependabot (uv ecosystem) proposes weekly updates.
 dependencies = [
@@ -13,10 +38,12 @@ dependencies = [
 [dependency-groups]
 dev = [
     "bandit==1.9.4",
+    "coverage==7.18.0",
     "hypothesis==6.174.1",
     "pre-commit==4.7.0",
     "pyright==1.1.414",
     "pytest==9.2.0",
+    "pytest-cov==7.0.0",
     "ruff==0.17.7",
 ]
 
@@ -32,7 +59,7 @@ packages = ["src/gate_core"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "N", "UP", "B", "C4", "SIM", "S", "RUF"]
@@ -43,6 +70,15 @@ select = ["E", "W", "F", "I", "N", "UP", "B", "C4", "SIM", "S", "RUF"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+
+[tool.coverage.run]
+# Round-7 (DeepSeek note 16): the coverage sources for the CI
+# threshold (--cov-fail-under is set in the CI invocation).
+source = ["src/gate_core"]
+
+[tool.coverage.report]
+# Show the missed lines so a threshold failure is actionable.
+show_missing = true
 
 [tool.pyright]
 include = ["src", "tests"]

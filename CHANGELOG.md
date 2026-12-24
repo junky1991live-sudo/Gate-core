@@ -1,0 +1,79 @@
+# Changelog
+
+All notable changes to Gate are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/) with one section per
+session; the project remains at version 0.1.0 during M0 (no releases
+are published yet — the upstream owner decides when to tag).
+
+## [Session 5] — 2026-12-24 (M0: CLI + report, review rounds 1-7)
+
+Sessions 1-4 (contracts, Diff Guard, the static-analysis adapter, the
+verdict engine) landed earlier on this branch; Session 5 adds the CLI
+and the run report, then seven consolidated cross-model/owner review
+rounds of hardening. Each round was fixed tests-first (RED counts
+recorded verbatim in NOW.md and the session's final report) with the
+five gates (pytest, ruff check, ruff format, pyright strict, bandit)
+kept green throughout.
+
+### Added
+
+- CLI (`gate`): `--diff`, `--static tool=path`, `--report`,
+  `--stdout`, `--require-static`, `--tool-version`,
+  `--tool-exit-code`, `--repo-root`; injected clock (naive clocks
+  rejected, normalised to UTC once), bounded evidence reads,
+  `O_NOFOLLOW` component walks, per-stage real UTC timestamps,
+  contained errors (exit 2, never a traceback).
+- Run report: frozen `RunReport` (schema `gate-report/3`), the
+  deterministic compact JSON serialisation (`report_json`,
+  `dump_report` with atomic `0o600` writes), lossless strict reload
+  with duplicate-JSON-key rejection, verdict re-render binding, and
+  the two-digest integrity split — the timestamp-free
+  `evidence_digest` plus the `run_binding_digest` binding the run id
+  and stage timing.
+- Diff Guard rule inventory: protected-path, binary, oversized and
+  whole-diff signals; the suppression families (noqa, nosec, type,
+  mypy, pyright, ruff, flake8, pylint, pragma, `fmt: off`/`fmt: skip`,
+  isort, yapf) as soft events; the test-weakening inventory
+  (pytestmark in every container/annotation/augmentation, multiline
+  container items, the aliased mark import surface, bare and camelCase
+  disabling decorators, `@unittest.expectedFailure` and its aliases,
+  `self.skipTest`, qualified `SkipTest` raises, request-hook marker
+  injections, `getattr` fetches of disabling names, `__test__ = False`,
+  collection clearing, early returns, `os._exit`, empty parametrize);
+  assertion-removal visibility; test-evidence surfaces (`.test.js`,
+  snapshots, goldens, `tests/helpers.py`); `addopts` collection
+  narrowing.
+- CI: Python 3.11 and 3.12 matrix with a coverage threshold
+  (`--cov-fail-under=90`, measured 94%); gitleaks history scan;
+  lint/type/security jobs on exact dev pins.
+- Repo surfaces: README badges, the no-`gate.yaml` configuration note,
+  pyproject classifiers and keywords, this changelog, and the
+  repo-local mutation-sensitivity tests for the gate's own rules.
+
+### Changed
+
+- The verdict's evidence digest is timestamp-free (identical evidence
+  at different wall-clock times yields the identical digest and
+  verdict); the wall-clock surface is pinned separately by
+  `run_binding_digest`.
+- Every serialisation path re-verifies the report (`report_json`,
+  `model_dump`, `model_dump_json`, `TypeAdapter`, `pydantic_core.to_json`,
+  `dict()`, parent-model serialisation); `model_copy` verifies its base
+  first and refuses a tampered report instead of re-blessing it.
+- The report schema is `gate-report/3`; legacy `/2` documents are
+  rejected with a clear error naming the change and the rebuild path
+  (no in-place migration — a missing binding is indistinguishable from
+  a truncated document).
+- Legitimate pytest mark use (`from pytest import mark` +
+  `@mark.parametrize`, `mark = pytest.mark`) no longer signals; only
+  disabling spellings do (the round-6 over-blocking removed by
+  round-7).
+
+### Security / trust boundaries (unchanged, honestly documented)
+
+- Caller tool attestations remain claims, not proof of execution
+  (execution attestation is M1 scope).
+- Both report digests remain unkeyed integrity digests, not signatures
+  (signing is M1 scope).
+
+[Session 5]: https://github.com/junky1991live-sudo/Gate-core/compare/main...mememamaly-oss:Gate-core:feat/session-5-cli-report

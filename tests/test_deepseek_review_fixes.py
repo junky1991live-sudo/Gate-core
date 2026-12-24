@@ -299,7 +299,7 @@ class TestNoteADictBaseBypass:
     def test_run_report_direct_construction_stores_the_validated_view(self) -> None:
         built = RunReport(
             required_stages=("lint",),
-            schema_version="gate-report/2",
+            schema_version="gate-report/3",
             run_id="r",
             verdict=passing_verdict(
                 stage_results=(stage_result(),),
@@ -536,7 +536,7 @@ class TestNoteBBareStringsAndScalars:
         with pytest.raises(Exception, match="findings_by_stage"):
             RunReport(
                 required_stages=("lint",),
-                schema_version="gate-report/2",
+                schema_version="gate-report/3",
                 run_id="r",
                 verdict=passing_verdict(),
                 stage_results=(stage_result(),),
@@ -594,7 +594,7 @@ class TestNoteCBuildReportNonMapping:
         with pytest.raises(TypeError, match="findings_by_stage must be a mapping"):
             RunReport(
                 required_stages=("lint",),
-                schema_version="gate-report/2",
+                schema_version="gate-report/3",
                 run_id="r",
                 verdict=passing_verdict(),
                 stage_results=(stage_result(),),

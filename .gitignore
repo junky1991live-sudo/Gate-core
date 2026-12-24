@@ -16,3 +16,7 @@ dist/
 # Editors / OS
 .idea/
 .DS_Store
+
+# Coverage data (the CI threshold reads it, the repo never carries it)
+.coverage
+.coverage.*

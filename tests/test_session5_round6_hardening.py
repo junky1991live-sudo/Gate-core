@@ -138,7 +138,7 @@ def construct_report(**fields: Any) -> RunReport:
     static types honest while the runtime validators prove the
     taxonomy (the round-5 suite's convention).
     """
-    return RunReport(schema_version="gate-report/2", **fields)
+    return RunReport(schema_version="gate-report/3", **fields)
 
 
 def make_run(stages: Sequence[StageResult] | None = None, **overrides: Any) -> RunReport:
@@ -347,15 +347,22 @@ class TestDisabledTestsThroughTheRealCli:
 
 
 class TestWeakeningMarkerInventoryRound6:
-    """Every aliased/bare disabling spelling is a hard weakening signal."""
+    """Every aliased/bare disabling spelling is a hard weakening signal.
+
+    Round-7 (owner note 2) alignment: the round-6 entries that pinned
+    importing or BINDING the mark object (``from pytest import mark``
+    and its alias, ``import pytest.mark``, ``mark = pytest.mark``,
+    ``getattr(pytest, 'mark')``) as weakening signals were over-blocking
+    — Claude reproduced a legitimate parametrize use being flagged — so
+    they left this list. The mark-object spellings are pinned as NOT
+    weakening in the round-7 suite; every DISABLING spelling below
+    still signals, and the round-6 CLI scenarios above (import + a
+    disabling decorator) still block through the decorator rules.
+    """
 
     @pytest.mark.parametrize(
         "added",
         [
-            _spell("from", " pytest", " import", " mark"),
-            _spell("from", " pytest", " import", " mark", " as m"),
-            _spell("import", " pytest.mark"),
-            _spell("mark", " = ", "pytest", ".mark"),
             "@" + _spell("mark", ".skip"),
             "@" + _spell("m", ".skip"),
             "@" + _spell("mark", ".skip", "if(True)"),
@@ -369,7 +376,6 @@ class TestWeakeningMarkerInventoryRound6:
             _spell("from", " unittest", " import", " skip", "If"),
             _spell("from", " unittest", " import", " skip", "Unless"),
             _spell("from", " unittest", " import", " skip"),
-            _spell("get", "attr(pytest, ", "'mark')"),
             _spell("get", "attr(pytest, ", "'skip')"),
             _spell("get", "attr(pytest.mark, ", "'skip')"),
             _spell("get", "attr(unittest, ", "'expected", "Failure')"),
@@ -800,8 +806,10 @@ class TestDocumentationHonesty:
         return (REPO_ROOT / name).read_text(encoding="utf-8")
 
     def test_now_md_names_the_current_schema_everywhere(self) -> None:
+        # Round-7 (note 6) alignment: the current schema is /3; the
+        # round-6 pins asserted /2 as current.
         text = self._read("NOW.md")
-        assert "gate-report/2" in text
+        assert "gate-report/3" in text
         assert "(schema `gate-report/1`)" not in text
         assert "pinned `gate-report/1`" not in text
 
@@ -823,8 +831,9 @@ class TestDocumentationHonesty:
         assert "without executing" in text
 
     def test_readme_names_the_current_schema(self) -> None:
+        # Round-7 (note 6) alignment: the current schema is /3.
         text = self._read("README.md")
-        assert "gate-report/2" in text
+        assert "gate-report/3" in text
         assert "gate-report/1" not in text
 
     def test_review_request_cites_a_disposition_table_that_exists(self) -> None:

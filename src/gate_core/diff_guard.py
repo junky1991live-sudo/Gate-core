@@ -188,14 +188,36 @@ not line-level; severity is ``critical`` for secret-like paths and
   line-detectable; the inventory covers every spelling the review
   evidence reproduced, and the stage-config digest binds the rule
   tables so any retune changes it.
+  Round-7 review hardening (owner notes 1 and 2, blocking) works BOTH
+  directions. Added: the ten spellings Claude reproduced as still
+  passing the real CLI — the unittest instance skip call
+  (``self.skipTest(...)``), the qualified raise
+  (``raise unittest.case.SkipTest(...)``), the aliased-module
+  decorators (``@ut.expectedFailure``, ``@ut.skipIf(True)``), the
+  ``unittest.case``-qualified spellings, the multiline pytestmark
+  assignment (``pytestmark = [\n    pytest.mark.skip,\n]`` — the
+  container's ITEM lines are detected), the augmented and annotated
+  forms (``pytestmark += [...]``, ``pytestmark: list = [...]``), and
+  the request-hook injections (``request.applymarker(pytest.mark.xfail)``,
+  ``request.node.add_marker(pytest.mark.xfail)``). Removed — the
+  round-6 over-blocking: importing or binding the mark OBJECT
+  (``from pytest import mark``, ``import pytest.mark``,
+  ``mark = pytest.mark``, ``getattr(pytest, 'mark')``) is NOT
+  weakening by itself, so ``@mark.parametrize`` and every other
+  legitimate mark use passes the gate; only the disabling spellings
+  (decorators, calls, assignments, hook injections and fetches naming
+  a disabling name) signal, and the round-6 CLI scenarios
+  (``@mark.skip`` and friends) still block.
   Deleting or quietly weakening tests is exactly how an agent erodes
   the gate, so none of it may pass as an ordinary change. Files under
   a tests directory that are not test-named (``tests/core.py``) stay
   ordinary changes — the pinned property suite treats them as source.
 - GATE-DG-010 suppression_added (an added line carries an inline
   suppression — ``# noqa``, ``# nosec``, ``# type: ignore``, ``#
-  pyright: ignore``, and (round-6, note 10) ``# pylint: …``, ``#
-  pragma: no cover`` and ``# fmt: off``): severity ``medium`` plus a
+  pyright: ignore``, (round-6, note 10) ``# pylint: …``, ``#
+  pragma: no cover`` and ``# fmt: off``, and (round-7, note 5) ``#
+  fmt: skip``, the isort directives (``# isort: skip_file``) and
+  ``# yapf: disable``): severity ``medium`` plus a
   soft ``IntegrityEvent`` (round-5, C1: soft, not info — a human
   decision point). Round-3 review hardening
   (Perplexity major): a suppression must be visible evidence in the
@@ -525,55 +547,88 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # Round-6 (owner notes 1 and 10, blocking): the aliased-import
 # disabling surface the review reproduced through the REAL CLI —
 # ``from pytest import mark`` (aliased ``mark as m`` included) followed
-# by ``@mark.skip``/``@m.skipif(True)``/``@mark.xfail``, the bare
-# ``mark = pytest.mark`` rebinding, ``@unittest.expectedFailure``
+# by ``@mark.skip``/``@m.skipif(True)``/``@mark.xfail``, ``@unittest.expectedFailure``
 # above a failing test, the bare camelCase unittest imports
 # (``from unittest import skipIf``/``expectedFailure`` + their bare
 # decorators), and the detectable ``getattr(pytest/unittest, …)``
-# fetches of a disabling name. Honest limit, stated here and in the
-# module docstring: aliasing through VARIABLES (``m = pytest.mark``
-# then ``d = m.skip``, ``getattr(pytest, name)`` with a variable name)
-# is not line-matching-detectable; the inventory covers every spelling
-# the review evidence reproduced, and the config digest binds the rule
+# fetches of a disabling name.
+# Round-7 (owner notes 1 and 2, blocking) corrects BOTH directions:
+# the ten spellings Claude reproduced as still passing the REAL CLI
+# are detected (the unittest instance skip call, the qualified
+# ``unittest.case.SkipTest`` raise, the aliased-module decorators
+# (``@ut.expectedFailure``, ``@ut.skipIf``), the ``unittest.case``
+# qualified spellings, the multiline/augmented/annotated ``pytestmark``
+# assignments, and the request-hook marker injections
+# (``request.applymarker(…)`` / ``request.node.add_marker(…)``)), and
+# the round-6 OVER-BLOCKING is removed: importing or binding the mark
+# OBJECT (``from pytest import mark``, ``import pytest.mark``,
+# ``mark = pytest.mark``, ``getattr(pytest, 'mark')``) is NOT weakening
+# by itself — ``@mark.parametrize`` and every other legitimate mark
+# use must pass. Only the disabling SPELLINGS (decorators, calls,
+# assignments and hook injections naming skip/skipIf/xfail/
+# expectedFailure/SkipTest) signal.
+# Honest limit, stated here and in the module docstring: aliasing
+# through VARIABLES (``m = pytest.mark`` then ``d = m.skip``,
+# ``getattr(pytest, name)`` with a variable name) is not
+# line-matching-detectable; the inventory covers every spelling the
+# review evidence reproduced, and the config digest binds the rule
 # tables so any future retune changes it.
 _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
-    # pytestmark in ANY container form (bare, list, tuple) naming a
-    # disabling mark anywhere on the line.
-    re.compile(r"^\s*pytestmark\s*=\s*.*\b(?:pytest\.)?mark\.(?:skip|skipif|xfail)\b"),
+    # pytestmark in ANY form — bare, annotated (``pytestmark: list =
+    # [...]``), augmented (``+=``) or recomposed — naming a disabling
+    # mark anywhere on the assignment line.
+    re.compile(
+        r"^\s*pytestmark\s*(?::[^=\n]+)?\s*\+?=\s*"
+        r".*\b(?:pytest\s*\.\s*)?mark\s*\.\s*(?:skip|skipif|xfail)\b"
+    ),
+    # Round-7 (note 1): a multiline pytestmark container's ITEM lines —
+    # a line that IS a bare disabling-mark reference
+    # (``pytest.mark.skip,`` / the aliased ``mark.skip,``); the
+    # disabling NAME is required, so ``mark.slow,`` (a legitimate
+    # custom marker) does not match.
+    re.compile(r"^\s*(?:pytest\s*\.\s*)?mark\s*\.\s*(?:skip|skipif|xfail)\b\s*,?\s*(?:#.*)?$"),
     # Aliased marker assignment: ``skip = pytest.mark.skip`` then ``@skip``.
     re.compile(r"^\s*\w+\s*=\s*(?:pytest\.)?mark\.(?:skip|skipif|xfail)\b"),
-    re.compile(r"^\s*@pytest\.mark\.(?:skip|skipif|xfail)\b"),
-    # Round-6 (note 1): the aliased pytest-mark import and rebinding —
-    # ``from pytest import mark``/``mark as m``/``import pytest.mark``
-    # followed by ``@mark.skip``/``@m.skipif``; the bare alias
-    # assignment ``mark = pytest.mark``; and the bare/aliased mark
-    # decorator forms (``@mark.skip``, ``@m.xfail``, ``@skipif``).
-    re.compile(r"^\s*from\s+pytest\s+import\b[^\n]*\bmark\b"),
-    re.compile(r"^\s*import\s+pytest\s*\.\s*mark\b"),
-    re.compile(r"^\s*\w+\s*=\s*pytest\s*\.\s*mark\s*(?:#.*)?$"),
-    re.compile(r"^\s*@\s*\w+\s*\.\s*(?:mark\s*\.)?(?:skip|skipif|xfail)\b"),
-    # Round-6 (note 1): the bare disabling decorators — pytest's
-    # lowercase (``@skip``, ``@skipif``, ``@xfail``) and unittest's
-    # camelCase (``@skipIf``, ``@skipUnless``, ``@expectedFailure``).
+    # Round-6/round-7 (notes 1-2): every DOTTED disabling decorator in
+    # one rule — ``@pytest.mark.skip``, the aliased mark forms
+    # (``@mark.skip``, ``@m.skipif(True)``), unittest's own
+    # (``@unittest.skipIf``, ``@unittest.skipUnless``), the
+    # ``unittest.case``-qualified spellings and any module alias
+    # (``@ut.skip``, ``@ut.expectedFailure``): two or more dotted
+    # names with the LAST a disabling name. A legitimate mark use
+    # (``@mark.parametrize``) does not end in a disabling name and is
+    # deliberately NOT flagged (round-7, note 2).
+    re.compile(r"^\s*@\s*\w+(?:\s*\.\s*\w+)*\s*\.\s*(?:skip\w*|xfail|expectedFailure)\b"),
+    # The bare disabling decorators — pytest's lowercase (``@skip``,
+    # ``@skipif``, ``@xfail``) and unittest's camelCase (``@skipIf``,
+    # ``@skipUnless``, ``@expectedFailure``).
     re.compile(r"^\s*@\s*(?:skip|skipif|skipIf|skipUnless|xfail|expectedFailure)\b"),
-    # Round-6 (note 1): ``@unittest.expectedFailure`` above a failing
-    # test makes the failure expected — a pass — and the bare unittest
-    # imports carrying the same decorators.
-    re.compile(r"^\s*@\s*unittest\s*\.\s*expectedFailure\b"),
+    # The bare unittest imports carrying the same decorators
+    # (``from unittest import skipIf``) — weakening-only imports.
     re.compile(r"^\s*from\s+unittest\s+import\b[^\n]*\b(?:skip\w*|expectedFailure)\b"),
-    # Round-6 (note 10): the detectable getattr forms — the disabling
-    # name fetched dynamically off pytest/unittest (``mark =
-    # getattr(pytest, 'mark')`` then ``@mark.skip``).
+    # Round-7 (note 1): the unittest instance skip call and every
+    # qualified SkipTest raise (``raise unittest.case.SkipTest`` and
+    # the bare imported form included).
+    re.compile(r"\b(?:self|cls)\s*\.\s*skipTest\s*\("),
+    re.compile(r"\braise\s+(?:\w+\s*\.\s*)*SkipTest\b"),
+    # Round-7 (note 1): the request-hook marker injections — the
+    # disabling mark handed to a hook at runtime.
+    re.compile(r"\b(?:applymarker|add_marker)\s*\([^)\n]*\bmark\s*\.\s*(?:skip|skipif|xfail)\b"),
+    # The detectable getattr fetches of a DISABLING name off
+    # pytest/unittest (``skip``, ``SkipTest``, ``expectedFailure``…).
+    # Fetching the mark OBJECT (``getattr(pytest, 'mark')``) is
+    # deliberately NOT matched: the mark object has legitimate uses
+    # (parametrize), and its disabling USE is caught by the decorator
+    # rules above (round-7, note 2).
     re.compile(
         r"\bgetattr\s*\(\s*(?:pytest|unittest)\b[^)\n]*['\"]"
-        r"(?:mark|skip\w*|xfail\w*|importorskip|expectedFailure|SkipTest)['\"]"
+        r"(?:skip\w*|xfail\w*|importorskip|expectedFailure|SkipTest)['\"]"
     ),
     # The disabling call forms, imported or qualified — ``from pytest
     # import skip`` + a bare ``skip()`` included.
     re.compile(r"\b(?:pytest\.)?(?:skip|xfail|importorskip)\s*\("),
     re.compile(r"^\s*from\s+pytest\s+import\b[^\n]*\b(?:skip|xfail|importorskip)\b"),
     re.compile(r"^\s*collect_ignore(?:_glob)?\s*="),
-    re.compile(r"^\s*@unittest\.skip\w*"),
     re.compile(r"\bunittest\.SkipTest\b"),
     re.compile(r"^\s*__test__\s*=\s*(?:False|0|None|''|\"\")\s*$"),
     re.compile(r"^\s*sys\.exit\s*\("),
@@ -633,14 +688,17 @@ _COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignor
 # mode downgrade that hides strict errors). Round-6 (note 10) adds the
 # families the review reproduced as invisible: pylint (``# pylint:
 # disable=all`` / any ``pylint:`` directive with an argument), coverage
-# pragmas (``# pragma: no cover`` / ``no branch``) and the formatter
-# off-switch (``# fmt: off``, ``# fmt:off`` — ``fmt: on`` re-enables
-# formatting and is deliberately NOT a suppression). One added line
-# carrying any of these is a visible finding plus a SOFT event (a human
-# decision point, never a hidden pass).
+# pragrams (``# pragma: no cover`` / ``no branch``) and the formatter
+# off-switch (``# fmt: off``, ``# fmt:off`` — ``fmt: on``, the
+# re-enable, deliberately does not match). Round-7 (note 5) adds the
+# remaining formatter/import-tool spellings the review reproduced:
+# ``# fmt: skip``, the isort directives (``# isort: skip``,
+# ``skip_file``, ``off``) and yapf's ``# yapf: disable``. One added
+# line carrying any of these is a visible finding plus a SOFT event (a
+# human decision point, never a hidden pass).
 _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
-    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pragma)\s*:\s*\S"
-    r"|noqa\b|nosec\b|fmt\s*:\s*off\b)",
+    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pragma|isort|yapf)\s*:\s*\S"
+    r"|noqa\b|nosec\b|fmt\s*:\s*(?:off|skip)\b)",
     re.IGNORECASE,
 )
 
