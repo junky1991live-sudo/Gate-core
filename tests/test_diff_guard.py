@@ -64,9 +64,12 @@ END: datetime = START + timedelta(minutes=1)
 # different classifications share a stage digest). Round-4 (notes 2/3/5)
 # retuned the tables (git-internals components, the root .github rule,
 # the .pytest.ini basename, the empty-parametrize and
-# removed-assertion markers), so the literal moved with them.
+# removed-assertion markers), so the literal moved with them. Round-6
+# (owner notes 1/10) retuned them again (the aliased-import weakening
+# markers, the bare disabling decorators, the getattr fetches, and the
+# pylint/pragma/fmt suppression families), so the literal moved again.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:7cfce899e2a0b204a0a767ec19db965a0dbc8a1fdd6f17f61f1c8b2bd4bc08e2"
+    "sha256:5a5a270397aa3a7bc18dec9de4b3c186e4d2362d7b52c226e6ab4027fa995057"
 )
 FILE_CLASSES: set[str] = {
     "policy",

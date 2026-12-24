@@ -588,7 +588,10 @@ class TestNoteCBuildReportNonMapping:
             render_verdict([stage_result()], ["lint"], bad)
 
     def test_run_report_direct_non_mapping_findings_rejected(self) -> None:
-        with pytest.raises(ValueError):
+        # Round-6 (note 6) alignment: a non-mapping findings value is
+        # the structured TypeError (the A5 taxonomy), never pydantic's
+        # ValidationError, which used to leak out for non-dict inputs.
+        with pytest.raises(TypeError, match="findings_by_stage must be a mapping"):
             RunReport(
                 required_stages=("lint",),
                 schema_version="gate-report/2",
@@ -744,7 +747,11 @@ class TestNoteDTimestamps:
         with pytest.raises(Exception, match="invalid ISO-8601 datetime"):
             RunReport.model_validate_json(json.dumps(payload))
 
-    def test_digest_is_deterministic_and_binds_the_actual_timestamps(self) -> None:
+    def test_digest_is_deterministic_and_ignores_stage_timing(self) -> None:
+        # Round-6 (note 2) alignment: the evidence digest is
+        # timestamp-FREE (the timing surface is bound by the report's
+        # run_binding_digest instead), so "binds the actual timestamps"
+        # no longer describes it — the rename says what it now pins.
         first = verdict_evidence_digest(
             [stage_result()], ["lint"], {"lint": ()}, integrity_events=()
         )

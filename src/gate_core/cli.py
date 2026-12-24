@@ -17,8 +17,13 @@ is the same controlled argument error (Session 5 round-2 hardening).
 Round-5 (B5): the run id is the injected clock's anchor, while each
 stage's ``started``/``ended`` are REAL UTC observations made around
 that stage's actual work — distinct and accurate, never a fabricated
-``started == ended`` pair (the verdict and every digest stay
-deterministic; only the timestamps describe real elapsed time).
+``started == ended`` pair. Round-6 (note 2) makes the determinism
+claim precise: the verdict and the timestamp-FREE ``evidence_digest``
+are stable for identical evidence regardless of the wall-clock time
+the run executed at; the per-stage timestamps and the
+``run_binding_digest`` that pins them together with the run id are the
+report's wall-clock surface and vary between two real runs by design
+(they describe real elapsed time).
 
 This module closes the recorded future-CLI notes:
 

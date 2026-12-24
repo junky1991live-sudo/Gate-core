@@ -170,17 +170,42 @@ not line-level; severity is ``critical`` for secret-like paths and
   None``) is visible as assertion erosion, not just line churn. A
   brand-new test file, a non-test path and ordinary additions carry
   no signal.
+  Round-6 review hardening (owner note 1, blocking) closes the
+  disabled-test spellings that still passed the REAL CLI: the
+  aliased pytest-mark import surface (``from pytest import mark`` and
+  ``mark as m``, ``import pytest.mark``, ``mark = pytest.mark``, then
+  ``@mark.skip``/``@m.skipif(True)``/``@mark.xfail``), the bare
+  disabling decorators (``@skip``, ``@skipif``, ``@xfail`` and
+  unittest's camelCase ``@skipIf``/``@skipUnless``/``@expectedFailure``),
+  ``@unittest.expectedFailure`` above a failing test, the bare
+  unittest imports (``from unittest import skipIf`` /
+  ``expectedFailure``), and the detectable ``getattr`` fetches
+  (``mark = getattr(pytest, 'mark')``, ``getattr(unittest,
+  'SkipTest')``). Honest limit (documented, not papered over): the
+  markers are LINE patterns — aliasing a disabling name through a
+  variable (``m = pytest.mark`` then ``d = m.skip``) or fetching it
+  with ``getattr(pytest, name)`` under a variable name is not
+  line-detectable; the inventory covers every spelling the review
+  evidence reproduced, and the stage-config digest binds the rule
+  tables so any retune changes it.
   Deleting or quietly weakening tests is exactly how an agent erodes
   the gate, so none of it may pass as an ordinary change. Files under
   a tests directory that are not test-named (``tests/core.py``) stay
   ordinary changes — the pinned property suite treats them as source.
 - GATE-DG-010 suppression_added (an added line carries an inline
-  suppression — ``# noqa``, ``# nosec``, ``# type: ignore`` or
-  ``# pyright: ignore``): severity ``medium`` plus an ``info``
-  IntegrityEvent. Round-3 review hardening (Perplexity major): a
-  suppression must be visible evidence in the report, never
-  invisible — but medium never fails the stage, because a visible
-  suppression is a human decision point, not a hidden pass.
+  suppression — ``# noqa``, ``# nosec``, ``# type: ignore``, ``#
+  pyright: ignore``, and (round-6, note 10) ``# pylint: …``, ``#
+  pragma: no cover`` and ``# fmt: off``): severity ``medium`` plus a
+  soft ``IntegrityEvent`` (round-5, C1: soft, not info — a human
+  decision point). Round-3 review hardening
+  (Perplexity major): a suppression must be visible evidence in the
+  report, never invisible — but medium never fails the stage, because
+  a visible suppression is a human decision point, not a hidden pass.
+  The same line-matching limit applies honestly: the table covers the
+  tool families the review evidence reproduced (ruff, flake8, bandit,
+  mypy, pyright, bare ``type:``/``noqa``/``nosec``, pylint, pragma,
+  ``fmt: off``), not a proof of completeness over every formatter and
+  linter ever written.
 
 Findings are emitted in diff order (per file: classification rule, then
 binary, then oversized), with the whole-diff signal last. Fingerprints
@@ -497,6 +522,20 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # helper below). Marker strings live as regex sources; the gate's own
 # test fixtures assemble their spellings from fragments so the
 # self-gate diff does not flag them (see the round-5 test suite).
+# Round-6 (owner notes 1 and 10, blocking): the aliased-import
+# disabling surface the review reproduced through the REAL CLI —
+# ``from pytest import mark`` (aliased ``mark as m`` included) followed
+# by ``@mark.skip``/``@m.skipif(True)``/``@mark.xfail``, the bare
+# ``mark = pytest.mark`` rebinding, ``@unittest.expectedFailure``
+# above a failing test, the bare camelCase unittest imports
+# (``from unittest import skipIf``/``expectedFailure`` + their bare
+# decorators), and the detectable ``getattr(pytest/unittest, …)``
+# fetches of a disabling name. Honest limit, stated here and in the
+# module docstring: aliasing through VARIABLES (``m = pytest.mark``
+# then ``d = m.skip``, ``getattr(pytest, name)`` with a variable name)
+# is not line-matching-detectable; the inventory covers every spelling
+# the review evidence reproduced, and the config digest binds the rule
+# tables so any future retune changes it.
 _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     # pytestmark in ANY container form (bare, list, tuple) naming a
     # disabling mark anywhere on the line.
@@ -504,6 +543,31 @@ _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     # Aliased marker assignment: ``skip = pytest.mark.skip`` then ``@skip``.
     re.compile(r"^\s*\w+\s*=\s*(?:pytest\.)?mark\.(?:skip|skipif|xfail)\b"),
     re.compile(r"^\s*@pytest\.mark\.(?:skip|skipif|xfail)\b"),
+    # Round-6 (note 1): the aliased pytest-mark import and rebinding —
+    # ``from pytest import mark``/``mark as m``/``import pytest.mark``
+    # followed by ``@mark.skip``/``@m.skipif``; the bare alias
+    # assignment ``mark = pytest.mark``; and the bare/aliased mark
+    # decorator forms (``@mark.skip``, ``@m.xfail``, ``@skipif``).
+    re.compile(r"^\s*from\s+pytest\s+import\b[^\n]*\bmark\b"),
+    re.compile(r"^\s*import\s+pytest\s*\.\s*mark\b"),
+    re.compile(r"^\s*\w+\s*=\s*pytest\s*\.\s*mark\s*(?:#.*)?$"),
+    re.compile(r"^\s*@\s*\w+\s*\.\s*(?:mark\s*\.)?(?:skip|skipif|xfail)\b"),
+    # Round-6 (note 1): the bare disabling decorators — pytest's
+    # lowercase (``@skip``, ``@skipif``, ``@xfail``) and unittest's
+    # camelCase (``@skipIf``, ``@skipUnless``, ``@expectedFailure``).
+    re.compile(r"^\s*@\s*(?:skip|skipif|skipIf|skipUnless|xfail|expectedFailure)\b"),
+    # Round-6 (note 1): ``@unittest.expectedFailure`` above a failing
+    # test makes the failure expected — a pass — and the bare unittest
+    # imports carrying the same decorators.
+    re.compile(r"^\s*@\s*unittest\s*\.\s*expectedFailure\b"),
+    re.compile(r"^\s*from\s+unittest\s+import\b[^\n]*\b(?:skip\w*|expectedFailure)\b"),
+    # Round-6 (note 10): the detectable getattr forms — the disabling
+    # name fetched dynamically off pytest/unittest (``mark =
+    # getattr(pytest, 'mark')`` then ``@mark.skip``).
+    re.compile(
+        r"\bgetattr\s*\(\s*(?:pytest|unittest)\b[^)\n]*['\"]"
+        r"(?:mark|skip\w*|xfail\w*|importorskip|expectedFailure|SkipTest)['\"]"
+    ),
     # The disabling call forms, imported or qualified — ``from pytest
     # import skip`` + a bare ``skip()`` included.
     re.compile(r"\b(?:pytest\.)?(?:skip|xfail|importorskip)\s*\("),
@@ -560,17 +624,23 @@ _COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignor
 
 # Round-3 review hardening (Perplexity major): inline suppressions must
 # never be invisible. Round-5 review hardening (C1) completes the
-# inventory: the marker is case-insensitive (``NOQA`` and ``NoQA:
-# S602`` spellings) and covers every tool's directive family — lint (the bare
-# flake8's noqa, and ruff's noqa and ``disable[S602]`` spellings),
-# bandit (``# nosec``, ``# bandit: nosec``), typing (``# type:
-# ignore``, mypy's ``ignore-errors``) and pyright directives
-# (``# pyright: ignore``, ``# pyright: basic`` — a mode downgrade that
-# hides strict errors). One added line carrying any of these is a
-# visible finding plus a SOFT event (a human decision point, never a
-# hidden pass).
+# lint/bandit/typing inventory: the marker is case-insensitive (``NOQA``
+# and ``NoQA: S602`` spellings) and covers every tool's directive
+# family — lint (the bare flake8's noqa, and ruff's noqa and
+# ``disable[S602]`` spellings), bandit (``# nosec``, ``# bandit:
+# nosec``), typing (``# type: ignore``, mypy's ``ignore-errors``) and
+# pyright directives (``# pyright: ignore``, ``# pyright: basic`` — a
+# mode downgrade that hides strict errors). Round-6 (note 10) adds the
+# families the review reproduced as invisible: pylint (``# pylint:
+# disable=all`` / any ``pylint:`` directive with an argument), coverage
+# pragmas (``# pragma: no cover`` / ``no branch``) and the formatter
+# off-switch (``# fmt: off``, ``# fmt:off`` — ``fmt: on`` re-enables
+# formatting and is deliberately NOT a suppression). One added line
+# carrying any of these is a visible finding plus a SOFT event (a human
+# decision point, never a hidden pass).
 _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
-    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type)\s*:\s*\S|noqa\b|nosec\b)",
+    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pragma)\s*:\s*\S"
+    r"|noqa\b|nosec\b|fmt\s*:\s*off\b)",
     re.IGNORECASE,
 )
 

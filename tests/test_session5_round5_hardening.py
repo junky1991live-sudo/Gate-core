@@ -8,7 +8,10 @@ written). Every genuinely new expectation below is verified RED against
 that starting head BEFORE the fixes land; tests that pin already-correct
 behaviour are labelled "(pin)". Existing tests that pinned superseded
 behaviour are aligned in the same commits as the fixes, each justified
-note-by-note in the round-5 disposition table.
+note-by-note in the round-5 disposition table (delivered with the
+round-5 session's final report, a file outside this repository — the
+round-6 review note 9 corrected the citation; the round-6 table lives
+in NOW.md in this repo).
 
 Note clusters (see the disposition table for the full mapping):
 
@@ -421,12 +424,16 @@ class TestVerdictBinding:
         with pytest.raises(ValueError):
             RunReport.model_validate_json(json.dumps(payload))
 
-    def test_run_id_edit_preserves_the_decision(self) -> None:
+    def test_run_id_edit_is_rejected(self) -> None:
+        # Round-6 (note 7) alignment: the run id is bound into the
+        # report's run_binding_digest, so an edited run id is refused on
+        # reload (the round-5 pin -- the decision alone survives an
+        # edited run id -- documented a gap the owner round closed).
         run = make_run(stages=[make_stage_result(outcome="failed")])
         payload = json.loads(report_json(run))
         payload["run_id"] = "2020-01-01T00:00:00Z"
-        reloaded = RunReport.model_validate_json(json.dumps(payload))
-        assert reloaded.verdict.decision == "block"
+        with pytest.raises(ValueError, match="run binding"):
+            RunReport.model_validate_json(json.dumps(payload))
 
     def test_pass_over_empty_stages_is_rejected(self) -> None:
         hand_built = Verdict(

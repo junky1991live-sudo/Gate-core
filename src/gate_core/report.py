@@ -30,7 +30,10 @@ RunReport invariants
   the stored ``required_stages`` set — see below); ``required_stages``
   is the run's required set in its canonical (sorted, deduplicated)
   form, so a reload can re-render the verdict instead of guessing
-  requiredness.
+  requiredness; ``run_binding_digest`` (round-6, notes 2/7) is the
+  sha256 over the run id and every stage's ``started``/``ended`` —
+  the wall-clock half of the report's two-digest integrity split (the
+  verdict's timestamp-free ``evidence_digest`` is the content half).
 
 Model construction (Session 4.1 hardening carried forward; Session 5
 review round)
@@ -55,25 +58,37 @@ stage order is the run order; findings keep the order their stage
 produced; the verdict trace keeps its documented order. ``started`` and
 ``ended`` timestamps are aware-UTC and serialise with the ``Z`` suffix,
 so reports are comparable across machines and timezone settings.
+Determinism is precise and split (round-6, owner note 2): the
+``evidence_digest`` and the rendered verdict are stable for identical
+evidence regardless of the wall-clock time the run executed at (the
+verdict's digest never hashes ``started``/``ended``), while the report
+additionally carries the real per-stage timestamps and the
+``run_binding_digest`` that pins them together with the run id — that
+timing surface varies between two real runs at different wall-clock
+times by design (it is what the timestamps ARE), and two reports built
+from identical stage objects are byte-identical all the same.
 ``RunReport.model_validate_json`` accepts exactly this serialised form
 (round-2 review fix): the reload is lossless — the reloaded report
 re-serialises to the identical string — and validated; tampered JSON
-(wrong types, extra or missing fields, findings for stages that did
-not run, a foreign schema version) is rejected with pydantic's
+(wrong types, extra or missing fields, findings for stages that did not
+run, a foreign schema version) is rejected with pydantic's
 ``ValidationError`` under strict mode: no silent coercion, ever.
 Round-5 review hardening (A2/A4) tightened the reload further: the
-``evidence_digest`` must be present and non-empty (a missing or empty
-digest is a truncation, never silently recomputed); a duplicate JSON
-key at ANY depth — a forged verdict or severity included — raises
-before validation instead of last-key-wins; and the carried verdict is
-RE-RENDERED from the report's own evidence (stages, stored required
-set, findings, events) and compared in full — decision, trace and
-summary — so an edited needs_human/block/pass verdict, a forged trace
-or a pass over empty, duplicate, optional-skipped or not-required-only
-stages can never reload. ``report_json`` applies the same two checks
-at serialisation time, so in-memory tampering after the build (the
-``object.__setattr__`` path past the read-only wrappers included)
-fails closed instead of serialising a stale digest.
+``evidence_digest`` and (round-6) the ``run_binding_digest`` must be
+present and non-empty (a missing or empty digest is a truncation, never
+silently recomputed); a duplicate JSON key at ANY depth — a forged
+verdict or severity included — raises before validation instead of
+last-key-wins; and the carried verdict is RE-RENDERED from the report's
+own evidence (stages, stored required set, findings, events) and
+compared in full — decision, trace and summary — so an edited
+needs_human/block/pass verdict, a forged trace or a pass over empty,
+duplicate, optional-skipped or not-required-only stages can never
+reload. ``report_json`` applies the same checks at serialisation
+time, and (round-6, note 5) the ``model_dump``/``model_dump_json``
+overrides re-verify identically, so in-memory tampering after the build
+(the ``object.__setattr__`` path past the read-only wrappers included)
+fails closed on EVERY serialisation path instead of serialising a
+stale digest or an edited run id.
 
 dump_report
 -----------
@@ -98,22 +113,24 @@ Path-policy violations raise ``ValueError``; I/O failures raise
 Evidence digest trust model (round-4 review hardening, note 9)
 ---------------------------------------------------------------
 ``evidence_digest`` is an UNKEYED sha256 over the report's own evidence
-(stages, findings, integrity events) — an integrity digest, not a
-signature and not authentication. What it honestly provides: reload
+(stages — content, not timing, round-6 — findings, integrity events),
+and ``run_binding_digest`` (round-6) is an unkeyed sha256 over the run
+id and the stage timing — each is an integrity digest, not a signature
+and not authentication. What they honestly provide: reload
 self-consistency (a report whose carried digest does not recompute over
-its own evidence was truncated or edited after the build, and the
-reload refuses it) and byte-identical serialisation for identical runs.
-What it does NOT prove: origin, author or identity — anyone who can
-write the report file can recompute a matching digest over any
-evidence they like, so the digest cannot distinguish an honest report
-from an attacker-authored one. Who/what must be trusted: the machine,
-account and filesystem protections around the report file, and the
-caller who produced the evidence (see ``gate_core.cli``'s attestation
-trust boundary for the tool-output side of the same boundary).
-Signature-based verification (signing the digest, or the whole report,
-with a key Gate or a verifier holds) is M1 scope and explicitly
-deferred — no document in this project claims the digest is a
-signature.
+its own evidence, run id or timestamps was truncated or edited after
+the build, and the reload refuses it) and byte-identical serialisation
+for identical inputs. What they do NOT prove: origin, author or
+identity — anyone who can write the report file can recompute a
+matching digest over any evidence they like, so the digests cannot
+distinguish an honest report from an attacker-authored one. Who/what
+must be trusted: the machine, account and filesystem protections
+around the report file, and the caller who produced the evidence (see
+``gate_core.cli``'s attestation trust boundary for the tool-output
+side of the same boundary). Signature-based verification (signing the
+digest, or the whole report, with a key Gate or a verifier holds) is
+M1 scope and explicitly deferred — no document in this project claims
+the digest is a signature.
 """
 
 from __future__ import annotations
@@ -121,6 +138,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import errno
+import hashlib
 import json
 import os
 import stat
@@ -407,7 +425,18 @@ class _ValidatedModel(BaseModel):
         for name, value in merged.items():
             if isinstance(value, _ReadOnlyMapping):
                 merged[name] = dict(cast("Mapping[str, Any]", value))
-        merged.update(update)
+        # Round-6 (notes 2/7): the two digests are DERIVED state, not
+        # carried data — an update that legitimately changes the run id
+        # or the stage timing re-derives its own binding instead of
+        # failing against the stale one. An update that supplies a
+        # digest EXPLICITLY keeps it: the model validator then verifies
+        # it against the new fields (fail closed, never silently
+        # accepted).
+        update_fields = dict(update)
+        for derived in ("evidence_digest", "run_binding_digest"):
+            if derived not in update_fields:
+                merged.pop(derived, None)
+        merged.update(update_fields)
         return type(base)(**merged)
 
 
@@ -457,6 +486,7 @@ class RunReport(_ValidatedModel):
     findings_by_stage: dict[str, tuple[Finding, ...]]
     integrity_events: tuple[IntegrityEvent, ...]
     evidence_digest: str = ""
+    run_binding_digest: str = ""
 
     @classmethod
     def model_validate_json(  # type: ignore[override]
@@ -469,10 +499,13 @@ class RunReport(_ValidatedModel):
         the digest over the caller's evidence, but a reloaded document
         that lost its digest (or carried an empty one) was truncated or
         edited, and recomputing it would silently bless whatever
-        evidence survived — the reload refuses instead. Duplicate JSON
-        keys at any depth raise before validation (the base class
-        pre-parse), and the model validators then re-verify the digest
-        and re-render the verdict binding.
+        evidence survived — the reload refuses instead. Round-6
+        hardening (owner notes 2/7): the reload equally REQUIRES an
+        explicit non-empty ``run_binding_digest`` — a document that
+        lost its run binding was truncated or edited the same way.
+        Duplicate JSON keys at any depth raise before validation (the
+        base class pre-parse), and the model validators then re-verify
+        both digests and re-render the verdict binding.
         """
         try:
             parsed: Any = json.loads(json_data, object_pairs_hook=_reject_duplicate_keys)
@@ -490,6 +523,13 @@ class RunReport(_ValidatedModel):
             msg = (
                 "the report reload requires an explicit non-empty evidence_digest: "
                 "a missing or empty digest is a truncation, never recomputed silently"
+            )
+            raise ValueError(msg)
+        binding: object = document.get("run_binding_digest")
+        if not isinstance(binding, str) or not binding:
+            msg = (
+                "the report reload requires an explicit non-empty run_binding_digest: "
+                "a missing or empty run binding is a truncation, never recomputed silently"
             )
             raise ValueError(msg)
         return super().model_validate_json(json_data)
@@ -575,9 +615,18 @@ class RunReport(_ValidatedModel):
         the structured ``TypeError`` (A5) — never a pydantic
         ``ValidationError`` from strict validation deep inside. Lists
         re-freeze into tuples for the strict validation that follows.
+
+        Round-6 review hardening (owner note 6): every MAPPING input
+        follows the same taxonomy — a ``MappingProxyType`` or any
+        custom ``Mapping`` is accepted and rebuilt through the exact
+        per-key checks (previously only a ``dict`` took this path, so
+        a non-dict Mapping surfaced as pydantic's ``ValidationError``
+        instead of the documented ``TypeError``/acceptance). A
+        NON-mapping (a list, string, scalar, bare object) is the
+        structured ``TypeError`` naming the actual type.
         """
-        if isinstance(value, dict):
-            mapping: dict[object, object] = cast("dict[object, object]", value)
+        if isinstance(value, Mapping):
+            mapping = cast("Mapping[object, object]", value)
             rebuilt: dict[Any, object] = {}
             for key, entries in mapping.items():
                 _check_str_key(key)
@@ -595,7 +644,10 @@ class RunReport(_ValidatedModel):
                         )
                 rebuilt[key] = bundle
             return rebuilt
-        return value
+        raise TypeError(
+            f"findings_by_stage must be a mapping of stage name to findings, "
+            f"not {type(value).__name__}"
+        )
 
     @field_validator("integrity_events", mode="before")
     @classmethod
@@ -664,14 +716,16 @@ class RunReport(_ValidatedModel):
         """Bind the report to its own evidence (auto-fill or verify).
 
         The digest is computed over exactly what the report carries —
-        its stage results, its STORED required set, its findings and its
-        integrity events — with the same validator discipline
-        ``render_verdict`` applies, so a report that does not match its
-        own ``evidence_digest`` is rejected on reload (tampered
-        findings, a swapped verdict's evidence, truncated events): a
-        report that lies about its evidence is worthless. Direct
-        construction without a digest is auto-filled (the CLI and tests
-        build honest reports); an explicit digest is verified.
+        its stage results (content, TIMING-FREE: round-6, note 2 — the
+        verdict's evidence digest never hashes the wall clock), its
+        STORED required set, its findings and its integrity events —
+        with the same validator discipline ``render_verdict`` applies,
+        so a report that does not match its own ``evidence_digest`` is
+        rejected on reload (tampered findings, a swapped verdict's
+        evidence, truncated events): a report that lies about its
+        evidence is worthless. Direct construction without a digest is
+        auto-filled (the CLI and tests build honest reports); an
+        explicit digest is verified.
         """
         if type(self.verdict) is not Verdict:
             raise ValueError(f"verdict must be a Verdict, got {type(self.verdict).__name__}")
@@ -689,6 +743,36 @@ class RunReport(_ValidatedModel):
                 f"its evidence_digest field (expected {computed}, found "
                 f"{self.evidence_digest}) — the evidence changed, was truncated "
                 "or was tampered with"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_run_binding_digest(self) -> Self:
+        """Bind the run identity and stage timing (round-6, notes 2/7).
+
+        The round-6 review split the report's integrity surface in two:
+        the verdict's ``evidence_digest`` is timestamp-FREE (determinstic
+        for identical evidence regardless of wall-clock time), so the
+        wall-clock surface needs its own binding. ``run_binding_digest``
+        is the sha256 over the run id and every stage's
+        ``started``/``ended`` in stage order — an edited ``run_id``, an
+        edited stage timestamp or a swapped timing surface cannot
+        reload or serialise with a stale binding. Direct construction
+        without a binding is auto-filled (the honest build paths); an
+        explicit binding is verified. Same honest trust model as the
+        evidence digest: an unkeyed integrity digest, not a signature
+        (see the module docstring's trust-model section).
+        """
+        computed = _run_binding_digest(self.run_id, self.stage_results)
+        if self.run_binding_digest == "":
+            object.__setattr__(self, "run_binding_digest", computed)
+        elif self.run_binding_digest != computed:
+            raise ValueError(
+                "run binding digest mismatch: the report's run id or stage "
+                f"timing does not match its run_binding_digest field (expected "
+                f"{computed}, found {self.run_binding_digest}) — the run "
+                "identity or the timestamps changed, were truncated or were "
+                "tampered with"
             )
         return self
 
@@ -742,6 +826,34 @@ class RunReport(_ValidatedModel):
         serialised shape and the round-trip are unchanged.
         """
         return dict(value)
+
+    def model_dump(  # type: ignore[override]
+        self, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Generic serialisation re-verifies the report first (note 5).
+
+        Round-6 review hardening: ``report_json`` already re-verified,
+        but pydantic's own ``model_dump`` happily emitted a stale or
+        tampered document after an ``object.__setattr__`` bypass. The
+        override runs the same three checks (evidence digest, run
+        binding digest, verdict re-render) BEFORE any serialisation
+        path produces output, so no caller can dump a report whose
+        in-memory state no longer matches its own bindings.
+        """
+        _verify_serialisable(self)
+        return super().model_dump(**kwargs)
+
+    def model_dump_json(  # type: ignore[override]
+        self, **kwargs: Any
+    ) -> str:
+        """Generic JSON serialisation re-verifies the report first (note 5).
+
+        The same re-verification as ``model_dump``: a tampered report
+        fails closed here instead of emitting a stale or forged
+        document through pydantic's default path.
+        """
+        _verify_serialisable(self)
+        return super().model_dump_json(**kwargs)
 
 
 def _check_required_stage_name(index: int, value: object) -> None:
@@ -903,16 +1015,44 @@ def build_report(
     )
 
 
-def report_json(run: RunReport) -> str:
-    """Serialise one report to deterministic compact JSON (sorted keys).
+def _run_binding_digest(run_id: str, stage_results: Sequence[StageResult]) -> str:
+    """The sha256 binding the run identity to the stage timing (round-6).
 
-    Round-5 review hardening (A1): serialisation RE-VERIFIES the report
-    against its own evidence first — the evidence digest is recomputed
-    and the verdict is re-rendered and compared — so a report whose
-    in-memory state was tampered with after the build (including the
+    Round-6 review hardening (owner notes 2/7): the verdict's evidence
+    digest is deliberately timestamp-FREE, so the report pins the
+    wall-clock surface — the run id and every stage's
+    ``started``/``ended`` in stage order — with this separate digest.
+    Deterministic: sorted keys, compact separators, ``mode="json"``
+    stage dumps (datetimes as canonical ISO strings), so the same run
+    id and the same timing always produce the same binding, and any
+    edit to either changes it.
+    """
+    payload = json.dumps(
+        {
+            "run_id": run_id,
+            "stage_timing": [
+                [dump["stage"], dump["started"], dump["ended"]]
+                for dump in (stage.model_dump(mode="json") for stage in stage_results)
+            ],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _verify_serialisable(run: RunReport) -> None:
+    """Re-verify a report against its own bindings before serialising.
+
+    One shared implementation for every serialisation entry point
+    (``report_json`` and the ``model_dump``/``model_dump_json``
+    overrides, round-6 note 5): the evidence digest is recomputed over
+    the report's own (timestamp-free) evidence, the run binding digest
+    over its run id and stage timing, and the verdict is re-rendered
+    and compared — any in-memory tamper after the build (including the
     ``object.__setattr__`` path past the read-only wrappers) fails
-    closed here and never serialises with a stale digest or a verdict
-    its evidence does not render.
+    closed here instead of serialising with a stale digest, a forged
+    run identity or a verdict the evidence does not render.
     """
     if type(run) is not RunReport:
         raise TypeError(f"expected a RunReport, got {type(run).__name__}")
@@ -928,6 +1068,14 @@ def report_json(run: RunReport) -> str:
             f"does not match its evidence_digest field (expected {computed}, "
             f"found {run.evidence_digest}) — the evidence changed after the build"
         )
+    binding = _run_binding_digest(run.run_id, run.stage_results)
+    if binding != run.run_binding_digest:
+        raise ValueError(
+            "run binding digest mismatch at serialisation: the report's run id "
+            f"or stage timing does not match its run_binding_digest field "
+            f"(expected {binding}, found {run.run_binding_digest}) — the run "
+            "identity or the timestamps changed after the build"
+        )
     rendered = render_verdict(
         run.stage_results,
         run.required_stages,
@@ -940,6 +1088,22 @@ def report_json(run: RunReport) -> str:
             "not match the verdict its own evidence renders — the verdict "
             "changed after the build"
         )
+
+
+def report_json(run: RunReport) -> str:
+    """Serialise one report to deterministic compact JSON (sorted keys).
+
+    Round-5 review hardening (A1): serialisation RE-VERIFIES the report
+    against its own evidence first (``_verify_serialisable``: the
+    evidence digest, the round-6 run binding digest, and the verdict
+    re-render), so a report whose in-memory state was tampered with
+    after the build (including the ``object.__setattr__`` path past the
+    read-only wrappers) fails closed here and never serialises with a
+    stale digest or a verdict its evidence does not render.
+    """
+    if type(run) is not RunReport:
+        raise TypeError(f"expected a RunReport, got {type(run).__name__}")
+    _verify_serialisable(run)
     payload: dict[str, Any] = json.loads(run.model_dump_json())
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 

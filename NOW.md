@@ -1,7 +1,8 @@
 # NOW.md — current state of Gate
 
-Last updated: 2026-12-23, M0 Session 5 (CLI + report) — round-5
-consolidated cross-model review fixes applied.
+Last updated: 2026-12-23, M0 Session 5 (CLI + report) — round-6
+consolidated owner-review fixes applied (head of the code state:
+`556f189`; see "Self-gating" and the round-6 disposition table below).
 
 ## What exists right now
 
@@ -42,7 +43,7 @@ consolidated cross-model review fixes applied.
   redirected read), and the static stage re-anchor goes through full
   `StageResult` validation.
 - Report writer: `src/gate_core/report.py` (Session 5) — a frozen
-  `RunReport` model (schema `gate-report/1`) plus deterministic compact
+  `RunReport` model (schema `gate-report/2`) plus deterministic compact
   sorted-key JSON serialisation (`report_json`, `dump_report`), closing
   the deferred "report writing" note. Hardened per the Session 5 review
   rounds: `model_copy` validates like `__init__` (report and verdict
@@ -53,7 +54,15 @@ consolidated cross-model review fixes applied.
   report intact and a hardlinked target is replaced, never clobbered.
   `RunReport.model_validate_json` reloads the written report losslessly
   (round 2): tampered JSON is rejected under strict mode, with no
-  silent coercion.
+  silent coercion. Round-6 (owner notes 2/5/7): the report's integrity
+  is a two-digest split — the verdict's `evidence_digest` is
+  TIMESTAMP-FREE (identical evidence yields the identical digest
+  regardless of the wall-clock time the run executed at) while a new
+  `run_binding_digest` pins the run id and every stage's
+  `started`/`ended`; the reload requires both digests present and
+  non-empty, and `model_dump`/`model_dump_json` re-verify everything
+  `report_json` does, so no serialisation path emits a tampered
+  document.
 - Verdict engine: `src/gate_core/verdict.py` (Session 4/4.1) — pure,
   deterministic, fail-closed decision logic (`pass` / `block` /
   `needs_human`) with an ordered human-readable decision trace and
@@ -175,25 +184,66 @@ consolidated cross-model review fixes applied.
   soft human decision points, and the stage fails only on hard
   severities (the trace's "(non-blocking)" wording is now true at
   the decision level too).
-- Tests: 1200 tests across contracts, Diff Guard, static analysis,
-  verdict, report, CLI and the format gate — each session's tests
-  written before its implementation (red -> green), including the 42
-  tests of the Session 5 consolidated review round, the 56 tests of
-  the Session 5 round-2 review round, the 14 dict-bypass tests, the
-  139 tests of the round-3 consolidated cross-model review round, the
-  73 tests of the round-4 consolidated cross-model review round and
-  the 166 tests of the round-5 consolidated cross-model review round
-  (verified red against the round-5 starting head `eb8c8af502db…`
-  before the fixes landed: 123 failed / 43 pins in the new suite,
-  123 failed / 1077 passed over the full suite; existing tests that
-  pinned superseded behaviour were aligned in the same commits as the
-  fixes — the round-5 alignment covers the report schema `/2` and the
-  stored required set, the verdict-binding honesty of hand-built
-  fixtures, the static severity policy, the real stage timestamps,
-  the config-only error digest, the symlinked-evidence policy, the
-  stdout-before-write ordering and the report/evidence path
-  separation, each justified note-by-note in the
-  disposition table).
+- Round-6 consolidated hardening (owner review notes 1-11 on the
+  coordinator-landed round-5 head `5a4661890948…` / tree
+  `f4081175c0f9…`, 2026-12-23; 1200 tests green at the baseline,
+  reproduced locally before any fix): the disabled-test spellings that
+  still passed the REAL CLI are detected (note 1) — `from pytest
+  import mark` (aliased `mark as m` included) plus `@mark.skip` /
+  `@mark.xfail` / `@mark.skipif(True)`, the bare `mark = pytest.mark`
+  rebinding, `@unittest.expectedFailure` above a failing test, the
+  bare unittest imports and their decorators (`@expectedFailure`,
+  `@skipIf`, `@skipUnless`, `@skip`, `@xfail`, `@skipif`), and the
+  detectable `getattr(pytest/unittest, …)` fetches; the determinism
+  regression is fixed (notes 2/3) — the verdict's `evidence_digest` is
+  timestamp-free, so identical evidence at different wall-clock times
+  yields the identical digest and verdict, while a new
+  `run_binding_digest` (note 7) binds the run id and the per-stage
+  timing (an edited run id or timestamp is refused on reload and at
+  serialisation); generic serialisation re-verifies (note 5) —
+  `model_dump` / `model_dump_json` run the same checks as
+  `report_json` and refuse tampered documents on every path; every
+  mapping input to `RunReport` follows the documented `TypeError`
+  taxonomy (note 6; `MappingProxyType` and custom mappings included,
+  non-mappings are the structured TypeError); `# pylint: …`, `#
+  pragma: no cover` and `# fmt: off` join the suppression inventory
+  as soft events (note 10), with the genuine line-matching limit
+  documented in the module docstring (variable aliasing is not
+  line-detectable); and the documentation was corrected (notes
+  4/8/9/11): the PR-body evidence text is current and names a real
+  head, the self-gating section states the actual CLI output (below),
+  the stale `gate-report/1` current-schema mentions and the unfillable
+  round-5 head placeholder are gone, the round-6 disposition table
+  lives in this file, and the review provenance below distinguishes
+  executed counts from execution-limits-only reviews (DeepSeek
+  reviewed round 6 without executing tests).
+- Tests: 1291 tests across contracts, Diff Guard, static analysis,
+  verdict, report, CLI, the format gate and the documentation-honesty
+  pins — each session's tests written before its implementation
+  (red -> green), including the 42 tests of the Session 5
+  consolidated review round, the 56 tests of the Session 5 round-2
+  review round, the 14 dict-bypass tests, the 139 tests of the
+  round-3 consolidated cross-model review round, the 73 tests of the
+  round-4 consolidated cross-model review round, the 166 tests of the
+  round-5 consolidated cross-model review round (verified red against
+  the round-5 starting head `eb8c8af502db…` before the fixes landed:
+  123 failed / 43 pins in the new suite, 123 failed / 1077 passed
+  over the full suite) and the 91 tests of the round-6 consolidated
+  owner-review round (verified red against the pushed round-6 anchor
+  head `5a4661890948…` before the fixes landed: 79 failed / 12 pins
+  in the new suite, 79 failed / 1212 passed over the full run;
+  existing tests that pinned superseded behaviour were aligned in the
+  same commits as the fixes — the round-5 alignment covers the report
+  schema `/2` and the stored required set, the verdict-binding
+  honesty of hand-built fixtures, the static severity policy, the
+  real stage timestamps, the config-only error digest, the
+  symlinked-evidence policy, the stdout-before-write ordering and the
+  report/evidence path separation; the round-6 alignment covers the
+  non-mapping findings taxonomy (TypeError, not ValidationError), the
+  run-id edit rejection (note 7) and the pinned Diff Guard config
+  digest, which moves with the round-6 rule retune per its documented
+  convention — each justified note-by-note in the disposition
+  tables, the round-6 one in this file).
   `ruff format --check .` is enforced by a test, so a formatting
   regression fails the suite.
 - Tooling: uv project with exact version pins and a committed `uv.lock`,
@@ -212,7 +262,7 @@ consolidated cross-model review fixes applied.
   and passes its captured JSON output; M0 Gate never executes tools).
 - Baseline comparison and any baseline store (every finding is `new`).
 - Config files for Gate itself (CLI flags only in M0).
-- SARIF or any report format other than the pinned `gate-report/1`
+- SARIF or any report format other than the pinned `gate-report/2`
   JSON.
 - Any server, network, LLM or signing component (out of M0 entirely).
 - Genuine execution attestation for tool output (M1, deferred — the
@@ -231,93 +281,155 @@ Python >= 3.12, uv. The five gates (run before every push):
 uv sync && uv run pytest && uv run ruff check . && uv run pyright && uv run bandit -r src
 ```
 
-## Self-gating (round-5 review note E2)
+## Self-gating (round-6 review note 8)
 
-The gate run over this branch's own diff (vs `main`) BLOCKS. That is
-the detector working as designed, and every finding is enumerated
-here (reproduce: `git diff main > self.diff && uv run gate --diff
-self.diff` — the literal counts below are from the round-5 final
-state):
+Honest correction first: the round-5 version of this section presented
+a six-rule enumeration as "the literal counts" of a real
+`uv run gate --diff self.diff` run. That was never what a real run
+over this branch produces — the whole-branch diff has exceeded the
+512 KiB byte cap since round 5, so the CLI's bounded read refuses to
+load it and the run reports exactly one finding. A real CLI run over
+the round-6 branch diff vs `main` (756,428 bytes at the round-6
+final state)
+emits exactly one finding — GATE-DG-007 (oversized diff, high) —
+with `decision=block`, exit 1, and a three-line trace (reproduce:
+`git diff main > self.diff && uv run gate --diff self.diff`; the
+re-run at the branch tip is recorded verbatim in the round-6 final
+report delivered with the session).
 
-- GATE-DG-001 (high) x1 — the policy docs themselves changed
+The full per-rule enumeration below is a DIAGNOSTIC, not a CLI run:
+the Diff Guard stage called directly with the byte limit raised, over
+the same branch diff —
+`python -c "from gate_core.diff_guard import DiffGuardConfig,
+run_diff_guard; ..."` (see the round-6 final report for the exact
+invocation). The documentation lines the docs commit adds can only
+ADD policy/9/10 entries, never remove any:
+
+- GATE-DG-001 (high) x2 — the policy docs themselves changed
   (NOW.md, REVIEW_REQUEST.md): intentional, human review required.
 - GATE-DG-003 (high) x1 — a tool-config path changed on the branch
   (pyproject.toml, from the earlier session pins): intentional.
-- GATE-DG-006 (high) x7 — seven files exceed 1000 changed lines on
-  the cumulative branch diff (the four consolidated-review test
-  suites and the three most-hardened source files): intentional
-  scale, reviewed as a whole.
-- GATE-DG-007 (high) x1 — the whole branch diff exceeds the 512 KiB
-  byte limit (~601 KiB at the round-5 final state): same.
-- GATE-DG-009 (high) x5 — weakening-marker matches in the gate's own
+- GATE-DG-006 (high) x8 — eight files exceed 1000 changed lines on
+  the cumulative branch diff (three source files — cli.py,
+  diff_guard.py, report.py — and five of the largest test suites):
+  intentional scale, reviewed as a whole.
+- GATE-DG-009 (high) x7 — weakening-marker matches in the gate's own
   surfaces: `src/gate_core/diff_guard.py` (the detector's own source
-  legitimately contains `return None` statements and marker patterns)
-  and the test files that embed marker FIXTURES. The round-5 test
-  suite itself carries NO GATE-DG-009 finding: its fixtures spell
-  every marker from fragments (`_spell`), the explicit, narrow,
-  auditable convention — the detector is NOT weakened and no
-  allowlist exists.
-- GATE-DG-010 (medium) x15 — suppression-comment spellings inside the
-  documentation and fixtures that enumerate them: intentional.
+  legitimately contains `return None` statements and marker patterns),
+  NOW.md (the documentation of the addopts/--collect-only weakening
+  itself), and five test files that embed marker FIXTURES
+  (`tests/test_contracts.py`, `tests/test_diff_guard.py`,
+  `tests/test_session5_round5_hardening.py`,
+  `tests/test_static_analysis.py`, `tests/test_verdict.py`). The
+  round-6 test suite itself carries NO GATE-DG-009 finding: its
+  fixtures spell every marker from fragments (`_spell`), the
+  explicit, narrow, auditable convention — the detector is NOT
+  weakened and no allowlist exists.
+- GATE-DG-010 (medium) x20 — suppression-comment spellings inside the
+  documentation and fixtures that enumerate them, on 20 paths (the
+  six source files, twelve marker-fixture or suppression-fixture test
+  files, the round-6 suite's own docstring examples, and NOW.md and
+  REVIEW_REQUEST.md whose round-6 sections quote the spellings they
+  document): intentional, and one of them is
+  `src/gate_core/cli.py`'s real `# pragma: no cover` under
+  `if __name__ == "__main__":` — exactly the honest visibility note 10
+  asked for (the pragma is now SEEN, not hidden).
 
-Owner override path (honest, documented, no code bypass): the
-coordinator reviews this exact enumerated output and decides; no
+Owner override basis (honest, documented, no code bypass): the
+coordinator reviews this exact enumerated diagnostic together with the
+real CLI outcome (block, exit 1, GATE-DG-007 only) and decides; no
 DiffGuard rule, severity or class was weakened to make the self-gate
 pass, and no per-path allowlist exists in the code.
 
-## PR-body evidence for the coordinator (round-5 review note E3)
+## PR-body evidence for the coordinator (round-6 review note 4)
 
 The upstream PR body is stale and owned by the coordinator account —
 the agent never edits it. The exact current evidence text for the
-coordinator's update:
+coordinator's update (no unfilled placeholders; the evidence head is
+the round-6 code head — the branch tip may sit documentation-only
+commits above it, and the coordinator reads the true tip from the
+branch):
 
 ```text
-M0 Sessions 1-5 + round-2..5 consolidated review hardening on
+M0 Sessions 1-5 + round-2..6 consolidated review hardening on
 feat/session-5-cli-report (fork mememamaly-oss/Gate-core).
 
-Round-5 fixes (head <ROUND5_HEAD>): report schema gate-report/2 with
-stored required_stages and full verdict re-render binding on reload;
-explicit-digest-only reload, duplicate-JSON-key rejection, immutable
-read-only storage and serialisation-time digest re-verification; CLI
-evidence-digest binding containment, --stdout before the report write
-with clean BrokenPipe handling, report/evidence path separation,
-O_NOFOLLOW dir-fd walks (symlinked evidence -> error, never a hidden
-pass), --require-static, real per-stage UTC timestamps, config-only
-error digests; DiffGuard suppression inventory as soft events, full
-test-weakening inventory, .test.js/snapshot/golden/helpers.py
-surfaces, .pytest.toml + requirements* + addopts collection
-narrowing, tab-terminated and mixed-quoted path parsing; static
-severity policy (info citations, soft duplicates, hard-only stage
-failures); contracts: canonical paths, canonical wire datetimes,
-clean-line kinds for every event class.
+Round-6 fixes (evidence head
+556f18942ececf7960f86d239903ac231de719f2, on the coordinator-landed
+round-5 head 5a4661890948): disabled-test spellings that passed the
+real CLI are detected (from pytest import mark + @mark.skip/xfail/
+skipif, mark as m, mark = pytest.mark, getattr(pytest, "mark"),
+@unittest.expectedFailure, bare unittest imports and decorators);
+determinism regression fixed — the verdict evidence_digest is
+timestamp-free (identical evidence at different wall-clock times
+yields the identical digest and verdict, real-clock variability
+pinned by test) while a new run_binding_digest binds run_id + stage
+timing (edited run ids/timestamps refused on reload and at
+serialisation); model_dump/model_dump_json re-verify the report like
+report_json (no generic-serialisation bypass); every mapping input to
+RunReport follows the TypeError taxonomy; # pylint: disable=all, #
+pragma: no cover and # fmt: off are detected as soft suppression
+events; docs corrected (self-gate section states the real CLI output
+— one GATE-DG-007 over the over-capacity branch diff — the stale
+gate-report/1 mentions and unfilled head placeholders are gone, the
+round-6 disposition table is in NOW.md, and review provenance
+distinguishes executed counts from execution-limits-only reviews).
 
-Evidence: 1200 tests passed (RED first: 123 failed / 43 pins in the
-new 166-test round-5 suite at eb8c8af); ruff check clean; ruff format
---check clean (29 files); pyright strict 0 errors; bandit 0 issues.
+Evidence (executed locally by the agent on the pins in
+pyproject.toml; literal summaries in the round-6 final report): 1291
+tests passed (RED first: 79 failed / 12 pins in the new 91-test
+round-6 suite at 5a4661890948, 79 failed / 1212 passed over the full
+run at that head); ruff check clean; ruff format --check clean (30
+files); pyright strict 0 errors; bandit 0 issues. Provenance, not
+overclaim: the coordinator and Claude executed the round-5 suite
+(1200 passed, observed by them); DeepSeek's round-6 review reported
+execution limits only and executed no tests; every count in this
+paragraph is the agent's own local execution.
 Honest M1 deferrals: execution attestation and report signing (the
-digest is unkeyed; attestations are claims).
+digests are unkeyed; attestations are claims).
 ```
 
-`<ROUND5_HEAD>` is the final round-5 head on the fork branch — the
-coordinator reads it from the branch tip at update time; the agent
-never writes the upstream PR.
+The agent never writes the upstream PR (note 4's "do not attempt
+upstream write" honoured); this text exists so the coordinator can
+copy it verbatim.
+
+## Round-6 disposition table (every owner review note, 1-11)
+
+| Note | Disposition | Where |
+| --- | --- | --- |
+| 1 (blocking) disabled tests pass the real CLI via `from pytest import mark` + `@mark.skip`/`@mark.xfail`/`@mark.skipif(True)`, and `@unittest.expectedFailure` | New weakening markers: the aliased pytest-mark imports (`from pytest import mark` — `mark as m` included — and `import pytest.mark`), the bare `mark = pytest.mark` rebinding, the bare/aliased mark decorators (`@mark.skip`, `@m.skipif`, `@mark.xfail`), the bare disabling decorators (pytest's `@skip`/`@skipif`/`@xfail` and unittest's camelCase `@skipIf`/`@skipUnless`/`@expectedFailure`), `@unittest.expectedFailure`, `from unittest import skip* / expectedFailure`, and the detectable `getattr(pytest/unittest, …)` fetches. Nine real-CLI scenarios (run through `run_gate` and `cli.main`) now block with exit 1 and GATE-DG-009 in the written report; the unit inventory covers 22 spellings | `diff_guard.py`, `tests/test_session5_round6_hardening.py` |
+| 2 (blocking) determinism regression — real per-stage `started`/`ended` hashed by `verdict_evidence_digest` | The evidence digest is TIMESTAMP-FREE: each stage dump drops `started`/`ended` before hashing (the render never reads the clock fields), so identical evidence at different wall-clock times yields the identical digest and verdict; every determinism claim corrected in the verdict/report/CLI docstrings; the wall-clock surface moved to the new `run_binding_digest` | `verdict.py`, `report.py`, `cli.py` |
+| 3 missing real-clock determinism test | `TestRealClockVariability` explicitly pins it: two runs with the same injected `now` under two different monkeypatched real clocks — identical `evidence_digest`, verdict and exit code, and report JSON identical modulo the timing surface (`started`/`ended`/`run_binding_digest`); the digest-level tests pin timestamp-free equality and that the digest still binds stage content | `tests/test_session5_round6_hardening.py` |
+| 4 stale PR body (repo docs must carry the current evidence text; no upstream write) | The PR-body evidence section is rewritten for round-6 with a real, filled evidence head, executed-count provenance and the honest M1 deferrals; no upstream write attempted | `NOW.md` |
+| 5 generic `model_dump_json`/`model_dump` serialisation bypass after `object.__setattr__` tamper | `RunReport.model_dump` and `model_dump_json` re-verify the report (evidence digest, run binding digest, verdict re-render) before producing any output, sharing one `_verify_serialisable` implementation with `report_json`; tampered run id, verdict, summary, findings storage and evidence digest each fail closed on BOTH generic paths | `report.py` |
+| 6 direct `RunReport` with non-dict Mapping/`MappingProxyType` findings raised `ValidationError` instead of the documented `TypeError` taxonomy | The findings before-validator accepts every `Mapping` (proxies and custom mappings included) and rebuilds it through the exact per-key checks; a non-mapping (list, str, scalar) is the structured `TypeError` naming the actual type; the superseded DeepSeek expectation was aligned in the fix commit | `report.py`, `tests/test_deepseek_review_fixes.py` |
+| 7 `run_id` not covered by any digest; edited `run_id` reloads | `run_binding_digest` (sha256 over the run id and every stage's `started`/`ended` in stage order): auto-filled on honest builds, required non-empty on reload (a missing binding is a truncation), verified on reload and at every serialisation path; `model_copy` re-derives it on a validated rebuild; the superseded round-5 run_id-edit pin was aligned in the fix commit | `report.py`, `tests/test_session5_round5_hardening.py` |
+| 8 self-gate documentation wrong (six rule types listed; a real run emits only GATE-DG-007 because the branch diff exceeds the size limit) | The self-gating section states the real CLI outcome first (exactly one finding, GATE-DG-007, decision=block, exit 1, with the byte size and the reproduction command), labels the full per-rule enumeration as a diagnostic obtained with the byte limit raised (exact provenance), and states the override basis honestly; the counts are from the round-6 final state | `NOW.md` |
+| 9 other stale docs (`gate-report/1` current-schema mentions, the unfilled round-5 head placeholder, disposition table cited by tests but not in the repo) | Both stale `gate-report/1` current-schema claims fixed (the schema is `/2` everywhere it describes the current report; the legitimate historical mentions are labelled); the unfillable head-placeholder pattern is gone (the PR-body text names a real head); this round-6 table is IN the repo, and the round-4/round-5 test docstring citations now say where those tables live (the sessions' delivered final reports) | `NOW.md`, `README.md`, `REVIEW_REQUEST.md`, `tests/test_session5_round{4,5}_hardening.py` |
+| 10 undetected suppressions (`# pylint: disable=all`, `# pragma: no cover`, `# fmt: off`), getattr tricks, `from pytest import mark as m` | The suppression regex gains the pylint, pragma and `fmt: off` families (case-insensitive; `fmt: on`, the re-enable, deliberately does not match); the getattr and `mark as m` spellings join the weakening markers; the genuine line-matching limit is documented honestly in the module docstring (aliasing through variables — `m = pytest.mark; d = m.skip` — and `getattr(pytest, name)` with a variable name are not line-detectable; the inventory covers every spelling the review evidence reproduced, and the config digest binds the rule tables) | `diff_guard.py` |
+| 11 DeepSeek info (execution limits only) | The review-provenance paragraph and the PR-body evidence text distinguish EXECUTED counts (the agent's local runs, with literal summaries in the round-6 final report; the coordinator's and Claude's executed round-5 observations) from DeepSeek's execution-limits-only round-6 review, which executed no tests; nothing claims CI observation as execution | `NOW.md` |
 
 ## Next step
 
-The Session 5 round-5 consolidated cross-model review fixes have
-landed (this branch). Two honestly-deferred trust gaps remain for M1
-(documented above): genuine execution attestation and report signing
-— one round-5 note was dispositioned as exactly that: verifying that
-a caller-supplied static output was produced against THIS diff
-requires executing the tools (out of M0 scope by design), so
-`--require-static` enforces PRESENCE (absence is needs_human, pinned
-by test) and the tool-input binding stays the documented M1
-attestation deferral. The branch history carries duplicate-message
-commits from earlier push-transport retries and byte-verification
-relands (the "dirty ancestry" the round-4 review flagged): that is
-coordinator-owned history hygiene — the agent never rewrites it,
-never ours-merges, never merges upstream. The upstream pull request's
-body is stale: the PR body is owned by the coordinator and is updated
-only by the coordinator (the exact current evidence text is above) —
-the agent never edits, rebases, merges or closes its own PR. The
-owner decides on merging (the agent never merges its own PRs).
+The Session 5 round-6 consolidated owner-review fixes have landed
+(this branch). The two honestly-deferred trust gaps remain for M1,
+unchanged and documented above: genuine execution attestation (Gate
+executes no tools, so `--require-static` enforces PRESENCE — absence
+is needs_human, pinned by test — while verifying that a
+caller-supplied output was produced against THIS diff stays the M1
+attestation deferral) and report signing (both digests are unkeyed
+integrity digests, not signatures). Both reviewers judged these
+acceptable for M0 when honestly documented, and they remain honestly
+documented.
+
+Separately reported (owner-account and future-architecture items,
+NOT claimed fixed): the upstream PR body is owned by the coordinator
+account and remains stale until the coordinator updates it (the exact
+current evidence text is above; the agent never writes it); the
+branch history carries duplicate-message commits from earlier
+push-transport retries and byte-verification relands (the "dirty
+ancestry" the round-4 review flagged) — coordinator-owned history
+hygiene; and the M1 architecture items (static-tool execution and
+provenance, keyed/signed digests) are future scope. The agent never
+rewrites history, never ours-merges, never merges upstream, and never
+merges its own PRs; the owner decides.

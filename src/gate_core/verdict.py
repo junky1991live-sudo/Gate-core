@@ -156,11 +156,19 @@ Evidence digest binding
 ------------------------
 ``verdict_evidence_digest`` hashes the canonical snapshot of the
 validated inputs (stage results, required set, findings, events) into
-one ``sha256:``-prefixed digest. ``render_verdict`` accepts the digest
-of a previously rendered run (``bound_evidence_digest``), recomputes
-it over the inputs actually handed to THIS render, and fails closed
-with ``ValueError`` on any mismatch — tampered, truncated or swapped
-evidence can never silently re-render as a verdict.
+one ``sha256:``-prefixed digest. Round-6 hardening (owner note 2): the
+digest is TIMESTAMP-FREE — each stage's ``started``/``ended`` are
+dropped before hashing, because the render never reads them and the
+real per-stage clock would otherwise make identical evidence hash
+differently at different wall-clock times. The timing surface is
+pinned separately, at the report level (``run_binding_digest`` in
+``gate_core.report``), so timestamp integrity on reload is preserved
+without breaking deterministic evidence. ``render_verdict`` accepts
+the digest of a previously rendered run (``bound_evidence_digest``),
+recomputes it over the inputs actually handed to THIS render, and
+fails closed with ``ValueError`` on any mismatch — tampered,
+truncated or swapped evidence can never silently re-render as a
+verdict.
 
 Out of M0 scope (documented decision): baseline comparison.
 (CLI wiring and report writing landed in Session 5:
@@ -698,9 +706,21 @@ def _evidence_digest_payload(
     """The sha256 digest over the canonical snapshot of the verdict inputs.
 
     Deterministic: sorted keys, compact separators, ``mode="json"``
-    model dumps (datetimes as ISO strings) — the same validated inputs
-    always produce the same digest, and any change to a stage outcome,
-    the required set, a finding or an event changes it.
+    model dumps — the same validated inputs always produce the same
+    digest, and any change to a stage outcome, the required set, a
+    finding or an event changes it.
+
+    Round-6 review hardening (owner note 2, blocking): the digest is
+    TIMESTAMP-FREE. Each stage dump drops ``started``/``ended`` before
+    hashing: the render never reads the clock fields, so wall-clock
+    timing is not evidence the verdict depends on — and hashing it
+    made identical evidence at different real-clock times produce
+    different digests (the round-6 determinism regression). The
+    verdict's binding power is unchanged: outcomes, digests, evidence
+    hashes, names, flags, findings and events all still bind. The
+    report separately pins the wall-clock surface (run id + stage
+    timing) with its own ``run_binding_digest`` — see
+    ``gate_core.report``.
     """
     payload = json.dumps(
         {
@@ -712,12 +732,26 @@ def _evidence_digest_payload(
                 for key in sorted(findings)
             },
             "required": list(required),
-            "stages": [stage.model_dump(mode="json") for stage in stages],
+            "stages": [_stage_content_dump(stage) for stage in stages],
         },
         sort_keys=True,
         separators=(",", ":"),
     )
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _stage_content_dump(stage: StageResult) -> dict[str, Any]:
+    """One stage's content dump, with the wall-clock fields removed.
+
+    ``started``/``ended`` are real clock observations, not decision
+    inputs: the digest over evidence content must not vary with the
+    time of day the run happened to execute (round-6, note 2). Every
+    other field of the validated stage still binds.
+    """
+    dump = stage.model_dump(mode="json")
+    dump.pop("started", None)
+    dump.pop("ended", None)
+    return dump
 
 
 def verdict_evidence_digest(

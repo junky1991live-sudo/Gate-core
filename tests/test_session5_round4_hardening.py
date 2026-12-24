@@ -8,7 +8,10 @@ against that starting head BEFORE the fixes landed; tests that pin
 already-correct behaviour are labelled "(pin)". Existing-test changes
 made for this round (``test_diff_guard.py``: canonical-path strategy,
 ``FILE_CLASSES`` extension, the digest literal in the fix commit) are
-justified note-by-note in the round-4 disposition table.
+justified note-by-note in the round-4 disposition table, which was
+delivered with the round-4 session's final report (a file outside this
+repository — round-6 review note 9 corrected the citation; the
+round-6 table, by contrast, lives in NOW.md in this repo).
 
 Note clusters:
 
