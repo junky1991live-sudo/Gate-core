@@ -52,6 +52,11 @@ kept green throughout.
 
 ### Changed (round 8)
 
+- CI citation fix: the PR-body evidence head names the pushed branch
+  head (reachable in a fresh clone), not the agent's local history;
+  the local-history masking that hid the fault is documented, and
+  fresh-clone verification is the stated standard.
+
 - The disabling-marker inventory tracks aliases: a disabling mark
   referenced through any dotted chain (`pytestmark = m.skip`,
   `d = m.skip`, the inline `@getattr(pytest, 'mark').skip`) blocks,

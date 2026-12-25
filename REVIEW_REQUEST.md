@@ -62,6 +62,16 @@ verdict is FAIL. Reviewers who cannot execute the suite should say so
 explicitly (an execution-limits-only review is acceptable — claiming
 counts you did not execute is not).
 
+Verification standard (round-8 CI correction): the counts above are
+claimed for a FRESH clone only. The round-8 delivery first cited an
+evidence head that existed solely in the agent's local history — the
+working clone's suite passed while the official CI's fresh clone
+failed on exactly one test — so no evidence citation is trusted until
+it is re-run in a clone that shares no history with the working
+clone. Every head cited in the repo docs must be reachable from the
+pushed branch refs in that fresh clone; a commit that exists only in
+a local or bundle history is never evidence.
+
 ## Checklist
 
 1. H1 (blocking): build a diff that adds `from pytest import mark as

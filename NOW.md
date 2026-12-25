@@ -1,8 +1,11 @@
 # NOW.md — current state of Gate
 
 Last updated: 2026-12-24, M0 Session 5 (CLI + report) — round-8
-consolidated review fixes applied (the round-8 disposition table is
-below; the round-6 and round-7 ones precede it).
+consolidated review fixes applied, plus the round-8 CI citation fix:
+the evidence heads now name only commits reachable from the pushed
+branch refs, and every evidence claim is verified in a FRESH clone
+(the round-8 disposition table is below; the round-6 and round-7
+ones precede it).
 
 ## What exists right now
 
@@ -397,12 +400,14 @@ reproduce here either — the tree at `0db9537` measures 891,936 in this
 environment, identical to the round-7 claim, so the docs and the
 review measured different states).
 
-A real CLI run over the round-8 branch diff vs `main` (945,267 bytes,
-over the 512 KiB cap) emits exactly one finding — GATE-DG-007
-(oversized diff, high), `decision=block`, exit 1 (reproduce:
-`git diff main > self.diff && uv run gate --diff self.diff`; the
-re-run at the branch tip is recorded verbatim in the round-8 final
-report delivered with the session).
+A real CLI run over the round-8 branch diff vs `main` (re-measured
+after the round-8 CI citation fix: 947,802 bytes, over the 512 KiB
+cap) emits exactly one finding — GATE-DG-007 (oversized diff, high),
+`decision=block`, exit 1 (reproduce: `git diff main > self.diff &&
+uv run gate --diff self.diff`; the re-run at the branch tip is
+recorded verbatim in the round-8 and round-8 CI-fix final reports,
+and the CI-fix verification ran in a FRESH clone, not only in this
+working clone).
 
 The full per-rule enumeration below is a DIAGNOSTIC, not a CLI run:
 the Diff Guard stage called directly with the byte limit raised, over
@@ -461,9 +466,10 @@ M0 Sessions 1-5 + round-2..8 consolidated review hardening on
 feat/session-5-cli-report (fork mememamaly-oss/Gate-core).
 
 Round-8 fixes (evidence head
-ec64bf0bfe6785c50bf06997213700df17fcaf79 — the last code commit; the
-commits above it are documentation-only — on the coordinator-relaunched
-round-7 head 0db9537): the alias/getattr disabled-test spellings that
+b1cacb439878b04a2352139cfbc31702d5ac8625 — the coordinator-landed
+round-8 commit on the relaunched round-7 head 0db9537; the commits
+above it are documentation-only, the round-8 CI citation fix): the
+alias/getattr disabled-test spellings that
 still passed the real CLI now block (pytestmark = m.skip /
 [m.xfail], d = m.skip with @d, the inline @getattr(pytest, 'mark').skip
 decorator, g = getattr(pytest, 'mark') with pytestmark = g.skip), with
@@ -507,6 +513,22 @@ digests are unkeyed; attestations are claims).
 
 The agent never writes the upstream PR; this text exists so the
 coordinator can copy it verbatim.
+
+Round-8 CI correction (2026-12-24), stated plainly: the round-8
+delivery first cited `ec64bf0…` — a commit from the agent's
+pre-reland local history that the round-8 bundle carries — as the
+evidence head, and the local verification MASKED the fault: the
+reachability test checks the checkout's HEAD, the working clone's
+history contains that commit, so the full 1473-test suite passed
+locally while a FRESH clone of the branch failed. The official CI run
+(Python 3.11/3.12) caught it: exactly one test red,
+`TestDocsHonestyRound8::test_pr_body_cites_a_reachable_head`
+(`cited head does not exist: ec64bf0…`, git cat-file exit 128). The
+citations now name only heads reachable from the pushed branch refs
+(the squashed round-8 commit above), and FRESH-CLONE verification — a
+clone that shares no history with the working clone, the candidate
+commits fetched in and fast-forwarded — is the standing standard for
+every future evidence claim in this repository.
 
 ## Round-6 disposition table (every owner review note, 1-11)
 
@@ -553,7 +575,7 @@ coordinator can copy it verbatim.
 | H2 `pytest.param(marks=pytest.mark.skip/xfail)` and string-form `request.node.add_marker('xfail')` pass | The marks= rule (dotted chain to an exact disabling name, custom marks clean) and the string-form hook rule (`'skip'`/`'skipif'`/`'xfail'` quoted in applymarker/add_marker); real-CLI blocks pinned | `diff_guard.py`, round-8 suite |
 | M1 `__test__: bool = False`, two marks on one line, `tc.skipTest(...)` | Annotated-dunder rule; any-receiver skipTest rule; per-OCCURRENCE marker emission (`_test_weakening_marker_findings`: one finding per matched span, overlap-deduped, message names the added line and fragment) so two marks on one line yield TWO findings — the round-4 exact-message pin aligned to the new message with justification, and the pinned config digest moves with the retune per its convention | `diff_guard.py`, round-8 suite, `test_session5_round4_hardening.py` |
 | M2 `model_json_schema(mode='serialization')` returns `{}` | The wrap model serializer carries NO return type annotation — pydantic derives the serialization JSON schema from that annotation, and `Any` collapsed it; undefined, it falls back to the model's FULL schema (pinned against the validation schema, binding fields and the `const` schema_version included; tamper refusal unchanged) | `report.py`, round-8 suite |
-| M3 PR-body cites the unreachable head `b3b71b1` | The PR-body evidence cites the reachable round-8 code head `ec64bf0…` and states the reachability requirement; a docs test resolves every 40-hex hash in NOW.md against the branch history (ancestor-of-HEAD) so an unreachable citation fails the suite | `NOW.md`, round-8 suite |
+| M3 PR-body cites the unreachable head `b3b71b1` | The PR-body evidence cites the REACHABLE PUSHED round-8 head `b1cacb4…` and states the reachability requirement; a docs test resolves every 40-hex hash in NOW.md against the checkout's history (ancestor-of-HEAD) so an unreachable citation fails the suite. Correction on delivery: the round-8 session first cited its own local code head (`ec64bf0…`), which the working clone's history — and only it — contained; the local full-suite pass masked the fault and the official CI fresh-clone run caught it (one test red); the citations were repaired and fresh-clone verification is now the standing standard | `NOW.md`, round-8 suite |
 | L1 self-gate byte figure wrong (891,936 claimed vs 869,372 measured by the reviewer) | Re-measured at the round-8 final state with the reproduction command and the literal output; the round-7 figure reproduced exactly at 0db9537 in this environment (891,936 — the tree is identical), and the reviewer's 869,372 does not reproduce here; the docs now carry only this session's literal measurement | `NOW.md` self-gating section |
 | L2 false positive `@app.skip_auth_for_health` | The disabling names are EXACT everywhere (skip, skipIf, skipUnless, skipif, xfail, expectedFailure, skipTest) instead of `skip*` prefixes; the getattr and unittest-import sets tightened to match | `diff_guard.py`, round-8 suite |
 | L3 re-enable comments are not suppressions (`# isort:on`, `# isort:split`, `#yapf:enable`) | isort/yapf left the generic `tool: \S` family and match their DISABLING directives only (isort: skip/skip_file/off; yapf: disable); the disabling directives still raise the soft event (pinned) | `diff_guard.py`, round-8 suite |
