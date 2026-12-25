@@ -41,6 +41,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The docs-honesty test verifies every full commit SHA in NOW.md.
+          # A depth-1 PR checkout omits those ancestors and fails despite a valid history.
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
       - run: uv sync --python ${{ matrix.python-version }}
       - run: uv run pytest --cov=src/gate_core --cov-fail-under=90 --cov-report=term-missing
