@@ -18,6 +18,21 @@ Gate M0 is a pure local CLI: no server, no network calls, no LLM calls, and
 no code signing. Evidence is content-addressed with sha256 digests defined
 in `src/gate_core/contracts.py`.
 
+Report integrity (round-7 state): the run report (schema `gate-report/3`)
+carries a two-digest split — `evidence_digest`, an unkeyed sha256 over the
+report's own evidence (timestamp-free, so identical evidence yields the
+identical digest), and `run_binding_digest`, an unkeyed sha256 binding the
+run id and every stage's `started`/`ended`. Both are integrity digests,
+not signatures: they prove self-consistency on reload (a truncated or
+edited document fails the re-verification) but cannot prove origin or
+author. Every serialisation path re-verifies both digests and the verdict
+binding before emitting (`report_json`, `model_dump`, `model_dump_json`,
+`TypeAdapter` dumps, `pydantic_core.to_json`, `dict()` and parent-model
+serialisation), `model_copy` refuses a tampered base, and a legacy
+`gate-report/2` document is rejected clearly with the rebuild path.
+Supported Python versions: 3.11 and 3.12 (CI-matrixed; `requires-python
+>= 3.11`).
+
 ## Standards in this repository
 
 - Secrets are never committed; gitleaks scans the full history on every PR.

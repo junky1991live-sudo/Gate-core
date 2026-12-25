@@ -15,9 +15,12 @@ Supported tools and input formats (fail closed on anything else)
 
 Exactly three tools are supported, each selected by the ``tool``
 keyword (``"ruff"``, ``"bandit"``, ``"pyright"``); any other value
-raises. The input is the tool's stdout only (stderr, exit codes and
-stdout+stderr interleaving are out of M0 scope). The pinned versions
-this module is calibrated against are ruff 0.17.7, bandit 1.9.4 and
+raises. The input text is the tool's stdout only: capturing stderr, exit
+codes or stdout+stderr interleaving is out of M0 scope — but a caller
+that DID capture the tool's exit code can pass it as ``tool_exit_code``,
+and it is then cross-checked against the parsed output (see
+"Exit-code vs output mismatch" below). The pinned versions this module
+is calibrated against are ruff 0.17.7, bandit 1.9.4 and
 pyright 1.1.414 (the project's exact dev pins). The formats are:
 
 - ruff ``--output-format json``: a top-level JSON list; each entry has
@@ -64,21 +67,28 @@ equal the number of diagnostics of that severity. These re-computations
 catch truncated or edited output: a metrics/summary claim inconsistent
 with the results body is a parse error, not a green pass.
 
-Exit-code vs output mismatch
-----------------------------
+Exit-code normalisation (per tool, one cross-check)
+---------------------------------------------------
 
-When ``tool_exit_code`` is supplied, it is cross-checked against the
-parsed output: the accepted codes are 0 and 1; a non-zero exit with
-zero findings, a zero exit with findings, or any other code raises
-``StaticAnalysisParseError`` (ruff and bandit exit 1 when findings
-exist; pyright exits with the error count, so 0 and 1 cover the
-M0-relevant cases and anything else is suspicious). Passing ``None``
+When ``tool_exit_code`` is supplied it is cross-checked against the
+parsed output through ONE normalisation with documented per-tool
+semantics (round-3 review hardening, B2 — verified against pyright
+1.1.414): ruff and bandit exit 1 iff any finding exists (0 = clean,
+warnings included in the count). pyright exits 0 with NO error
+diagnostics, 1 with ONE OR MORE error diagnostics (the exit code is a
+signal, not the count; warnings and information diagnostics ride
+along as info findings and never count), and 2/3/4 when pyright
+itself failed (configuration, usage or internal error) — that output
+cannot be trusted as evidence and is rejected rather than parsed. Any
+deviation — a zero exit with error diagnostics, an exit 1 with a
+warnings-only document, an exit 2/3/4 regardless of the body, or a
+negative code — raises ``StaticAnalysisParseError``. Passing ``None``
 (the default) skips the check — callers that cannot capture the exit
 code opt out deliberately. Mismatch is fail-closed because a spoofed
 exit status is exactly the evidence-tampering Gate exists to catch.
 
-Paths (fail closed, never normalised)
--------------------------------------
+Paths (fail closed; relativised against the repo root)
+------------------------------------------------------
 
 All paths must be relative, POSIX and canonical: no leading ``/``, no
 Windows drive prefix, no backslash anywhere (rejected, not rewritten),
@@ -91,6 +101,17 @@ that specific leading ``./`` framing is the one documented exception:
 it is stripped (the tool prepends it for relative-path invocations; it
 is bandit's own framing, not a traversal attempt). Any other
 non-canonical form raises.
+
+When ``repo_root`` is supplied (an absolute POSIX path — the Session 5
+CLI passes the run's repository root), absolute tool paths INSIDE
+that root are relativised to it: real pyright emits absolute host
+paths by default and ruff does when invoked with absolute arguments,
+and relativising keeps host paths out of findings, reports and
+verdicts. Anything that normalises OUTSIDE the root
+(``/repo/../etc/evil.py``) still fails closed — the tool has no
+business reporting files outside the repository — and without a
+``repo_root`` the strict relative-only rejection above stays (the
+opt-out never relativises against an assumed root).
 
 Severity mapping (documented decision)
 --------------------------------------
@@ -106,8 +127,10 @@ Rationale: Gate's M0 signals are advisory evidence, not verdicts; a
 tool "error" is the ordinary severity of a lint diagnostic (ruff emits
 ``error`` for everything from F401 unused-import up), so mapping it
 straight to ``critical`` would make severity meaningless. The mapping
-is exposed as module constants (``RUFF_SEVERITY_MAP`` etc.) so a later
-session can re-tune it without re-deriving the tables.
+is exposed as module constants (``RUFF_SEVERITY_MAP`` etc.) — read-only
+mappings, so no in-process caller can corrupt the severity table every
+later run consults — and a later session re-tunes them by editing the
+source, not by mutating them at runtime.
 
 Fingerprints and duplicates
 ----------------------------
@@ -130,20 +153,32 @@ adapter honest about what it actually knows.
 Events
 ------
 
-One ``IntegrityEvent`` (``event_class="hard"``) per finding with kind
-``"finding"``, plus one per duplicated fingerprint with kind
-``duplicate_finding``. Their ``evidence_hash`` is sha256 over
-``"<rule_id>\n<path>\n<message>"`` (``"...duplicate"`` for the
-duplicate variant).
+One ``IntegrityEvent`` (``event_class="info"``) per finding with kind
+``"finding"`` — a citation, not a tamper signal: the finding itself
+already drives the decision through its severity, and a hard event per
+low finding made the run block while the trace called the findings
+"(non-blocking)" (round-5 review hardening, B4). One event per
+duplicated fingerprint (kind ``duplicate_finding``) carries
+``event_class="soft"`` — a bookkeeping anomaly is a human decision
+point (never a pass), not tampering (never a block). Their
+``evidence_hash`` is sha256 over ``"<rule_id>\n<path>\n<message>"``
+(``"...duplicate"`` for the duplicate variant).
 
 StageResult
 -----------
 
 ``stage`` = ``"static_analysis"``; ``required`` = ``True`` (the M0
-stage is mandatory); ``outcome`` = ``"failed"`` iff any finding was
-emitted, else ``"passed"``; ``tool_digest`` = ``"sha256:" + sha256(tool
-id)`` (identifies which tool's dialect was parsed — the tool itself
-was run by the caller); ``stage_config_digest`` = the documented
+stage is mandatory); ``outcome`` = ``"failed"`` iff any finding carries
+a HARD severity (``high``/``critical``) and ``"passed"`` otherwise —
+soft findings are advisory evidence, counted and cited, never a
+failed stage (round-5, B4: a failed required stage would block the
+run and contradict the documented "soft severities never block"
+policy); ``tool_digest`` =
+``tool_identity_digest(tool, ...)`` — sha256 over the tool name alone
+when the caller attests nothing, or over the canonical
+``tool=``/``version=``/``executable=`` payload when the caller attests
+the version and executable it actually observed (the digest binds
+WHAT ran, not just the tool's name); ``stage_config_digest`` = the documented
 ``STATIC_ANALYSIS_CONFIG_DIGEST`` (the default-config digest — the
 config carries no tool-specific fields); ``runtime_config_digest``
 reflects the config actually applied; ``baseline_ref`` = ``None`` (no
@@ -162,22 +197,46 @@ realistic ruff JSON on this repo is ~200 entries) and configurable via
 ``StaticAnalysisConfig.max_findings``. A raw byte-size limit is out of
 M0 scope: the entry-count limit bounds the work done per output.
 
+Attestation trust boundary (round-4 review hardening, note 8)
+----------------------------------------------------------------
+``tool_version`` / ``tool_executable`` / ``tool_exit_code`` are CALLER
+ATTESTATIONS — claims about the tool that produced the output — not
+proof that a tool actually ran: this adapter never invokes tools
+(callers run them and pass the captured stdout). The strongest honest
+binding available is implemented: the attested identity binds into
+``tool_digest`` (two builds of the same tool name with different
+attested versions/executables never share a digest) and the attested
+exit code is cross-checked against the parsed output — an INTERNALLY
+inconsistent quadruple fails closed. The residual trust boundary,
+stated plainly: a dishonest caller can fabricate a fully consistent
+(version, executable, exit code, output) quadruple, because no
+execution was observed by Gate. Genuine execution attestation (Gate
+running the tools itself, or signed attestation records) is M1 scope
+and deferred — no doc, digest or report in this project claims the
+execution was verified.
+
 Out of M0 scope (documented decision): running the tools, capture of
-exit codes/stderr, baseline persistence, CLI, config files, report
-writing, sarif/other formats, text (non-JSON) output of the three
-tools, and any tool beyond ruff/bandit/pyright.
+exit codes/stderr, baseline persistence, config files, sarif/other
+formats, text (non-JSON) output of the three tools, and any tool
+beyond ruff/bandit/pyright. (The CLI and report writer landed in
+Session 5: ``gate_core.cli`` consumes this module and
+``gate_core.report`` renders the run report.)
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import Literal, NamedTuple, cast
 
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
+from gate_core.verdict import HARD_SEVERITIES
 
 FindingSeverity = Literal["info", "low", "medium", "high", "critical"]
 
@@ -191,22 +250,28 @@ TOOL_IDS: frozenset[str] = frozenset({"ruff", "bandit", "pyright"})
 MAX_LINE_NUMBER: int = 10**12
 DEFAULT_MAX_FINDINGS: int = 10_000
 
-RUFF_SEVERITY_MAP: dict[str, FindingSeverity] = {
-    "error": "low",
-    "warning": "info",
-    "info": "info",
-}
-BANDIT_SEVERITY_MAP: dict[str, FindingSeverity] = {
-    "UNDEFINED": "info",
-    "LOW": "info",
-    "MEDIUM": "medium",
-    "HIGH": "high",
-}
-PYRIGHT_SEVERITY_MAP: dict[str, FindingSeverity] = {
-    "error": "low",
-    "warning": "info",
-    "information": "info",
-}
+RUFF_SEVERITY_MAP: Mapping[str, FindingSeverity] = MappingProxyType(
+    {
+        "error": "low",
+        "warning": "info",
+        "info": "info",
+    }
+)
+BANDIT_SEVERITY_MAP: Mapping[str, FindingSeverity] = MappingProxyType(
+    {
+        "UNDEFINED": "info",
+        "LOW": "info",
+        "MEDIUM": "medium",
+        "HIGH": "high",
+    }
+)
+PYRIGHT_SEVERITY_MAP: Mapping[str, FindingSeverity] = MappingProxyType(
+    {
+        "error": "low",
+        "warning": "info",
+        "information": "info",
+    }
+)
 BANDIT_SEVERITY_NAMES: tuple[str, ...] = ("UNDEFINED", "LOW", "MEDIUM", "HIGH")
 PYRIGHT_MISSING_RULE_ID: str = "unknown"
 
@@ -270,10 +335,6 @@ class StaticAnalysisResult:
     stage_result: StageResult
 
 
-def _config_payload(config: StaticAnalysisConfig) -> str:
-    return json.dumps({"max_findings": config.max_findings})
-
-
 def _sha256(tool: str, text: str) -> str:
     """sha256 hexdigest of UTF-8 text, failing closed on lone surrogates."""
     try:
@@ -284,13 +345,43 @@ def _sha256(tool: str, text: str) -> str:
         ) from exc
 
 
-STATIC_ANALYSIS_CONFIG_DIGEST: str = (
-    "sha256:" + hashlib.sha256(_config_payload(StaticAnalysisConfig()).encode("utf-8")).hexdigest()
-)
+def _rules_payload() -> dict[str, object]:
+    """The live rule tables the normalisation consults (N11).
+
+    Read from the module globals AT CALL TIME so a retuned severity
+    map changes the digest every later run reports — two runs with
+    different rules can never share a stage digest.
+    """
+    return {
+        "bandit_severity_map": dict(BANDIT_SEVERITY_MAP),
+        "pyright_severity_map": dict(PYRIGHT_SEVERITY_MAP),
+        "ruff_severity_map": dict(RUFF_SEVERITY_MAP),
+    }
 
 
 def _config_digest(config: StaticAnalysisConfig) -> str:
-    return "sha256:" + hashlib.sha256(_config_payload(config).encode("utf-8")).hexdigest()
+    payload = json.dumps(
+        {"config": {"max_findings": config.max_findings}, "rules": _rules_payload()},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+STATIC_ANALYSIS_CONFIG_DIGEST: str = _config_digest(StaticAnalysisConfig())
+
+
+def config_digest(config: StaticAnalysisConfig | None = None) -> str:
+    """sha256 stage-config digest binding the limits AND the rule tables.
+
+    Round-3 review hardening (N11): the severity maps are rules, and a
+    rule change must change the digest — a digest over the numeric
+    limits alone would let two runs with different severity mappings
+    share a stage digest. ``_assemble`` embeds this digest (computed
+    live) in every stage result, so an error stage built by the CLI
+    carries the same digest the real stage would have carried.
+    """
+    return _config_digest(config if config is not None else StaticAnalysisConfig())
 
 
 def _parse_json(text: str, tool: str) -> object:
@@ -370,6 +461,46 @@ def _validate_relative_path(tool: str, value: object) -> str:
     return path
 
 
+def _validate_repo_root(tool: str, repo_root: object) -> str:
+    """Validate and canonicalise the repository root (absolute POSIX)."""
+    if not isinstance(repo_root, str):
+        raise StaticAnalysisParseError(f"{tool}: repo_root must be a string")
+    if not repo_root:
+        raise StaticAnalysisParseError(f"{tool}: repo_root must be a non-empty path")
+    if not repo_root.isprintable():
+        raise StaticAnalysisParseError(
+            f"{tool}: non-printable character in repo_root: {repo_root[:60]!r}"
+        )
+    root = posixpath.normpath(repo_root)
+    if not root.startswith("/"):
+        raise StaticAnalysisParseError(
+            f"{tool}: repo_root must be an absolute POSIX path: {repo_root[:60]!r}"
+        )
+    return root
+
+
+def _resolve_tool_path(tool: str, value: object, repo_root: str | None) -> str:
+    """Resolve one tool-reported path, fail closed, never silently normalised.
+
+    Without a ``repo_root`` the documented strict relative-only rule
+    applies. With one, an absolute path inside the root relativises to
+    it (real pyright emits absolute host paths by default); anything
+    that normalises outside the root is rejected — the tool has no
+    business reporting files outside the repository.
+    """
+    if not isinstance(value, str):
+        raise StaticAnalysisParseError(f"{tool}: path must be a string")
+    if repo_root is None or not value.startswith("/"):
+        return _validate_relative_path(tool, value)
+    resolved = posixpath.normpath(value)
+    if resolved == repo_root:
+        raise StaticAnalysisParseError(f"{tool}: path is the repo root itself: {value[:60]!r}")
+    prefix = "/" if repo_root == "/" else repo_root + "/"
+    if not resolved.startswith(prefix):
+        raise StaticAnalysisParseError(f"{tool}: path outside the repo root: {value[:60]!r}")
+    return _validate_relative_path(tool, resolved[len(prefix) :])
+
+
 def _validate_line(tool: str, field: str, value: object) -> int:
     """Validate a 1-based line number of integral type."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -381,7 +512,7 @@ def _validate_line(tool: str, field: str, value: object) -> int:
 
 def _severity_key(
     tool: str,
-    mapping: dict[str, FindingSeverity],
+    mapping: Mapping[str, FindingSeverity],
     value: object,
 ) -> str:
     """Return the validated raw severity string (a key of ``mapping``)."""
@@ -416,13 +547,29 @@ def _strip_bandit_dot_slash(path: str) -> str:
 # --- per-tool entry parsing ---------------------------------------------
 
 
-def _parse_ruff_entry(tool: str, raw: object, index: int) -> _Entry:
+def _relativise_message(message: str, repo_root: str | None) -> str:
+    """Keep machine-absolute repo-root paths out of finding messages (N9).
+
+    Real tools quote the repo root inside message text (``'os' imported
+    but unused in /abs/repo/src/a.py``); with a ``repo_root`` every
+    occurrence of the root prefix is stripped from the message, so the
+    report and verdict carry repository-relative paths only. Without a
+    root the message is unchanged — the opt-out never guesses a prefix.
+    """
+    if repo_root is None:
+        return message
+    return message.replace(repo_root + "/", "")
+
+
+def _parse_ruff_entry(tool: str, raw: object, index: int, repo_root: str | None) -> _Entry:
     entry = _as_entry(tool, raw, index)
     code = _validate_rule_id(tool, _require_field(tool, entry, "code"))
-    path = _validate_relative_path(tool, _require_field(tool, entry, "filename"))
+    path = _resolve_tool_path(tool, _require_field(tool, entry, "filename"), repo_root)
     location = _as_dict(tool, _require_field(tool, entry, "location"), "'location'")
     row = _validate_line(tool, "location.row", _require_field(tool, location, "row"))
-    message = _validate_message(tool, _require_field(tool, entry, "message"))
+    message = _relativise_message(
+        _validate_message(tool, _require_field(tool, entry, "message")), repo_root
+    )
     severity_key = _severity_key(tool, RUFF_SEVERITY_MAP, _require_field(tool, entry, "severity"))
     return _Entry(
         rule_id=f"RUF-{code}",
@@ -433,15 +580,17 @@ def _parse_ruff_entry(tool: str, raw: object, index: int) -> _Entry:
     )
 
 
-def _parse_bandit_entry(tool: str, raw: object, index: int) -> _Entry:
+def _parse_bandit_entry(tool: str, raw: object, index: int, repo_root: str | None) -> _Entry:
     entry = _as_entry(tool, raw, index)
     test_id = _validate_rule_id(tool, _require_field(tool, entry, "test_id"))
     raw_path = _require_field(tool, entry, "filename")
     if not isinstance(raw_path, str):
         raise StaticAnalysisParseError(f"{tool}: 'filename' must be a string")
-    path = _validate_relative_path(tool, _strip_bandit_dot_slash(raw_path))
+    path = _resolve_tool_path(tool, _strip_bandit_dot_slash(raw_path), repo_root)
     line = _validate_line(tool, "line_number", _require_field(tool, entry, "line_number"))
-    message = _validate_message(tool, _require_field(tool, entry, "issue_text"))
+    message = _relativise_message(
+        _validate_message(tool, _require_field(tool, entry, "issue_text")), repo_root
+    )
     severity_key = _severity_key(
         tool, BANDIT_SEVERITY_MAP, _require_field(tool, entry, "issue_severity")
     )
@@ -454,23 +603,34 @@ def _parse_bandit_entry(tool: str, raw: object, index: int) -> _Entry:
     )
 
 
-def _parse_pyright_entry(tool: str, raw: object, index: int) -> _Entry:
+def _parse_pyright_entry(tool: str, raw: object, index: int, repo_root: str | None) -> _Entry:
     entry = _as_entry(tool, raw, index)
-    path = _validate_relative_path(tool, _require_field(tool, entry, "file"))
+    path = _resolve_tool_path(tool, _require_field(tool, entry, "file"), repo_root)
     severity_key = _severity_key(
         tool, PYRIGHT_SEVERITY_MAP, _require_field(tool, entry, "severity")
     )
-    message = _validate_message(tool, _require_field(tool, entry, "message"))
-    range_ = _as_dict(tool, _require_field(tool, entry, "range"), "'range'")
-    start = _as_dict(tool, _require_field(tool, range_, "start"), "'range.start'")
-    zero_based = _require_field(tool, start, "line")
-    if isinstance(zero_based, bool) or not isinstance(zero_based, int):
-        raise StaticAnalysisParseError(f"{tool}: 'range.start.line' must be an integer")
-    if zero_based < 0:
-        raise StaticAnalysisParseError(f"{tool}: 'range.start.line' out of range: {zero_based}")
-    line = zero_based + 1
-    if line > MAX_LINE_NUMBER:
-        raise StaticAnalysisParseError(f"{tool}: line out of range: {line}")
+    message = _relativise_message(
+        _validate_message(tool, _require_field(tool, entry, "message")), repo_root
+    )
+    # Round-3 review hardening (N8): a diagnostic without a range — or
+    # with an explicit null range, which real pyright emits for
+    # file-level diagnostics — anchors at line 1 instead of failing the
+    # whole stage; a range that is PRESENT but malformed still fails
+    # closed (it is a parse error, not a missing anchor).
+    raw_range = entry.get("range")
+    if raw_range is None:
+        line = 1
+    else:
+        range_ = _as_dict(tool, raw_range, "'range'")
+        start = _as_dict(tool, _require_field(tool, range_, "start"), "'range.start'")
+        zero_based = _require_field(tool, start, "line")
+        if isinstance(zero_based, bool) or not isinstance(zero_based, int):
+            raise StaticAnalysisParseError(f"{tool}: 'range.start.line' must be an integer")
+        if zero_based < 0:
+            raise StaticAnalysisParseError(f"{tool}: 'range.start.line' out of range: {zero_based}")
+        line = zero_based + 1
+        if line > MAX_LINE_NUMBER:
+            raise StaticAnalysisParseError(f"{tool}: line out of range: {line}")
     rule = _validate_rule_id(tool, entry.get("rule", PYRIGHT_MISSING_RULE_ID))
     return _Entry(
         rule_id=f"PYRIGHT-{rule}",
@@ -484,12 +644,12 @@ def _parse_pyright_entry(tool: str, raw: object, index: int) -> _Entry:
 # --- per-tool document parsing (shape + cross-validation) ----------------
 
 
-def _parse_ruff(tool: str, data: object) -> list[_Entry]:
+def _parse_ruff(tool: str, data: object, repo_root: str | None) -> list[_Entry]:
     items = _as_list(tool, data)
-    return [_parse_ruff_entry(tool, raw, index) for index, raw in enumerate(items)]
+    return [_parse_ruff_entry(tool, raw, index, repo_root) for index, raw in enumerate(items)]
 
 
-def _parse_bandit(tool: str, data: object) -> list[_Entry]:
+def _parse_bandit(tool: str, data: object, repo_root: str | None) -> list[_Entry]:
     document = _as_dict(tool, data, "top-level document")
     errors = _require_field(tool, document, "errors")
     if not isinstance(errors, list):
@@ -502,7 +662,9 @@ def _parse_bandit(tool: str, data: object) -> list[_Entry]:
     metrics = _require_field(tool, document, "metrics")
     metrics_dict = _as_dict(tool, metrics, "'metrics'")
     result_items = cast("list[object]", results)
-    entries = [_parse_bandit_entry(tool, raw, index) for index, raw in enumerate(result_items)]
+    entries = [
+        _parse_bandit_entry(tool, raw, index, repo_root) for index, raw in enumerate(result_items)
+    ]
     severity_tallies: dict[str, int] = {}
     for raw in result_items:
         entry = _as_entry(tool, raw, 0)
@@ -542,7 +704,8 @@ def _cross_check_bandit_metrics(
         )
 
 
-def _parse_pyright(tool: str, data: object) -> list[_Entry]:
+def _parse_pyright(tool: str, data: object, repo_root: str | None) -> tuple[list[_Entry], int]:
+    """Parse a pyright document; return (entries, reported-error count)."""
     document = _as_dict(tool, data, "top-level document")
     diagnostics = _require_field(tool, document, "generalDiagnostics")
     if not isinstance(diagnostics, list):
@@ -550,14 +713,14 @@ def _parse_pyright(tool: str, data: object) -> list[_Entry]:
     summary = _require_field(tool, document, "summary")
     summary_dict = _as_dict(tool, summary, "'summary'")
     items = cast("list[object]", diagnostics)
-    entries = [_parse_pyright_entry(tool, raw, index) for index, raw in enumerate(items)]
+    entries = [_parse_pyright_entry(tool, raw, index, repo_root) for index, raw in enumerate(items)]
     severity_tallies: dict[str, int] = {}
     for raw in items:
         entry = _as_entry(tool, raw, 0)
         key = _severity_key(tool, PYRIGHT_SEVERITY_MAP, _require_field(tool, entry, "severity"))
         severity_tallies[key] = severity_tallies.get(key, 0) + 1
     _cross_check_pyright_summary(tool, summary_dict, severity_tallies)
-    return entries
+    return entries, severity_tallies.get("error", 0)
 
 
 def _cross_check_pyright_summary(
@@ -588,16 +751,34 @@ def _cross_check_pyright_summary(
 
 
 def _finding_event(tool: str, rule_id: str, path: str, message: str) -> IntegrityEvent:
+    """One INFO citation event per finding (round-5, B4 policy).
+
+    The finding itself is already the evidence — its severity drives
+    the decision (high/critical findings block through the verdict's
+    hard-severity rule, soft findings are cited non-blockingly). A HARD
+    event would mean a tamper signal, which an ordinary lint finding is
+    not: previously every low ruff finding arrived with a hard event,
+    so the trace called the findings "(non-blocking)" while the run
+    blocked anyway — the decision-driving channel and the wording now
+    agree (documented in the module's "Severity policy" section).
+    """
     return IntegrityEvent(
-        event_class="hard",
+        event_class="info",
         kind="finding",
         evidence_hash=_sha256(tool, f"{rule_id}\n{path}\n{message}"),
     )
 
 
 def _duplicate_event(tool: str, rule_id: str, path: str) -> IntegrityEvent:
+    """One SOFT duplicate event per duplicated fingerprint (round-5, B4).
+
+    A duplicated fingerprint is a bookkeeping anomaly in the tool's
+    output — suspicious enough for a human decision point (never a
+    pass), not evidence of tampering (never a block): soft is exactly
+    that signal.
+    """
     return IntegrityEvent(
-        event_class="hard",
+        event_class="soft",
         kind="duplicate_finding",
         evidence_hash=_sha256(tool, f"{rule_id}\n{path}\nduplicate"),
     )
@@ -643,20 +824,101 @@ def _emit_findings(
     return tuple(findings), tuple(events)
 
 
-def _check_exit_code(tool: str, exit_code: int, has_findings: bool) -> None:
-    """``exit_code`` is typed int at the boundary; bool is refused."""
+def _check_exit_code(tool: str, exit_code: int, finding_count: int, error_count: int) -> None:
+    """Normalise the exit code per tool, fail closed on any mismatch.
+
+    One cross-check, per-tool semantics: ruff and bandit exit 1 iff any
+    finding exists. pyright follows the REAL CLI semantics (round-3
+    review hardening, B2 — verified against pyright 1.1.414): exit 0
+    means no error diagnostics, exit 1 means ONE OR MORE errors (the
+    count is not the exit code), and exits 2/3/4 mean the tool itself
+    failed (configuration/usage/internal error) — that output cannot be
+    trusted as evidence, so it is rejected rather than parsed. Warnings
+    and information diagnostics never count towards the exit code.
+    ``exit_code`` is typed int at the boundary; bool is refused.
+    """
     if isinstance(exit_code, bool):
         raise StaticAnalysisParseError(f"{tool}: exit code must be an integer, not bool")
-    if exit_code not in (0, 1):
-        raise StaticAnalysisParseError(f"{tool}: unexpected exit code: {exit_code}")
-    if exit_code == 0 and has_findings:
+    if tool in ("ruff", "bandit"):
+        expected = 1 if finding_count else 0
+        if exit_code != expected:
+            raise StaticAnalysisParseError(
+                f"{tool}: exit code {exit_code} contradicts the output "
+                f"({finding_count} finding(s), expected exit code {expected}) "
+                f"(exit code vs output mismatch)"
+            )
+    elif exit_code == 0:
+        if error_count != 0:
+            raise StaticAnalysisParseError(
+                f"{tool}: exit code 0 contradicts the output "
+                f"({error_count} error diagnostic(s) — expected exit code 1) "
+                "(exit code vs output mismatch)"
+            )
+    elif exit_code == 1:
+        if error_count < 1:
+            raise StaticAnalysisParseError(
+                f"{tool}: exit code 1 contradicts the output "
+                f"({error_count} error diagnostic(s) — exit 1 requires at least "
+                "one error diagnostic) (exit code vs output mismatch)"
+            )
+    else:
         raise StaticAnalysisParseError(
-            f"{tool}: exit code 0 with findings in output (exit code vs output mismatch)"
+            f"{tool}: exit code {exit_code} is not 0 or 1 — pyright exits 2/3/4 "
+            "on its own configuration, usage or internal errors, so the output "
+            "cannot be trusted as evidence (exit code vs output mismatch)"
         )
-    if exit_code == 1 and not has_findings:
+
+
+def _validate_identity_attestation(tool: str, field: str, value: object) -> str:
+    """Validate one caller-attested identity string (version/executable)."""
+    if not isinstance(value, str):
         raise StaticAnalysisParseError(
-            f"{tool}: exit code 1 with no findings in output (exit code vs output mismatch)"
+            f"{tool}: {field} identity attestation must be a string, got {type(value).__name__}"
         )
+    if not value.strip():
+        raise StaticAnalysisParseError(f"{tool}: {field} identity attestation must not be blank")
+    if not value.isprintable():
+        raise StaticAnalysisParseError(
+            f"{tool}: {field} identity attestation must be printable: {value[:60]!r}"
+        )
+    return value
+
+
+def tool_identity_digest(
+    tool: str,
+    *,
+    tool_version: str | None = None,
+    tool_executable: str | None = None,
+) -> str:
+    """The ``tool_digest`` binding the tool with its attested identity.
+
+    Without an attestation this is the documented name-only digest
+    (``"sha256:" + sha256(tool id)``) — the adapter never invents facts
+    it did not observe. With attested version and/or executable it is
+    sha256 over the canonical ``tool=``/``version=``/``executable=``
+    payload, so two builds of the same tool name with different
+    versions or executables never share a digest; recomputing the
+    helper over the same attestations verifies it. Blank or
+    non-printable attestations fail closed.
+
+    The attestations are CALLER CLAIMS about what ran, not proof of
+    execution — see the module's "Attestation trust boundary" section
+    (round-4, note 8) for the exact boundary and the M1 deferral.
+    """
+    if tool not in TOOL_IDS:
+        raise StaticAnalysisParseError(f"unknown tool: {tool!r}")
+    if tool_version is None and tool_executable is None:
+        return "sha256:" + hashlib.sha256(tool.encode("utf-8")).hexdigest()
+    parts = [f"tool={tool}"]
+    if tool_version is not None:
+        parts.append(
+            f"version={_validate_identity_attestation(tool, 'tool_version', tool_version)}"
+        )
+    if tool_executable is not None:
+        parts.append(
+            f"executable={_validate_identity_attestation(tool, 'tool_executable', tool_executable)}"
+        )
+    return "sha256:" + hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
 def _assemble(
@@ -665,6 +927,9 @@ def _assemble(
     output: str,
     *,
     tool_exit_code: int | None = None,
+    error_count: int = 0,
+    tool_version: str | None = None,
+    tool_executable: str | None = None,
     config: StaticAnalysisConfig | None = None,
     started: datetime | None = None,
     ended: datetime | None = None,
@@ -677,14 +942,26 @@ def _assemble(
         )
     findings, events = _emit_findings(tool, entries)
     if tool_exit_code is not None:
-        _check_exit_code(tool, tool_exit_code, bool(findings))
-    outcome: Literal["passed", "failed"] = "failed" if findings else "passed"
+        _check_exit_code(tool, tool_exit_code, len(findings), error_count)
+    # Round-5 review hardening (B4): the stage FAILS only on hard
+    # severities. Soft findings are advisory evidence — counted, cited
+    # in the trace and carried in the report — and a "failed" required
+    # stage would block the run through the verdict engine, making the
+    # documented "soft severities never block" policy a lie in the
+    # decision while the trace wording claimed "(non-blocking)". A
+    # high/critical finding fails the stage AND blocks through the
+    # verdict's hard-severity rule: both channels agree.
+    outcome: Literal["passed", "failed"] = (
+        "failed" if any(finding.severity in HARD_SEVERITIES for finding in findings) else "passed"
+    )
     stage_result = StageResult(
         stage=STAGE_NAME,
         required=True,
         outcome=outcome,
-        tool_digest="sha256:" + hashlib.sha256(tool.encode("utf-8")).hexdigest(),
-        stage_config_digest=STATIC_ANALYSIS_CONFIG_DIGEST,
+        tool_digest=tool_identity_digest(
+            tool, tool_version=tool_version, tool_executable=tool_executable
+        ),
+        stage_config_digest=config_digest(),
         runtime_config_digest=_config_digest(applied_config),
         baseline_ref=None,
         evidence_hashes=(_sha256(tool, output),),
@@ -699,32 +976,38 @@ def _assemble(
     )
 
 
-def _parse_entries(tool: str, output: str) -> list[_Entry]:
-    """Parse one tool's output into validated entries (fail closed)."""
+def _parse_entries(tool: str, output: str, repo_root: str | None) -> tuple[list[_Entry], int]:
+    """Parse one tool's output into validated entries (fail closed).
+
+    Returns ``(entries, error_count)`` where ``error_count`` is the
+    number of raw-``error`` diagnostics — the count pyright's exit code
+    must equal; ruff and bandit do not use it.
+    """
     data = _parse_json(output, tool)
     if tool == "ruff":
-        return _parse_ruff(tool, data)
+        return _parse_ruff(tool, data, repo_root), 0
     if tool == "bandit":
-        return _parse_bandit(tool, data)
-    return _parse_pyright(tool, data)
+        return _parse_bandit(tool, data, repo_root), 0
+    return _parse_pyright(tool, data, repo_root)
 
 
 def normalise_ruff_json(output: str) -> StaticAnalysisResult:
     """Normalise ruff ``--output-format json`` output into contracts."""
     tool = "ruff"
-    return _assemble(tool, _parse_ruff(tool, _parse_json(output, tool)), output)
+    return _assemble(tool, _parse_ruff(tool, _parse_json(output, tool), None), output)
 
 
 def normalise_bandit_json(output: str) -> StaticAnalysisResult:
     """Normalise bandit ``-f json`` output into contracts."""
     tool = "bandit"
-    return _assemble(tool, _parse_bandit(tool, _parse_json(output, tool)), output)
+    return _assemble(tool, _parse_bandit(tool, _parse_json(output, tool), None), output)
 
 
 def normalise_pyright_json(output: str) -> StaticAnalysisResult:
     """Normalise pyright ``--outputjson`` output into contracts."""
     tool = "pyright"
-    return _assemble(tool, _parse_pyright(tool, _parse_json(output, tool)), output)
+    entries, _error_count = _parse_pyright(tool, _parse_json(output, tool), None)
+    return _assemble(tool, entries, output)
 
 
 def run_static_analysis(
@@ -732,6 +1015,9 @@ def run_static_analysis(
     *,
     tool: str,
     tool_exit_code: int | None = None,
+    repo_root: str | None = None,
+    tool_version: str | None = None,
+    tool_executable: str | None = None,
     config: StaticAnalysisConfig | None = None,
     started: datetime | None = None,
     ended: datetime | None = None,
@@ -740,18 +1026,28 @@ def run_static_analysis(
 
     ``tool`` selects the dialect (``"ruff"``, ``"bandit"``,
     ``"pyright"``); ``tool_exit_code``, when the caller captured it, is
-    cross-checked against the parsed output and a mismatch fails closed.
-    Raises ``StaticAnalysisParseError`` on malformed or inconsistent
-    input; mapping it to a ``StageResult`` with outcome ``error`` is the
-    future CLI's responsibility.
+    normalised per tool and a mismatch fails closed; ``repo_root`` (an
+    absolute POSIX path) relativises absolute tool paths inside it,
+    keeping host paths out of findings, reports and verdicts;
+    ``tool_version`` and ``tool_executable`` are the caller's identity
+    attestations — claims, not proof of execution — and bind into
+    ``tool_digest`` (see the module's "Attestation trust boundary"
+    section). Raises ``StaticAnalysisParseError`` on malformed or
+    inconsistent input; the Session 5 CLI (``gate_core.cli``) maps that
+    to a ``StageResult`` with outcome ``error``.
     """
     if tool not in TOOL_IDS:
         raise StaticAnalysisParseError(f"unknown tool: {tool!r}")
+    root = _validate_repo_root(tool, repo_root) if repo_root is not None else None
+    entries, error_count = _parse_entries(tool, output, root)
     return _assemble(
         tool,
-        _parse_entries(tool, output),
+        entries,
         output,
         tool_exit_code=tool_exit_code,
+        error_count=error_count,
+        tool_version=tool_version,
+        tool_executable=tool_executable,
         config=config,
         started=started,
         ended=ended,

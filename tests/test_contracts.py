@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from gate_core import diff_guard, verdict
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 
 HEX64: str = "a" * 64
@@ -245,11 +246,13 @@ class TestFinding:
             make_finding(path="")
 
     def test_backslash_traversal_path_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="parent-directory"):
+        # Round-5 (D1): a backslash is rejected outright (POSIX paths
+        # only) before any segment analysis — never normalised.
+        with pytest.raises(ValidationError, match="backslash"):
             make_finding(path="..\\secrets")
 
     def test_mixed_separator_traversal_path_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="parent-directory"):
+        with pytest.raises(ValidationError, match="backslash"):
             make_finding(path="src\\..\\secrets.txt")
 
     def test_drive_relative_path_rejected(self) -> None:
@@ -342,3 +345,223 @@ class TestProperties:
         )
         restored = StageResult.model_validate_json(result.model_dump_json())
         assert restored == result
+
+
+# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+
+
+class TestContractModelCopyValidation:
+    """Review fix (round 2, note 5): contract ``model_copy`` must validate.
+
+    pydantic's default ``model_copy(update=...)`` writes fields into the
+    frozen instance without any validation, so an update can launder an
+    empty stage name, a bogus outcome, an out-of-range line or a malformed
+    digest into a contract object — the wire format itself. Every copy
+    must rebuild through ``__init__`` so all validators run again.
+    """
+
+    @staticmethod
+    def _stage_result() -> StageResult:
+        return StageResult(
+            stage="diff_guard",
+            required=True,
+            outcome="passed",
+            stage_config_digest=DIGEST,
+            runtime_config_digest=DIGEST,
+            evidence_hashes=(HEX64,),
+            started=START,
+            ended=END,
+        )
+
+    @staticmethod
+    def _finding() -> Finding:
+        return Finding(
+            fingerprint="RUF-F401:src/a.py:1",
+            severity="low",
+            status="new",
+            rule_id="RUF-F401",
+            path="src/a.py",
+            line=1,
+            message="unused import",
+        )
+
+    def test_stage_result_model_copy_invalid_update_raises(self) -> None:
+        base = self._stage_result()
+        with pytest.raises(ValidationError):
+            base.model_copy(update={"stage": ""})
+        with pytest.raises(ValidationError):
+            base.model_copy(update={"outcome": "bogus"})  # type: ignore[dict-item]
+        with pytest.raises(ValidationError):
+            base.model_copy(update={"evidence_hashes": ("nothex",)})
+        with pytest.raises(ValidationError):
+            base.model_copy(update={"surprise": 1})  # type: ignore[dict-item]
+
+    def test_stage_result_model_copy_valid_update_round_trips(self) -> None:
+        base = self._stage_result()
+        clone = base.model_copy(update={"outcome": "failed"})
+        assert clone.outcome == "failed"
+        assert clone.stage == base.stage
+        assert clone.stage_config_digest == base.stage_config_digest
+        assert clone.started == base.started and clone.ended == base.ended
+
+    def test_stage_result_model_copy_without_update_is_valid(self) -> None:
+        assert self._stage_result().model_copy() == self._stage_result()
+
+    def test_finding_model_copy_invalid_update_raises(self) -> None:
+        finding = self._finding()
+        with pytest.raises(ValidationError):
+            finding.model_copy(update={"severity": "extreme"})  # type: ignore[dict-item]
+        with pytest.raises(ValidationError):
+            finding.model_copy(update={"line": 0})
+        with pytest.raises(ValidationError):
+            finding.model_copy(update={"path": "../escape.py"})
+
+    def test_finding_model_copy_valid_update_round_trips(self) -> None:
+        finding = self._finding()
+        clone = finding.model_copy(update={"line": 2})
+        assert clone.line == 2
+        assert clone.fingerprint == finding.fingerprint
+
+    def test_integrity_event_model_copy_invalid_update_raises(self) -> None:
+        event = IntegrityEvent(event_class="hard", kind="finding", evidence_hash=HEX64)
+        with pytest.raises(ValidationError):
+            event.model_copy(update={"evidence_hash": "nothex"})
+        with pytest.raises(ValidationError):
+            event.model_copy(update={"event_class": "impossible"})  # type: ignore[dict-item]
+
+    def test_integrity_event_model_copy_valid_update_round_trips(self) -> None:
+        event = IntegrityEvent(event_class="hard", kind="finding", evidence_hash=HEX64)
+        clone = event.model_copy(update={"kind": "duplicate_finding"})
+        assert clone.kind == "duplicate_finding"
+        assert clone.evidence_hash == event.evidence_hash
+
+    def test_model_construct_validates_on_every_contract(self) -> None:
+        with pytest.raises(ValidationError):
+            StageResult.model_construct(
+                stage="",
+                required=True,
+                outcome="passed",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            )
+        with pytest.raises(ValidationError):
+            Finding.model_construct(
+                fingerprint="",
+                severity="low",
+                status="new",
+                rule_id="r",
+                path="src/a.py",
+                line=1,
+                message="m",
+            )
+        with pytest.raises(TypeError):
+            bad_fields: Any = [1]  # deliberately not a set of field names
+            IntegrityEvent.model_construct(
+                bad_fields, event_class="hard", kind="k", evidence_hash=HEX64
+            )  # a non-set _fields_set is a TypeError, never ignored
+
+
+class TestRound2TaxonomyCrossModule:
+    """Review pin (round 2, note 15): one taxonomy across every module.
+
+    Outcomes and severities are zero-filled from the contract Literals; a
+    module re-spelling a value would drift the whole report. The pin uses
+    public behaviour only (zero-filled summary keys, emitted findings).
+    """
+
+    def test_outcome_vocabulary_is_single_sourced(self) -> None:
+        literal = set(get_args(StageResult.model_fields["outcome"].annotation))
+        stages = [
+            StageResult(
+                stage="a",
+                required=True,
+                outcome="passed",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+            StageResult(
+                stage="b",
+                required=True,
+                outcome="failed",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+            StageResult(
+                stage="c",
+                required=True,
+                outcome="skipped",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+            StageResult(
+                stage="d",
+                required=True,
+                outcome="error",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+            StageResult(
+                stage="e",
+                required=False,
+                outcome="not_required",
+                stage_config_digest=DIGEST,
+                runtime_config_digest=DIGEST,
+            ),
+        ]
+        summary = verdict.render_verdict(stages, ("a", "b", "c", "d", "e")).summary
+        assert set(summary.stages_by_outcome) == literal
+
+    def test_severity_vocabulary_is_single_sourced(self) -> None:
+        literal = set(get_args(Finding.model_fields["severity"].annotation))
+        findings = [
+            Finding(
+                fingerprint=f"RUF-F40{i}:src/a.py:{i}",
+                severity=severity,
+                status="new",
+                rule_id=f"RUF-F40{i}",
+                path="src/a.py",
+                line=i + 1,
+                message="unused import",
+            )
+            for i, severity in enumerate(sorted(literal))
+        ]
+        stage = StageResult(
+            stage="a",
+            required=True,
+            outcome="failed",
+            stage_config_digest=DIGEST,
+            runtime_config_digest=DIGEST,
+        )
+        summary = verdict.render_verdict([stage], ("a",), {"a": findings}).summary
+        assert set(summary.findings_by_severity) == literal
+
+    def test_hard_severities_stay_within_the_contract_ladder(self) -> None:
+        literal = set(get_args(Finding.model_fields["severity"].annotation))
+        assert literal >= verdict.HARD_SEVERITIES
+        assert frozenset({"high", "critical"}) == verdict.HARD_SEVERITIES
+
+    def test_static_severity_map_values_stay_in_the_ladder(self) -> None:
+        from gate_core import static_analysis
+
+        literal = set(get_args(Finding.model_fields["severity"].annotation))
+        for value in (
+            *static_analysis.RUFF_SEVERITY_MAP.values(),
+            *static_analysis.BANDIT_SEVERITY_MAP.values(),
+            *static_analysis.PYRIGHT_SEVERITY_MAP.values(),
+        ):
+            assert value in literal
+
+    def test_diff_guard_signal_severities_stay_hard(self) -> None:
+        diff = (
+            "diff --git a/.env b/.env\n"
+            "--- a/.env\n+++ b/.env\n@@ -0,0 +1 @@\n+SECRET=1\n"
+            "diff --git a/pyproject.toml b/pyproject.toml\n"
+            "--- a/pyproject.toml\n+++ b/pyproject.toml\n"
+            "@@ -1 +1 @@\n-a\n+b\n"
+        )
+        result = diff_guard.run_diff_guard(diff)
+        literal = set(get_args(Finding.model_fields["severity"].annotation))
+        assert {finding.severity for finding in result.findings} == {"critical", "high"}
+        assert {finding.severity for finding in result.findings} <= literal
+        assert {finding.severity for finding in result.findings} <= verdict.HARD_SEVERITIES
+        assert result.stage_result.stage == diff_guard.STAGE_NAME

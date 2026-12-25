@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator, Mapping
-from typing import Any, get_type_hints
+from typing import Any, ClassVar, get_type_hints
 
 import pytest
 from hypothesis import given
@@ -186,12 +186,14 @@ class TestPassPath:
         assert result.decision == "pass"
         assert "(optional)" in result.decision_trace[2]
 
-    def test_optional_skipped_stage_still_passes(self) -> None:
+    def test_optional_skipped_stage_is_needs_human(self) -> None:
+        # Round-5 (A3): a skipped stage means the run is incomplete —
+        # optional or not, a human decides; never a pass.
         optional = make_stage_result(stage="audit", required=False, outcome="skipped")
         stages = [make_stage_result(), make_stage_result(stage="tests"), optional]
         result = verdict.render_verdict(stages, REQUIRED)
-        assert result.decision == "pass"
-        assert "outcome=skipped (optional stage not run)" in result.decision_trace[2]
+        assert result.decision == "needs_human"
+        assert "outcome=skipped -> needs_human" in result.decision_trace[2]
 
     def test_optional_not_required_outcome_still_passes(self) -> None:
         optional = make_stage_result(stage="audit", required=False, outcome="not_required")
@@ -210,10 +212,12 @@ class TestPassPath:
         assert result.summary.soft_findings == 2
         assert result.summary.hard_findings == 0
 
-    def test_no_required_stages_passes(self) -> None:
+    def test_no_required_stages_is_needs_human(self) -> None:
+        # Round-5 (A3): a run that required nothing verified nothing as
+        # mandatory — "not-required-only" stages are a human decision.
         result = verdict.render_verdict([make_stage_result(stage="audit", required=False)], ())
-        assert result.decision == "pass"
-        assert result.decision_trace[-1].startswith("no required stages")
+        assert result.decision == "needs_human"
+        assert "no required stages: nothing was verified as mandatory" in result.decision_trace[-1]
         assert result.summary.required_stages == 0
 
 
@@ -1043,3 +1047,136 @@ class TestFieldsSetFrozenset:
         }
         with pytest.raises(TypeError, match="set or frozenset of field names or None"):
             verdict.Verdict.model_construct(bad_fields_set, **values)
+
+
+class TestDecisionStrictnessReadOnly:
+    """Review fix: the strictness table is shared read-only state.
+
+    ``DECISION_STRICTNESS`` is a module constant consulted by every
+    verdict render; a mutable dict could be corrupted by one caller and
+    silently change every later run's ranking. It is now a read-only
+    mapping, and the documented table is unchanged.
+    """
+
+    def test_decision_strictness_rejects_item_assignment(self) -> None:
+        with pytest.raises(TypeError):
+            verdict.DECISION_STRICTNESS["pass"] = 99  # type: ignore[index]
+
+    def test_decision_strictness_keeps_documented_table(self) -> None:
+        assert verdict.DECISION_STRICTNESS == {"pass": 0, "needs_human": 1, "block": 2}
+
+
+class TestModelCopyFailClosed:
+    """Review fix: ``model_copy`` never bypasses validation on the models.
+
+    pydantic's default ``model_copy`` writes ``update`` fields into the
+    instance without validation, letting an unknown decision or a wrong
+    type into a frozen verdict — exactly the laundering the hardened
+    ``model_construct`` already prevents. The override rebuilds through
+    ``__init__``.
+    """
+
+    def test_verdict_model_copy_update_is_validated(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        with pytest.raises((TypeError, ValueError)):
+            result.model_copy(update={"decision": "nonsense"})
+
+    def test_summary_model_copy_update_is_validated(self) -> None:
+        summary = make_summary()
+        with pytest.raises((TypeError, ValueError)):
+            summary.model_copy(update={"total_stages": "many"})
+
+    def test_verdict_model_copy_valid_update_round_trips(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        clone = result.model_copy(update={"decision": "needs_human"})
+        assert clone.decision == "needs_human"
+        assert clone.summary == result.summary
+        assert clone.decision_trace == result.decision_trace
+
+    def test_verdict_model_copy_without_update_returns_valid_value(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        assert result.model_copy() == result
+
+
+# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+
+
+class TestRound2ReadOnlySummaryExposure:
+    """Review fix (round 2, note 3): the rendered summary is read-only.
+
+    ``render_verdict`` snapshots its inputs, but the verdict then exposed
+    plain ``dict`` counts: any caller could mutate
+    ``summary.stages_by_outcome`` after the render and silently change
+    the counts a later serialisation reports. The exposure must be an
+    immutable mapping, without breaking dict-style reads or equality.
+    """
+
+    def test_stages_by_outcome_rejects_mutation(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        with pytest.raises(TypeError):
+            result.summary.stages_by_outcome["passed"] = 99  # type: ignore[index]
+
+    def test_findings_by_severity_rejects_mutation(self) -> None:
+        findings = {"lint": [make_finding(severity="high")]}
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        with pytest.raises(TypeError):
+            result.summary.findings_by_severity["high"] = 99  # type: ignore[index]
+
+    def test_counts_still_read_like_plain_dicts(self) -> None:
+        findings = {"lint": [make_finding()]}
+        result = verdict.render_verdict([make_stage_result()], ("lint",), findings)
+        assert result.summary.stages_by_outcome == {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "error": 0,
+            "not_required": 0,
+        }
+        assert result.summary.findings_by_severity["low"] == 1
+        assert dict(result.summary.stages_by_outcome) == result.summary.stages_by_outcome
+
+    def test_deep_copy_keeps_counts_read_only_and_independent(self) -> None:
+        result = verdict.render_verdict([make_stage_result()], ("lint",))
+        deep = result.model_copy(deep=True)
+        assert deep.summary.stages_by_outcome is not result.summary.stages_by_outcome
+        with pytest.raises(TypeError):
+            deep.summary.stages_by_outcome["passed"] = 99  # type: ignore[index]
+
+
+class TestRound2SnapshotItemsRobustness:
+    """Review fix (round 2, note 16): ``.items()`` iteration is snapshot-safe.
+
+    ``_snapshot_findings`` iterated ``findings_by_stage.items()``
+    directly, so a value whose iteration mutated the mapping raised an
+    uncontrolled ``RuntimeError`` mid-render. ``build_report`` already
+    snapshots the pairs first (Session 5 round 1); the verdict engine
+    must apply the same discipline.
+    """
+
+    def test_mapping_mutated_during_value_iteration_renders_the_snapshot(self) -> None:
+        finding = make_finding(severity="high")
+        mapping: dict[str, Any] = {}
+        stages = [make_stage_result(), make_stage_result(stage="tests")]
+
+        class MutationOnIteration(tuple[Any, ...]):
+            """A Sequence whose iteration pops a sibling key."""
+
+            pending_pops: ClassVar[list[tuple[dict[str, Any], str]]] = []
+
+            def __new__(cls, items: tuple[Any, ...]) -> MutationOnIteration:
+                return super().__new__(cls, items)
+
+            def __iter__(self) -> Iterator[Any]:
+                parent, victim = self.pending_pops.pop(0)
+                parent.pop(victim, None)
+                return super().__iter__()
+
+        MutationOnIteration.pending_pops.clear()
+        mapping["lint"] = MutationOnIteration((finding,))
+        mapping["tests"] = MutationOnIteration(())
+        MutationOnIteration.pending_pops.extend([(mapping, "tests"), (mapping, "lint")])
+
+        result = verdict.render_verdict(stages, ("lint", "tests"), mapping)
+        assert result.summary.hard_findings == 1
+        assert result.summary.total_stages == 2
+        assert "findings attributed to unknown stage" not in "\n".join(result.decision_trace)

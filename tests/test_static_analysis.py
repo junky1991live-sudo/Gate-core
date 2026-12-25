@@ -31,9 +31,12 @@ from typing import Any, cast
 
 import pytest
 
+from gate_core import static_analysis
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
 from gate_core.static_analysis import (
+    BANDIT_SEVERITY_MAP,
     DEFAULT_MAX_FINDINGS,
+    PYRIGHT_SEVERITY_MAP,
     RUFF_SEVERITY_MAP,
     STATIC_ANALYSIS_CONFIG_DIGEST,
     STATIC_ANALYSIS_STAGE_NAME,
@@ -448,9 +451,25 @@ class TestPyrightNormalisation:
         with pytest.raises(StaticAnalysisParseError, match="file"):
             normalise_pyright_json(pyright_json([diagnostic]))
 
-    def test_missing_range_raises(self) -> None:
+    def test_missing_range_anchors_at_line_one(self) -> None:
+        # Round-3 review hardening (N8): real pyright omits the range for
+        # file-level diagnostics — the finding anchors at line 1 instead
+        # of failing the whole stage; a PRESENT but malformed range still
+        # raises (pinned separately below).
         diagnostic = pyright_diagnostic()
         del diagnostic["range"]
+        result = normalise_pyright_json(pyright_json([diagnostic]))
+        assert result.findings[0].line == 1
+
+    def test_null_range_anchors_at_line_one(self) -> None:
+        diagnostic = pyright_diagnostic()
+        diagnostic["range"] = None
+        result = normalise_pyright_json(pyright_json([diagnostic]))
+        assert result.findings[0].line == 1
+
+    def test_malformed_range_still_raises(self) -> None:
+        diagnostic = pyright_diagnostic()
+        diagnostic["range"] = {"start": "oops"}
         with pytest.raises(StaticAnalysisParseError, match="range"):
             normalise_pyright_json(pyright_json([diagnostic]))
 
@@ -542,9 +561,11 @@ class TestGenericFailClosed:
 
 
 class TestRunStaticAnalysis:
-    def test_ruff_findings_fail_the_stage(self) -> None:
+    def test_ruff_low_findings_keep_the_stage_passing(self) -> None:
+        # Round-5 (B4): ruff errors map to LOW severity — advisory
+        # evidence (counted, cited); only hard severities fail the stage.
         result = run_static_analysis(ruff_json([ruff_diagnostic()]), tool="ruff")
-        assert result.stage_result.outcome == "failed"
+        assert result.stage_result.outcome == "passed"
         assert result.stage_result.stage == STATIC_ANALYSIS_STAGE_NAME
         assert result.stage_result.required is True
 
@@ -600,13 +621,18 @@ class TestRunStaticAnalysis:
         result = run_static_analysis(ruff_json([ruff_diagnostic(), ruff_diagnostic()]), tool="ruff")
         finding_kinds = 2
         assert len(result.events) == finding_kinds + 1  # + duplicate_finding
-        assert all(e.event_class == "hard" for e in result.events)
+        # Round-5 (B4): findings cite as info; the duplicate is a soft
+        # human decision point (never pass, never block).
+        assert all(e.event_class == "info" for e in result.events if e.kind == "finding")
+        assert all(e.event_class == "soft" for e in result.events if e.kind == "duplicate_finding")
 
     def test_stage_result_passed_and_failed_only(self) -> None:
         passed = run_static_analysis(ruff_json([]), tool="ruff")
         failed = run_static_analysis(ruff_json([ruff_diagnostic()]), tool="ruff")
         assert passed.stage_result.outcome == "passed"
-        assert failed.stage_result.outcome == "failed"
+        # Round-5 (B4): low severities are advisory — "failed" is reserved
+        # for hard severities (bandit HIGH below pins that side).
+        assert failed.stage_result.outcome == "passed"
 
     def test_baseline_finding_status_documented(self) -> None:
         # M0 has no baseline store: every finding is "new". The contract
@@ -632,13 +658,17 @@ class TestRunStaticAnalysis:
     def test_exit_code_nonzero_with_findings_consistent(self) -> None:
         # ruff exits 1 when findings exist: consistent, accepted.
         result = run_static_analysis(ruff_json([ruff_diagnostic()]), tool="ruff", tool_exit_code=1)
-        assert result.stage_result.outcome == "failed"
+        # Round-5 (B4): the exit-code cross-check is unchanged; the
+        # low-severity stage itself passes.
+        assert result.stage_result.outcome == "passed"
 
     def test_bandit_exit_code_consistency(self) -> None:
         result = run_static_analysis(
             bandit_json([bandit_finding()]), tool="bandit", tool_exit_code=1
         )
-        assert result.stage_result.outcome == "failed"
+        # Round-5 (B4): a MEDIUM bandit finding is advisory — the stage
+        # passes; bandit HIGH (the hard-severity pin below) still fails.
+        assert result.stage_result.outcome == "passed"
 
     def test_max_findings_config_is_positive_int(self) -> None:
         with pytest.raises(ValueError, match="positive integer"):
@@ -969,3 +999,57 @@ class TestParserHardening:
         ).replace("1", "1" * 5000, 1)
         with pytest.raises(StaticAnalysisParseError, match="malformed"):
             normalise_bandit_json(payload)
+
+
+class TestSeverityMapsReadOnly:
+    """Review fix: the severity mappings are shared read-only state.
+
+    RUFF/BANDIT/PYRIGHT_SEVERITY_MAP are module constants consulted on
+    every normalisation run; a runtime mutation of a plain dict would
+    corrupt every later run in-process. They are now read-only mappings,
+    and the documented tables are unchanged.
+    """
+
+    def test_severity_maps_reject_item_assignment(self) -> None:
+        for mapping in (RUFF_SEVERITY_MAP, BANDIT_SEVERITY_MAP, PYRIGHT_SEVERITY_MAP):
+            with pytest.raises(TypeError):
+                mapping["error"] = "critical"  # type: ignore[index]
+
+    def test_bandit_and_pyright_maps_keep_documented_tables(self) -> None:
+        assert BANDIT_SEVERITY_MAP == {
+            "UNDEFINED": "info",
+            "LOW": "info",
+            "MEDIUM": "medium",
+            "HIGH": "high",
+        }
+        assert PYRIGHT_SEVERITY_MAP == {
+            "error": "low",
+            "warning": "info",
+            "information": "info",
+        }
+
+
+# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+
+
+class TestRound2ModuleDocstringAccuracy:
+    """Review fix (round 2, note 10): the module docstring matches reality.
+
+    The input-format paragraph claimed exit codes are "out of M0
+    scope" while the module takes and cross-checks a caller-supplied
+    ``tool_exit_code`` — a docstring claiming behaviour is absent when
+    it exists. The paragraph must describe the opt-in cross-check
+    exactly as implemented.
+    """
+
+    def test_input_paragraph_no_longer_claims_exit_codes_are_out_of_scope(self) -> None:
+        doc = static_analysis.__doc__ or ""
+        normalized = " ".join(doc.split())
+        assert "exit codes and stdout+stderr interleaving are out of M0 scope" not in normalized
+
+    def test_input_paragraph_documents_the_tool_exit_code_cross_check(self) -> None:
+        doc = static_analysis.__doc__ or ""
+        paragraph = doc[
+            doc.index("Supported tools and input formats") : doc.index("Parsing is fail-closed")
+        ]
+        assert "tool_exit_code" in paragraph
