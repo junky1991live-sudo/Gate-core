@@ -74,9 +74,11 @@ END: datetime = START + timedelta(minutes=1)
 # suppression families), so the literal moved with it; round-8 (Claude
 # H1/H2/M1/L2/L3) retuned them again (the alias-tracking rules, the
 # exact disabling-name set, the marks=/string-hook rules and the
-# isort/yapf disabling-directive split), so the literal moves with it.
+# isort/yapf disabling-directive split), so the literal moves with it;
+# round-9 (Antigravity 4) added the gitleaks/pytype/ty/shellcheck
+# suppression families, so the literal moves with it again.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:12be045951df5e05345ea2dc41b06bd9907774cb14822037cb797acf8f7b2bfe"
+    "sha256:6437321f7f0736af996dca08698b5dab2a2b1916867087e5149a7bdbe46a6995"
 )
 FILE_CLASSES: set[str] = {
     "policy",
@@ -919,8 +921,16 @@ class TestParseUnifiedDiff:
             parse_unified_diff(diff)
 
     def test_ambiguous_b_split_in_diff_git_header_rejected(self) -> None:
+        # Round-9 (Antigravity 6): the pre-fix test used
+        # 'a/dir b/file.py b/dir b/file.py' — a real-git MODIFICATION
+        # header (git repeats the path on both sides and does not quote
+        # spaces), which the fixed parser now resolves through the
+        # unique equal-split candidate. Genuine ambiguity needs an
+        # old!=new pair with an embedded ' b/' and no equal split —
+        # re-pointed below, with the old==new real-git spelling pinned
+        # in the round-9 suite.
         diff = (
-            "diff --git a/dir b/file.py b/dir b/file.py\n"
+            "diff --git a/dir b/file.py b/other.py\n"
             "index 1111111..2222222 100644\n"
             "--- a/whatever.py\n"
             "+++ b/whatever.py\n"

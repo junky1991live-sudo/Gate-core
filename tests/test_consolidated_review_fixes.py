@@ -686,10 +686,22 @@ class TestReportEvidenceBinding:
         assert run.verdict.decision == "block"
 
     def test_bound_digest_rejects_a_flip_flop_findings_mapping(self) -> None:
+        # Round-9 (Antigravity 1) re-pointed this pin at the FIXED
+        # semantics. The pre-fix test encoded the buggy behaviour: it
+        # bound the digest over the EMPTY view, let the flip-flop show
+        # the empty view to the snapshot and the critical-finding view
+        # to the recompute, and expected the build to fail — i.e. it
+        # pinned "the binding verifies the CALLER's re-snapshot", the
+        # exact recompute-over-caller semantics Antigravity 1 flags
+        # (under them, a mapping could instead show the BOUND view to
+        # the recompute and a different view to the snapshot, and the
+        # build silently carried evidence the digest never verified).
+        # The fixed binding verifies THE SNAPSHOT the report carries:
+        # a flip-flop fails closed exactly when the snapshot diverges
+        # from the bound view — pinned both directions below.
         stage = stage_result()
         first: dict[str, tuple[Finding, ...]] = {"lint": ()}
         second: dict[str, tuple[Finding, ...]] = {"lint": (finding(severity="critical"),)}
-        bound = verdict_evidence_digest([stage], ["lint"], first, integrity_events=())
 
         class _FlipFlop(Mapping[str, tuple[Finding, ...]]):
             def __init__(self) -> None:
@@ -708,6 +720,10 @@ class TestReportEvidenceBinding:
                 self._calls += 1
                 return ItemsView(first if self._calls % 2 else second)
 
+        # Bound over the view WITH the critical finding, snapshot takes
+        # the empty view: the report would carry empty evidence under a
+        # digest that verified the critical finding — refused.
+        bound_over_finding = verdict_evidence_digest([stage], ["lint"], second, integrity_events=())
         with pytest.raises(ValueError, match="digest"):
             build_report(
                 required_stages=("lint",),
@@ -716,8 +732,23 @@ class TestReportEvidenceBinding:
                 stage_results=[stage],
                 findings_by_stage=_FlipFlop(),
                 integrity_events=(),
-                bound_evidence_digest=bound,
+                bound_evidence_digest=bound_over_finding,
             )
+        # Bound over the empty view, snapshot takes the empty view: the
+        # report carries exactly what the caller bound, and a later
+        # flip to the critical-finding view can no longer be laundered
+        # past the check (the binding never consults it).
+        bound_over_empty = verdict_evidence_digest([stage], ["lint"], first, integrity_events=())
+        run = build_report(
+            required_stages=("lint",),
+            run_id="r",
+            verdict=render_verdict([stage], ["lint"], first),
+            stage_results=[stage],
+            findings_by_stage=_FlipFlop(),
+            integrity_events=(),
+            bound_evidence_digest=bound_over_empty,
+        )
+        assert run.findings_by_stage["lint"] == ()
 
     def test_cli_report_carries_and_reloads_its_digest(self, tmp_path: Any) -> None:
         outcome = cli.run_gate(
@@ -875,7 +906,14 @@ class TestTestWeakeningMarkers:
         result = run_diff_guard(text)
         assert not any(f.rule_id == "GATE-DG-009" for f in result.findings)
 
-    def test_new_test_file_with_marker_is_not_weakening(self) -> None:
+    def test_new_test_file_with_marker_is_weakening(self) -> None:
+        # Round-9 (Antigravity 3) re-pointed this pin. The pre-fix test
+        # asserted a brand-new test file carrying a module-wide skip
+        # marker raised NO signal — the exact defect: a diff could add a
+        # test file whose tests never run and the gate stayed green.
+        # A disabled test in scope fails closed whether the file is new
+        # or old; an added test file WITHOUT a disabling marker stays
+        # clean (pinned in the round-9 suite).
         text = file_diff(
             "tests/test_brand_new.py",
             added=("+pytestmark = pytest.mark.skip", "+def test_one():", "+    pass"),
@@ -883,7 +921,7 @@ class TestTestWeakeningMarkers:
             change_type="added",
         )
         result = run_diff_guard(text)
-        assert not any(f.rule_id == "GATE-DG-009" for f in result.findings)
+        assert any(f.rule_id == "GATE-DG-009" for f in result.findings)
 
 
 class TestTestWeakeningRenames:

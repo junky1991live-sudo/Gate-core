@@ -1,11 +1,12 @@
 # NOW.md — current state of Gate
 
-Last updated: 2026-12-24, M0 Session 5 (CLI + report) — round-8
-consolidated review fixes applied, plus the round-8 CI citation fix:
-the evidence heads now name only commits reachable from the pushed
-branch refs, and every evidence claim is verified in a FRESH clone
-(the round-8 disposition table is below; the round-6 and round-7
-ones precede it).
+Last updated: 2026-12-31, M0 Session 5 (CLI + report) — round-9
+consolidated review fixes applied (Antigravity findings 1-6, Claude
+notes 7-8, tests-first per category; the round-9 disposition table is
+below; the round-6, round-7 and round-8 ones precede it). The
+round-8 CI citation standard stands: every head cited below is
+reachable from the pushed branch refs, and fresh-clone verification
+remains the bar for any evidence claim.
 
 ## What exists right now
 
@@ -451,63 +452,79 @@ real CLI outcome (block, exit 1, GATE-DG-007 only) and decides; no
 DiffGuard rule, severity or class was weakened to make the self-gate
 pass, and no per-path allowlist exists in the code.
 
-## PR-body evidence for the coordinator (round-8, M3/D2)
+## PR-body evidence for the coordinator (round-9)
 
 The upstream PR body is stale and owned by the coordinator account —
 the agent never edits it. The exact current replacement evidence text
 for the coordinator's owner-account update (no unfilled placeholders;
-the evidence head is a real, reachable commit on this branch — the
-round-7-era text cited a head from the agent's pre-reland history
-that never existed in the relaunched branch, which is exactly what
-this section corrects):
+the baseline head is the REACHABLE pushed round-8 final state — the
+round-8 delivery lesson stands: no evidence citation names a commit
+that a fresh clone of the branch cannot resolve):
 
 ```text
-M0 Sessions 1-5 + round-2..8 consolidated review hardening on
+M0 Sessions 1-5 + round-2..9 consolidated review hardening on
 feat/session-5-cli-report (fork mememamaly-oss/Gate-core).
 
-Round-8 fixes (evidence head
-b1cacb439878b04a2352139cfbc31702d5ac8625 — the coordinator-landed
-round-8 commit on the relaunched round-7 head 0db9537; the commits
-above it are documentation-only, the round-8 CI citation fix): the
-alias/getattr disabled-test spellings that
-still passed the real CLI now block (pytestmark = m.skip /
-[m.xfail], d = m.skip with @d, the inline @getattr(pytest, 'mark').skip
-decorator, g = getattr(pytest, 'mark') with pytestmark = g.skip), with
-the legitimate alias use (@m.parametrize, @g.parametrize) still passing
-both directions; pytest.param(marks=pytest.mark.skip/xfail) and the
-string-form request.node.add_marker('xfail') block; __test__: bool =
-False and any-receiver tc.skipTest(...) signal, and two weakening marks
-on one line produce two findings (per-occurrence emission naming the
-added line and fragment); the disabling names are exact so
-@app.skip_auth_for_health is not flagged; # isort:on, # isort: split
-and #yapf:enable raise nothing (re-enables are not suppressions);
-RunReport.model_json_schema(mode='serialization') returns the full
-schema again (the round-7 wrap serializer's Any annotation had
-collapsed it to {}) with tamper refusal unchanged on every
-serialisation path; py.typed ships in the built wheel (the Typing ::
-Typed classifier is backed, wheel contents tested); the decision
-evidence (evidence_digest + rendered verdict) is replay-identical for
-identical inputs across clocks while run_binding_digest stays
-deliberately wall-clock-bound, pinned by test; the TOCTOU posture is
-documented honestly (open-once evidence reads, O_NOFOLLOW component
-walks, atomic temp+rename report writes; post-read TOCTOU for the
-caller's own path use is M1-deferred); and the self-gate figures are
-re-measured at the round-8 final state with the literal CLI output.
+Round-9 fixes (Antigravity 1-6 + Claude 7-8, each reproduced RED
+first against the pushed round-8 head
+41d52ee9a150df68a813728ebbd938f20f5d5118 — the 1473-test green
+baseline was re-executed there before any change): the report's
+bound evidence digest now verifies THE SNAPSHOT THE REPORT CARRIES
+(a flip-flopping findings mapping can no longer have the binding
+verify evidence the report never carried); Diff Guard fingerprint
+collisions are surfaced — per-occurrence marker fingerprints are
+unique (rule:path:line:span-start) and a genuine collision keeps
+both findings plus a soft duplicate_finding event (needs_human,
+never a silent loss); a disabled test fails closed even in a
+brand-new, copied-in or renamed-in test file (pytestmark = m.skip,
+@pytest.mark.skip, __test__ = False, empty parametrize,
+collect_ignore, raise unittest.SkipTest — real-CLI blocks pinned);
+the # gitleaks:allow / # pytype: disable / # ty: ignore / #
+shellcheck disable= suppression families are visible (DG-010 + soft
+event, needs_human — gitleaks runs in this repo's own CI, so its
+suppression can no longer pass Gate silently); DG-009 covers the
+pytest configuration surfaces pytest 9.2 actually reads
+(.pytest.toml/pytest.toml/pytest.ini/.pytest.ini/tox.ini/setup.cfg/
+pyproject.toml — testpaths dropping the tests tree, norecursedirs
+excluding tests, collect_ignore presence, and --deselect in
+addopts) with the honest testpaths spelling clean; real-git spaced
+filenames parse (a path containing ' b/' — e.g. dir b/x.py,
+reproduced with real git — and a binary ' and ' name resolve through
+the unique equal-split candidate, genuine ambiguity still fails
+closed); a reused run id at the report write point is refused
+(controlled exit 2, previous report intact — two runs in the same
+UTC second share one identity); and every content-level DG-009
+diagnostic reports the offending content's REAL file line (the
+added-line ordinal placeholder is gone — markers, narrowing keys
+and first removed lines all anchor real positions). The round-8
+guarantees all stand: the decision evidence (evidence_digest +
+rendered verdict) is replay-identical for identical inputs across
+clocks while run_binding_digest stays deliberately wall-clock-bound
+(an edited run id or timestamp is refused), and the full
+serialization JSON schema is intact.
 
 Evidence (executed locally by the agent on the pins in
-pyproject.toml; literal summaries in the round-8 final report): 1473
-tests passed on CPython 3.12 (RED first: 44 failed / 32 pins in the
-new 76-test round-8 suite at 0db9537, 44 failed / 1429 passed over
-the full run at that head) and the full suite also passed on CPython
-3.11.18; ruff check clean; ruff format --check clean (33 files);
-pyright strict 0 errors; bandit 0 issues; coverage at the enforced
-threshold floor (90%, CI) at 94% measured. Provenance, not overclaim:
-the coordinator verified 1397 passed at 0db9537 with CI 5/5 green;
-Claude executed the round-7 suite (1397 across three Python versions)
-and reviewed round 8 by execution; DeepSeek reviewed round 8 by
-reading/API without executing tests; every count in this paragraph
-is the agent's own local execution.
+pyproject.toml; literal RED/GREEN counts per category in the round-9
+disposition table): 1518 tests passed on CPython 3.12 (45-test
+round-9 suite written RED-first, category by category in the
+review's order: 36 reproduction tests failed RED at their stage and
+9 pins passed by design); ruff check clean; ruff format
+--check clean (34 files); pyright strict 0 errors; bandit 0 issues;
+coverage 94.28% measured (the enforced threshold is 90).
 Honest M1 deferrals: execution attestation and report signing (both
+digests are unkeyed; attestations are claims). Honest round-9
+limits: two same-second runs writing to DIFFERENT report targets
+remain undetectable without a run-id store M0 does not have (the
+write point is the only observable reuse, stated in the code); the
+testpaths value rule is line-based (a multiline TOML array whose
+first line carries no value fires — fail-closed over-coverage,
+documented in the helper).
+```
+
+The agent never writes the upstream PR; this text exists so the
+coordinator can copy it verbatim.
+
+Round-8 CI correctionexecution attestation and report signing (both
 digests are unkeyed; attestations are claims).
 ```
 
@@ -588,10 +605,33 @@ every future evidence claim in this repository.
 | D3 report docstring says gate-report/2 | The "pinned literal" claim corrected to `gate-report/3` (historical mentions stay historical); a docs test pins the current-schema claim | `report.py`, round-8 suite |
 | D4 DeepSeek's unverified themes | Re-verified and pinned: malformed build_report inputs (TypeError taxonomy, existing + new pins), error-stage digest DETERMINISM across runs (new pin: identical digests/evidence hash for the same failing input), symlinked parent paths (existing round-2 pins confirmed present), --stdout contract (existing pins confirmed present), TOCTOU (the open-once/O_NOFOLLOW/atomic-write posture documented honestly in the round-8 bullet; the post-read TOCTOU for the caller's own path use is M1-deferred and now stated) | round-8 suite, `NOW.md` |
 
+## Round-9 disposition table (every review finding, Antigravity 1-6 + Claude 7-8)
+
+| Finding | Disposition | Where |
+| --- | --- | --- |
+| Antigravity 1 verdict-evidence binding: the binding could verify evidence the report never carried | `build_report` verified `bound_evidence_digest` over the CALLER'S objects (re-snapshotting the mapping) instead of the snapshot that lands in the report, so a flip-flopping findings mapping could carry view A while the binding verified view B. The recomputation now runs over the report's own snapshot — `render_verdict`'s existing discipline, mirrored; any divergence between what the caller bound and what the report carries fails closed. RED at 41d52ee: `TestVerdictEvidenceBindingRound9::test_flip_flopping_findings_cannot_launder_the_bound_digest` — `DID NOT RAISE ValueError`, 1 failed; GREEN: 1 passed. The consolidated-review flip-flop pin encoded the buggy recompute-over-caller semantics (it expected a build to fail whose snapshot and bound view AGREED); re-pointed at the fixed semantics, both directions, justification in the test body | `report.py`, round-9 suite, `test_consolidated_review_fixes.py` |
+| Antigravity 2 report fingerprint deletion: colliding fingerprints silently lose a finding | Two weakening marks on ONE line shared `rule:path:<ordinal>` (the round-8 per-occurrence emission reused the ordinal) and two diff sections for one path shared `rule:path`; any consumer keying findings by fingerprint silently deleted one. Occurrence fingerprints now embed the real line AND the span start (`rule:path:line:span-start`), and a genuine collision keeps BOTH findings plus exactly one soft `duplicate_finding` event per duplicated fingerprint (the static adapter's documented rule, mirrored; needs_human, never a pass). RED: `TestReportFingerprintRound9` — 3 failed 1 passed (colliding fingerprints, no event); GREEN: 4 passed | `diff_guard.py`, round-9 suite |
+| Antigravity 3 test disabling: a brand-new test file whose tests never run passed the gate | The marker rules watched only EXISTING files (modified and renamed-within-tree); a diff could ADD a fully-disabled test file and stay green. `_test_surface_signal` now covers added/copied test files and renames/copies INTO the test surface when the added lines carry a disabling marker (six spellings pinned, real-CLI block pinned); an added test file WITHOUT a marker stays clean (pinned). RED: 9 failed 1 passed; GREEN: 15 passed in the round-9 suite. Three existing pins encoded the buggy "new files are exempt by design" behaviour (`test_new_test_file_with_marker_is_not_weakening`, `test_brand_new_test_file_with_empty_parametrize_stays_clean`, `test_renamed_into_test_surface_with_marker_stays_clean`) — each re-pointed at the fixed behaviour with the justification written in the test body | `diff_guard.py`, round-9 suite, `test_consolidated_review_fixes.py`, `test_session5_round4_hardening.py` |
+| Antigravity 4 suppression comments: `# gitleaks:allow` / `# pytype:` / `# ty: ignore` / `# shellcheck disable=` passed 100% silently | gitleaks runs in this repo's own CI, so its suppression directive could disable a secret finding while Gate stayed green. All four families join the GATE-DG-010 inventory, matched by their DISABLING directives (prose naming the tool stays clean, pinned); a suppression addition is needs_human through the soft event (real-CLI pinned). The rule-table digest literal moves with the retune per its convention. RED: 6 failed 2 passed; GREEN: 8 passed | `diff_guard.py`, round-9 suite, `test_diff_guard.py` (digest literal) |
+| Antigravity 5 `.pytest.toml` DG-009: the rule did not cover pytest configuration narrowing | pytest 9.2 (this project's pin) natively reads `.pytest.toml`/`pytest.toml` (+ pytest.ini/.pytest.ini, pyproject.toml, tox.ini, setup.cfg — the exact findpaths set), and the collection rule only watched `addopts` + `--collect-only/--co/--ignore`. `--deselect` joins the flag set, and a config-surface key rule fires on `testpaths` whose value does not include the tests tree, `norecursedirs` excluding tests, and `collect_ignore` presence (fail-closed over-coverage — the class signal already blocks any change to these files); the honest `testpaths = ["tests"]` spelling stays clean (pinned); the new tables are bound into the stage-config digest (literal moved). RED: 5 failed 1 passed; GREEN: 6 passed | `diff_guard.py`, round-9 suite, `test_diff_guard.py` (digest literal) |
+| Antigravity 6 spaced filenames: real-git diffs for paths containing ` b/` (or binary ` and ` names) could not be gated at all | Real git does not quote spaces, so `diff --git a/dir b/x.py b/dir b/x.py` (a modification, old==new) and `Binary files a/x and y.png and b/x and y.png differ` were rejected as "ambiguous" — reproduced with real git. The plain split resolves a UNIQUE equal-split candidate (git repeats a modification's path on both sides); the binary line resolves a unique shape-valid candidate then the unique old==new split; genuine ambiguity (an old!=new pair with no equal split) still fails closed with the same error. RED: 5 failed 2 passed; GREEN: 7 passed. The existing ambiguity pin used the real-git old==new modification header as its input — the buggy behaviour — and is re-pointed at a genuinely ambiguous input with the justification in the test body; the real-git spelling is pinned in the round-9 suite | `diff_guard.py`, round-9 suite, `test_diff_guard.py` |
+| Claude 7 run_id uniqueness: a second same-second run silently replaced the first report under the SAME identity | The run id is second-precision UTC; at the write point — the only place M0 can observe a reuse — a target that reloads as a current gate report carrying the SAME run id is now refused (controlled stderr naming the id, exit 2, previous report intact); a different second overwrites normally (pinned) and a non-report target keeps the documented overwrite (pinned, with the honest boundary stated in the code: same-second runs to DIFFERENT targets are undetectable without a run-id store M0 does not have). RED: 2 failed 2 passed; GREEN: 4 passed | `cli.py`, round-9 suite |
+| Claude 8 DG-009 real line number: the finding's `line` was the added-line ORDINAL placeholder | The parser walks each hunk's real old/new file line numbers from the header; `FileChange` carries `added_line_numbers`/`removed_line_numbers`; every content-level DG-009 diagnostic anchors the offending content's real line — the disabling marker (line field, message and occurrence fingerprint), the addopts/config narrowing key, and the first removed line of a lines/assertions weakening. File-level signals (deletion, move, golden, class, binary, oversized) keep the line-1 file anchor — a deletion has no single offending line. RED: 5 failed; GREEN: 5 passed. The round-4 message pin encoded the placeholder form (": added line 1:"); updated to the real-line form with the justification in the test body | `diff_guard.py`, round-9 suite, `test_session5_round4_hardening.py` |
+
+Round-9 honesty notes, stated plainly: the eight categories were fixed
+in the review's exact order, tests-first (reproduction RED against
+41d52ee recorded above, then the minimal fix, then GREEN plus the full
+suite); six existing tests that pinned buggy behaviour are re-pointed
+at the fixed behaviour, each with the justification written in its
+test body and named here — never silently rewritten; the coverage
+badge stays at the 94% floor while the measured level is 94.28%
+(re-measured at the round-9 final state with the CI invocation).
+
 ## Next step
 
-The Session 5 round-8 consolidated review fixes have landed (this
-branch). The honestly-deferred trust gaps remain for M1, unchanged:
+The Session 5 round-9 consolidated review fixes have landed (this
+branch; the round-8 fixes and every earlier round remain below in the
+history). The honestly-deferred trust gaps remain for M1, unchanged:
 genuine execution attestation (Gate executes no tools, so
 `--require-static` enforces PRESENCE — absence is needs_human, pinned
 by test — while verifying that a caller-supplied output was produced

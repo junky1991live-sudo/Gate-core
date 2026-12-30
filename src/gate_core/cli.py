@@ -220,11 +220,12 @@ import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NoReturn
 
 from gate_core import diff_guard, static_analysis
 from gate_core.contracts import Finding, IntegrityEvent, StageResult
-from gate_core.report import build_report, dump_report
+from gate_core.report import RunReport, build_report, dump_report
 from gate_core.verdict import Verdict, render_verdict, verdict_evidence_digest
 
 DEFAULT_REPORT: str = "gate-report.json"
@@ -1081,6 +1082,42 @@ def _reject_report_over_evidence(report_path: str, evidence_paths: Sequence[str]
             )
 
 
+def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
+    """A run id already persisted at the target is a reused identity.
+
+    Round-9 (Claude 7): the run id is second-precision UTC, so two
+    runs in the same second derive the SAME identity — and a second
+    run writing to the same report path would silently REPLACE the
+    first report under that shared identity: two different runs, one
+    id, the first run's evidence gone. The persistence point is the
+    only place Gate (M0) can observe the reuse: when the target already
+    reloads as a current-schema gate report carrying the SAME run id,
+    this raises ``ValueError`` (the caller maps it to the controlled
+    needs_human exit and the previous report stays intact).
+
+    Honest boundary: a target that is not a reloadable current gate
+    report (garbage, a foreign file or a legacy schema) cannot expose
+    a reuse, so the documented overwrite flow applies there; and two
+    same-second runs writing to DIFFERENT targets cannot be detected
+    without a run-id store, which M0 does not have — stated plainly,
+    not claimed closed.
+    """
+    try:
+        existing = Path(report_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return
+    try:
+        previous = RunReport.model_validate_json(existing)
+    except (ValueError, TypeError):
+        return
+    if previous.run_id == run_id:
+        raise ValueError(
+            f"the run id {run_id!r} was already used by the report at {report_path}: "
+            "two runs in the same UTC second share one identity — rerun after the "
+            "clock ticks or write to a different --report path"
+        )
+
+
 def run_gate(
     *,
     diff_path: str,
@@ -1121,7 +1158,11 @@ def run_gate(
     controlled exit 2, never a silently suppressed decision), and a
     consumer closing the pipe early is survived cleanly. A report path
     that is empty, or that would overwrite a ``--diff``/``--static``
-    input, is a controlled ``GateArgumentError``. Raises
+    input, is a controlled ``GateArgumentError``. Round-9 (Claude 7): a
+    target that already carries a current gate report with THIS run's
+    id (two runs in the same UTC second share one identity) is a
+    refused write — a controlled exit 2 that leaves the previous
+    report intact, never a silent replace under a reused id. Raises
     ``GateArgumentError`` (a ``ValueError``) for malformed ``--static``
     specs, a naive ``now`` or a blank ``repo_root``; it never raises
     ``SystemExit`` and never prints for spec errors itself.
@@ -1302,6 +1343,12 @@ def run_gate(
         # write, so a failed write can never silently suppress them.
         _print_decision_trace(verdict)
     try:
+        # Round-9 (Claude 7): a report already persisted at the target
+        # under THIS run id must not be silently replaced by a second,
+        # different run sharing the identity — same UTC second, same
+        # derived id. The refusal is the write-time fail-closed stop;
+        # the previous report stays intact.
+        _refuse_duplicate_run_id(report_path, run.run_id)
         dump_report(run, report_path)
     except (OSError, ValueError, TypeError) as exc:
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)

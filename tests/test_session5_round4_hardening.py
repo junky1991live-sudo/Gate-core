@@ -434,11 +434,16 @@ class TestAssertionWeakening:
         assert finding.path == "tests/test_gate2.py"
         # Round-8 (M1) alignment: the markers emission is per
         # occurrence — one added marker line yields one finding whose
-        # message names the added-line ordinal and the matched
-        # fragment.
+        # message names the line and the matched fragment. Round-9
+        # (Claude 8) re-anchored the message from the added-line
+        # ORDINAL to the REAL file line walked from the hunk header
+        # (the ordinal form — "added line 1" — was the placeholder
+        # this round removes; this rename's hunk starts at new-file
+        # line 1 with one context line first, so the marker really
+        # sits at line 2).
         assert finding.message == (
             "test surface weakened (disabling marker added): tests/test_gate2.py"
-            ": added line 1: pytestmark = pytest.mark.skip"
+            ": line 2: pytestmark = pytest.mark.skip"
         )
 
     def test_rename_with_assertion_removal_names_assertions(self) -> None:
@@ -460,33 +465,42 @@ class TestAssertionWeakening:
         result = run_diff_guard(diff)
         assert any(f.rule_id == "GATE-DG-009" for f in result.findings)
 
-    def test_brand_new_test_file_with_empty_parametrize_stays_clean(self) -> None:
-        # (pin, false-positive guard) A brand-new test file carries no
-        # weakening signal by pinned design — the marker rules apply to
-        # changes of EXISTING test files only. A new file's hunk has no
-        # old lines, so the counts are `-0,0 +1,N`.
+    def test_brand_new_test_file_with_empty_parametrize_signals(self) -> None:
+        # Round-9 (Antigravity 3) re-pointed this pin. The pre-fix test
+        # asserted a brand-new test file with an empty parametrize list
+        # raised NO signal ("the marker rules apply to changes of
+        # EXISTING test files only") — a test that can never run was
+        # acceptable as long as it arrived in a new file: the exact
+        # defect. A disabled test in scope fails closed; an added test
+        # file with real parameters stays clean.
         diff = (
             "diff --git a/tests/test_new.py b/tests/test_new.py\n"
             "new file mode 100644\n"
             "index 0000000..2222222\n"
             "--- /dev/null\n"
             "+++ b/tests/test_new.py\n"
-            "@@ -0,0 +1,1 @@\n"
+            "@@ -0,0 +1,2 @@\n"
             '+@pytest.mark.parametrize("x", [])\n'
+            "+def test_new():\n"
         )
         result = run_diff_guard(diff)
-        assert not any(f.rule_id == "GATE-DG-009" for f in result.findings)
+        assert any(f.rule_id == "GATE-DG-009" for f in result.findings)
 
-    def test_renamed_into_test_surface_with_marker_stays_clean(self) -> None:
-        # (pin) Renamed INTO the test surface is pinned as not weakening;
-        # the marker rule for renames requires BOTH sides test-named.
+    def test_renamed_into_test_surface_with_marker_signals(self) -> None:
+        # Round-9 (Antigravity 3) re-pointed this pin. The pre-fix test
+        # pinned the rename-into-surface + module-wide skip as clean
+        # ("the marker rule for renames requires BOTH sides
+        # test-named") — the renamed-in file is a test surface whose
+        # tests are ALL disabled on arrival. It now signals; a rename
+        # into the surface WITHOUT a disabling marker stays clean
+        # (pinned in the round-9 suite).
         diff = renamed_file(
             "src/helpers.py",
             "tests/test_gate.py",
             [hunk_with_lines([], ["pytestmark = pytest.mark.skip"])],
         )
         result = run_diff_guard(diff)
-        assert not any(f.rule_id == "GATE-DG-009" for f in result.findings)
+        assert any(f.rule_id == "GATE-DG-009" for f in result.findings)
 
     def test_parser_records_removed_lines(self) -> None:
         # Internal design pin: the change carries its removed lines so

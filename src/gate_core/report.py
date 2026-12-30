@@ -1068,19 +1068,24 @@ def build_report(
         raise ValueError(f"findings_by_stage names stages not present in stage_results: {orphans}")
 
     if bound_evidence_digest is not None:
-        # Recompute over the CALLER'S objects (not the snapshot above):
-        # the digest helper re-snapshots the mapping, so a flip-flopping
-        # mapping that showed one view to the snapshot and would show
-        # another to a later reader fails closed here — exactly the
-        # TOCTOU discipline render_verdict applies to its own binding.
-        # (The caller's declared ``Iterable`` values are re-validated
-        # element-wise by the helper's own snapshot, so the cast only
-        # bridges the declared parameter type.)
+        # Round-9 (Antigravity 1): the caller's bound digest is verified
+        # against THE SNAPSHOT the report carries — the same objects the
+        # model validators and every later serialisation re-check — not
+        # against the caller's original containers. The previous
+        # recompute re-snapshotted the caller's mapping, so a
+        # flip-flopping mapping could present one view to the report
+        # snapshot and another to this digest check: the build verified
+        # evidence the report never carried and silently succeeded.
+        # ``render_verdict`` already verifies its own binding over its
+        # snapshot (the correct discipline this now mirrors); any
+        # divergence between what the caller bound and what the report
+        # carries — a flip-flop, a mutation between the binding and the
+        # build — fails closed here.
         recomputed = verdict_evidence_digest(
             stages,
             required,
-            cast("Mapping[str, Sequence[Finding]]", findings_by_stage),
-            integrity_events=integrity_events,
+            findings,
+            integrity_events=events,
         )
         if recomputed != bound_evidence_digest:
             raise ValueError(

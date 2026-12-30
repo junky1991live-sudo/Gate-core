@@ -158,7 +158,12 @@ not line-level; severity is ``critical`` for secret-like paths and
   ``pytest.skip``/``pytest.xfail``/``pytest.importorskip``,
   ``collect_ignore``/``collect_ignore_glob``, ``@unittest.skip``,
   ``sys.exit(0)``/``raise SystemExit``, an early bare ``return`` — is
-  ``high``. Round-4 review hardening (note 5) closes the remaining
+  ``high``. Round-9 (Antigravity 3): the marker rule also covers a
+  BRAND-NEW or copied-in test file whose added lines carry a disabling
+  marker (a file that looks like coverage but never runs a single
+  test), and a rename INTO the test surface that adds one — a
+  disabled test in scope fails closed whether the file is new or
+  old. Round-4 review hardening (note 5) closes the remaining
   content-level evasions: the marker rule now also covers a rename
   INSIDE the tests tree that adds a disabling marker without removing
   a line (the file survives, the suite just stops running it), an
@@ -251,6 +256,15 @@ not line-level; severity is ``critical`` for secret-like paths and
 Findings are emitted in diff order (per file: classification rule, then
 binary, then oversized), with the whole-diff signal last. Fingerprints
 are ``"<rule_id>:<path>"`` so identical issues deduplicate naturally.
+Round-9 (Antigravity 2): a fingerprint COLLISION inside one run is a
+lost finding for any consumer that keys findings by fingerprint, so it
+is never silent — both findings are kept and exactly one soft
+``IntegrityEvent`` of kind ``duplicate_finding`` is emitted per
+duplicated fingerprint (the same documented rule the static analysis
+adapter applies to tool output), making the run ``needs_human``.
+Per-occurrence marker findings carry
+``"<rule_id>:<path>:<line>:<span-start>"`` so two marks on one line can
+never collide.
 
 StageResult digest interpretation
 =================================
@@ -736,11 +750,42 @@ _TEST_FUNCTION_DEFINITION: re.Pattern[str] = re.compile(r"^\s*(?:async\s+)?def\s
 
 # Round-5 review hardening (C4): ``addopts`` narrowing the collection —
 # ``--collect-only``, ``--co`` or ``--ignore`` — turns a failing suite
-# into a "passing" collection.
+# into a "passing" collection. Round-9 (Antigravity 5) adds
+# ``--deselect``: it disables ONE test by node id through
+# configuration — the same erosion ``--ignore`` performs on a
+# directory.
 _ADDOPTS_LINE: re.Pattern[str] = re.compile(r"\baddopts\b")
-_COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignore)\b")
+_COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignore|deselect)\b")
 
-# Round-3 review hardening (Perplexity major): inline suppressions must
+#: Round-9 (Antigravity 5): the pytest configuration surfaces, named by
+#: the config files pytest 9.2 (this project's own pin) actually reads
+#: (``_pytest.config.findpaths`` resolves exactly these basenames:
+#: ``pytest.toml``, ``.pytest.toml``, ``pytest.ini``, ``.pytest.ini``,
+#: ``pyproject.toml``, ``tox.ini``, ``setup.cfg``). The DG-009
+#: collection rule watches them for the narrowing KEYS pytest honours
+#: there — a ``.pytest.toml`` could previously narrow the suite away
+#: through ``testpaths``/``norecursedirs``/``collect_ignore`` while the
+#: addopts-only rule saw nothing.
+_PYTEST_CONFIG_BASENAMES: frozenset[str] = frozenset(
+    {
+        ".pytest.toml",
+        "pytest.toml",
+        ".pytest.ini",
+        "pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        "pyproject.toml",
+    }
+)
+
+#: The narrowing keys, matched at line start on an assignment. Each is
+#: followed by a reason token naming the erosion in the finding.
+_TESTPATHS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*testpaths\s*=\s*(.*)$")
+_NORECURSE_DIRS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*norecursedirs\s*=\s*(.*)$")
+_COLLECT_IGNORE_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*collect_ignore(?:_glob)?\s*=")
+_CONFIG_VALUE_TOKEN: re.Pattern[str] = re.compile(r"[\"'\s,\[\]]+")
+
+#: Round-3 review hardening (Perplexity major): inline suppressions must
 # never be invisible. Round-5 review hardening (C1) completes the
 # lint/bandit/typing inventory: the marker is case-insensitive (``NOQA``
 # and ``NoQA: S602`` spellings) and covers every tool's directive
@@ -767,11 +812,22 @@ _COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignor
 #: not raise. One added line carrying a disabling directive is a
 #: visible finding plus a SOFT event (a human decision point, never a
 #: hidden pass).
+#: Round-9 (Antigravity 4): the families the repo's own chain can
+#: honour but the inventory could not see join the table — gitleaks
+#: (``# gitleaks:allow``, the directive that exempts a SECRET finding
+#: in the gitleaks action this repository's own CI runs), pytype
+#: (``# pytype: disable=…``), ty (``# ty: ignore``) and shellcheck
+#: (``# shellcheck disable=…`` — the space-separated spelling). Each is
+#: matched by its DISABLING directive, so prose naming the tool (``see
+#: the gitleaks workflow``) is not a suppression.
 _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
-    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pragma)\s*:\s*\S"
+    r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pytype|pragma)\s*:\s*\S"
     r"|noqa\b|nosec\b|fmt\s*:\s*(?:off|skip)\b"
     r"|isort\s*:\s*(?:skip|skip_file|off)\b"
-    r"|yapf\s*:\s*disable\b)",
+    r"|yapf\s*:\s*disable\b"
+    r"|gitleaks\s*:\s*allow\b"
+    r"|ty\s*:\s*ignore\b"
+    r"|shellcheck\s+disable\b)",
     re.IGNORECASE,
 )
 
@@ -866,6 +922,13 @@ class FileChange:
     hunk_count: int
     added_lines: tuple[str, ...] = ()
     removed_lines: tuple[str, ...] = ()
+    # Round-9 (Claude 8): the REAL file line of each added/removed
+    # line — the new-file position for added lines, the old-file
+    # position for removed ones, walked from each hunk header's
+    # ``-old_start``/``+new_start``. DG-009 diagnostics anchor the
+    # offending content's real line, never an ordinal placeholder.
+    added_line_numbers: tuple[int, ...] = ()
+    removed_line_numbers: tuple[int, ...] = ()
 
     @property
     def primary_path(self) -> str:
@@ -1089,19 +1152,23 @@ def _test_weakening_marker_findings(
     severity: _SignalSeverity,
     path: str,
     added_lines: tuple[str, ...],
+    added_line_numbers: tuple[int, ...] = (),
 ) -> list[Finding]:
     """One finding per disabling-marker OCCURRENCE (round-8, M1).
 
     A line carrying TWO weakening marks (``pytest.mark.skip,
     pytest.mark.xfail,`` in a multiline pytestmark) must have BOTH
-    detected, so the emission reports every distinct occurrence —
-    one finding per matched span, with the added-line ordinal and the
-    matched fragment in the message. Overlapping spans (one rule
-    matching the whole statement, another matching the mark inside it)
-    are deduplicated to one finding per occurrence; the added-line
-    ordinal (1-based, position among the added lines) is reported as
-    ``line`` — the message names it explicitly, so it is never
-    mistaken for a file line number.
+    detected, so the emission reports every distinct occurrence — one
+    finding per matched span. Overlapping spans (one rule matching the
+    whole statement, another matching the mark inside it) are
+    deduplicated to one finding per occurrence. Round-9 (Claude 8):
+    each finding anchors the offending content's REAL file line —
+    walked from the hunk header's ``+new_start`` — in both ``line`` and
+    the message, never the added-line ordinal placeholder; the span
+    start keeps the occurrence fingerprint unique (Antigravity 2).
+    When a change carries no line numbers (a defensive default), the
+    ordinal is reported and explicitly NAMED as an ordinal, fail-closed
+    visible rather than a silent wrong number.
     """
     spans: list[tuple[int, int, int, str]] = []
     for ordinal, line in enumerate(added_lines, start=1):
@@ -1116,17 +1183,29 @@ def _test_weakening_marker_findings(
             # Overlaps an already-reported occurrence on this line.
             continue
         kept_end[ordinal] = end
+        line_number = (
+            added_line_numbers[ordinal - 1] if 0 < ordinal <= len(added_line_numbers) else None
+        )
+        if line_number is None:
+            anchor = f"added line {ordinal}"
+            reported_line = ordinal
+        else:
+            anchor = f"line {line_number}"
+            reported_line = line_number
         findings.append(
             Finding(
-                fingerprint=f"{rule_id}:{path}:{ordinal}",
+                # Round-9 (Antigravity 2): the span start makes the
+                # occurrence fingerprint unique — two marks on ONE line
+                # previously shared "rule:path:<ordinal>" and a consumer
+                # keying findings by fingerprint silently lost one.
+                fingerprint=f"{rule_id}:{path}:{reported_line}:{start}",
                 severity=severity,
                 status="new",
                 rule_id=rule_id,
                 path=path,
-                line=ordinal,
+                line=reported_line,
                 message=(
-                    f"test surface weakened (disabling marker added): {path}"
-                    f": added line {ordinal}: {fragment}"
+                    f"test surface weakened (disabling marker added): {path}: {anchor}: {fragment}"
                 ),
             )
         )
@@ -1199,6 +1278,74 @@ def _has_removed_assertions(removed_lines: tuple[str, ...]) -> bool:
     return any(
         marker.search(line) for line in removed_lines for marker in _REMOVED_ASSERTION_MARKERS
     )
+
+
+def _value_includes_tests_tree(value: str) -> bool:
+    """True when a config value lists the ROOT ``tests`` tree.
+
+    The honest spellings — ``testpaths = ["tests"]``, ``["tests",
+    "integration"]``, ``["tests/unit"]`` — keep the canonical collection
+    surface; a value whose tokens name no ``tests`` entry (``["docs"]``,
+    ``["src"]``) narrows collection away from the suite. Tokens are the
+    value split on quotes, brackets, commas and whitespace; a token
+    includes the tree when it IS ``tests`` or sits under it.
+    """
+    entries = [entry for entry in _CONFIG_VALUE_TOKEN.split(value) if entry]
+    return any(entry == "tests" or entry.startswith("tests/") for entry in entries)
+
+
+def _first_added_line_number(change: FileChange, patterns: tuple[re.Pattern[str], ...]) -> int:
+    """The REAL file line of the first added line matching any pattern.
+
+    Round-9 (Claude 8): the narrowing findings anchor the offending
+    content's line (the addopts key or the narrowing flag), walked from
+    the hunk header; without numbers the file anchor 1 stands.
+    """
+    for index, line in enumerate(change.added_lines):
+        if any(pattern.search(line) for pattern in patterns):
+            if index < len(change.added_line_numbers):
+                return change.added_line_numbers[index]
+            return 1
+    return 1
+
+
+def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | None:
+    """The (reason, detail, line) of a pytest-config narrowing key, or ``None``.
+
+    Round-9 (Antigravity 5): the DG-009 collection rule also watches the
+    pytest configuration SURFACES — the basenames pytest 9.2 actually
+    resolves — for the narrowing keys it honours there:
+
+    - ``testpaths`` whose value does NOT include the root ``tests``
+      tree (the suite is no longer collected);
+    - ``norecursedirs`` whose value EXCLUDES ``tests``;
+    - ``collect_ignore``/``collect_ignore_glob`` (conftest-only keys —
+      their presence in a config surface is itself the narrowing
+      intent; fail-closed over-coverage, and the tool-config class
+      signal already blocks any change to these files).
+
+    The rule is deliberately line-based and value-side only: a
+    multiline ``testpaths =`` assignment whose first line carries no
+    value fires (fail closed, documented over-coverage) exactly like
+    the addopts rule's joined-text behaviour.
+    """
+    primary = change.primary_path
+    basename = primary.replace("\\", "/").casefold().split("/")[-1]
+    if basename not in _PYTEST_CONFIG_BASENAMES:
+        return None
+    for index, line in enumerate(change.added_lines):
+        line_number = (
+            change.added_line_numbers[index] if index < len(change.added_line_numbers) else 1
+        )
+        match = _TESTPATHS_ASSIGNMENT.match(line)
+        if match is not None and not _value_includes_tests_tree(match.group(1)):
+            return ("testpaths", "collection_narrowed=testpaths", line_number)
+        match = _NORECURSE_DIRS_ASSIGNMENT.match(line)
+        if match is not None and "tests" in _CONFIG_VALUE_TOKEN.split(match.group(1)):
+            return ("norecursedirs", "collection_narrowed=norecursedirs", line_number)
+        if _COLLECT_IGNORE_ASSIGNMENT.match(line) is not None:
+            return ("collect_ignore", "collection_narrowed=collect_ignore", line_number)
+    return None
 
 
 def _non_canonical_path_reason(path: str) -> str | None:
@@ -1362,6 +1509,16 @@ def _split_diff_git_header(line: str) -> tuple[str, str]:
     token is detected by its leading quote — a plain path can never
     contain a quote (git would have quoted it), which makes the
     ``' "'`` split unambiguous.
+
+    Round-9 (Antigravity 6): real git does NOT quote a space out of the
+    header, so a path containing `` b/`` itself (``dir b/x.py``) makes
+    the plain split genuinely multi-candidate and the whole diff was
+    rejected as "ambiguous" — a legitimate real-git diff could not be
+    gated at all. For a modification git repeats the SAME path on both
+    sides (``a/P b/P``), so when exactly one candidate splits the body
+    into equal halves, that candidate IS the real header; genuine
+    ambiguity (a rename whose old or new side contains `` b/``, with
+    no equal split) still fails closed with the ambiguity error.
     """
     body = line[len(_DIFF_GIT_PREFIX) :]
     if body.startswith('"'):
@@ -1403,6 +1560,18 @@ def _split_diff_git_header(line: str) -> tuple[str, str]:
         raise DiffParseError(f"malformed 'diff --git' header (no ' b/' destination): {line[:60]!r}")
     remainder = rest[separator + 3 :]
     if remainder.find(" b/") >= 0:
+        # Multiple ' b/' candidates (a spaced path that contains ' b/'
+        # itself). git repeats a modification's path on both sides, so
+        # a UNIQUE equal-split candidate is the real header; anything
+        # else stays the fail-closed ambiguity error (Antigravity 6).
+        equal_splits = [
+            index
+            for index in range(len(rest) - 2)
+            if rest[index : index + 3] == " b/" and rest[:index] == rest[index + 3 :]
+        ]
+        if len(equal_splits) == 1:
+            index = equal_splits[0]
+            return rest[:index], rest[index + 3 :]
         raise DiffParseError(f"ambiguous ' b/' separator in 'diff --git' header: {line[:60]!r}")
     return rest[:separator], remainder
 
@@ -1593,6 +1762,8 @@ class _DiffParser:
 
         added_line_contents: list[str] = []
         removed_line_contents: list[str] = []
+        added_line_number_contents: list[int] = []
+        removed_line_number_contents: list[int] = []
         if not ended_by_binary:
             next_line = self._peek()
             if next_line is not None and next_line.startswith("@@ "):
@@ -1602,11 +1773,20 @@ class _DiffParser:
                     peeked = self._peek()
                     if peeked is None or not peeked.startswith("@@ "):
                         break
-                    hunk_additions, hunk_deletions, hunk_added, hunk_removed = self._parse_hunk()
+                    (
+                        hunk_additions,
+                        hunk_deletions,
+                        hunk_added,
+                        hunk_removed,
+                        hunk_added_numbers,
+                        hunk_removed_numbers,
+                    ) = self._parse_hunk()
                     additions += hunk_additions
                     deletions += hunk_deletions
                     added_line_contents.extend(hunk_added)
                     removed_line_contents.extend(hunk_removed)
+                    added_line_number_contents.extend(hunk_added_numbers)
+                    removed_line_number_contents.extend(hunk_removed_numbers)
                     hunk_count += 1
                 after = self._peek()
                 if after is not None and not after.startswith(_DIFF_GIT_PREFIX):
@@ -1709,13 +1889,53 @@ class _DiffParser:
             hunk_count=hunk_count,
             added_lines=tuple(added_line_contents),
             removed_lines=tuple(removed_line_contents),
+            added_line_numbers=tuple(added_line_number_contents),
+            removed_line_numbers=tuple(removed_line_number_contents),
         )
 
     def _parse_binary_differ_line(self, line: str) -> tuple[str | None, str | None]:
         body = line[len("Binary files ") : -len(" differ")]
         parts = body.split(" and ")
         if len(parts) != 2:
-            raise self._error(f"malformed 'Binary files' line: {line[:60]!r}")
+            # Round-9 (Antigravity 6): real git does not quote ' and '
+            # out of this line, so a binary filename containing ' and '
+            # itself produced more than two parts and was rejected —
+            # the whole diff was ungated. Try every ' and ' candidate:
+            # a valid one has the left side at 'a/...' or '/dev/null'
+            # and the right at 'b/...' or '/dev/null'; a unique
+            # shape-valid candidate is the real line, then a unique
+            # old==new modification split (git repeats the path);
+            # anything else stays the fail-closed error.
+            candidates: list[tuple[str, str]] = []
+            start = 0
+            while True:
+                index = body.find(" and ", start)
+                if index < 0:
+                    break
+                candidates.append((body[:index], body[index + len(" and ") :]))
+                start = index + 1
+            shaped = [
+                pair
+                for pair in candidates
+                if (pair[0] == "/dev/null" or pair[0].startswith("a/"))
+                and (pair[1] == "/dev/null" or pair[1].startswith("b/"))
+            ]
+            if len(shaped) == 1:
+                parts = shaped[0]
+            elif len(shaped) > 1:
+                equal = [
+                    pair
+                    for pair in shaped
+                    if pair[0] != "/dev/null"
+                    and pair[1] != "/dev/null"
+                    and pair[0][2:] == pair[1][2:]
+                ]
+                if len(equal) == 1:
+                    parts = equal[0]
+                else:
+                    raise self._error(f"ambiguous 'Binary files' line: {line[:60]!r}")
+            else:
+                raise self._error(f"malformed 'Binary files' line: {line[:60]!r}")
         old_raw, new_raw = parts
         old_raw = _unquote_git_path(old_raw)
         new_raw = _unquote_git_path(new_raw)
@@ -1762,7 +1982,9 @@ class _DiffParser:
                 raise self._error(f"non-printable character in binary payload: {line[:60]!r}")
             self._advance()
 
-    def _parse_hunk(self) -> tuple[int, int, list[str], list[str]]:
+    def _parse_hunk(
+        self,
+    ) -> tuple[int, int, list[str], list[str], list[int], list[int]]:
         header = self._advance()
         if header is None:
             raise self._error("missing hunk header")
@@ -1781,10 +2003,16 @@ class _DiffParser:
             # otherwise unusable) fails closed as a parse error, never as a
             # leaked ValueError.
             raise self._error(f"hunk line count is not usable: {exc}") from exc
+        # Round-9 (Claude 8): walk the real old/new file line numbers
+        # from the hunk header's start lines as the hunk is consumed.
+        old_line = int(match.group(1))
+        new_line = int(match.group(3))
         additions = 0
         deletions = 0
         added_lines: list[str] = []
         removed_lines: list[str] = []
+        added_numbers: list[int] = []
+        removed_numbers: list[int] = []
 
         while remaining_old > 0 or remaining_new > 0:
             line = self._advance()
@@ -1799,18 +2027,24 @@ class _DiffParser:
                     raise self._error("hunk exceeds the declared line counts")
                 remaining_old -= 1
                 remaining_new -= 1
+                old_line += 1
+                new_line += 1
             elif line.startswith("-"):
                 if remaining_old < 1:
                     raise self._error("hunk exceeds the declared old-line count")
                 remaining_old -= 1
                 deletions += 1
                 removed_lines.append(line[1:])
+                removed_numbers.append(old_line)
+                old_line += 1
             elif line.startswith("+"):
                 if remaining_new < 1:
                     raise self._error("hunk exceeds the declared new-line count")
                 remaining_new -= 1
                 additions += 1
                 added_lines.append(line[1:])
+                added_numbers.append(new_line)
+                new_line += 1
             else:
                 raise self._error(f"unexpected line inside hunk: {line[:60]!r}")
 
@@ -1821,7 +2055,7 @@ class _DiffParser:
             if peeked != _NO_NEWLINE_MARKER:
                 raise self._error(f"malformed 'No newline' marker variant: {peeked[:60]!r}")
             self._advance()
-        return additions, deletions, added_lines, removed_lines
+        return additions, deletions, added_lines, removed_lines, added_numbers, removed_numbers
 
 
 def parse_unified_diff(diff_text: str) -> tuple[FileChange, ...]:
@@ -1870,6 +2104,7 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "github_root": GITHUB_ROOT,
                 "policy_basenames": sorted(POLICY_BASENAMES),
                 "policy_exact_paths": sorted(POLICY_EXACT_PATHS),
+                "pytest_config_basenames": sorted(_PYTEST_CONFIG_BASENAMES),
                 "removed_assertion_markers": [
                     pattern.pattern for pattern in _REMOVED_ASSERTION_MARKERS
                 ],
@@ -1978,14 +2213,31 @@ def oversized_diff_result(
     )
 
 
-def _finding(rule_id: str, severity: _SignalSeverity, path: str, message: str) -> Finding:
+def _finding(
+    rule_id: str,
+    severity: _SignalSeverity,
+    path: str,
+    message: str,
+    *,
+    line: int = 1,
+) -> Finding:
+    """One DG finding, anchored at ``line`` (the file anchor by default).
+
+    Round-9 (Claude 8): content-level signals pass the offending
+    line's REAL file position; file-level signals keep the line-1
+    file anchor (a deletion or move has no single offending line).
+    The fingerprint stays ``<rule_id>:<path>`` (the documented
+    identity); the line lives in the finding, and any collision the
+    line-bearing variants can produce is surfaced by the round-9
+    duplicate_finding event.
+    """
     return Finding(
         fingerprint=f"{rule_id}:{path}",
         severity=severity,
         status="new",
         rule_id=rule_id,
         path=path,
-        line=1,
+        line=line,
         message=message,
     )
 
@@ -2002,6 +2254,25 @@ def _event(
     return IntegrityEvent(
         event_class=event_class,
         kind=kind,
+        evidence_hash=hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+    )
+
+
+def _duplicate_finding_event(fingerprint: str) -> IntegrityEvent:
+    """One soft ``duplicate_finding`` event for a colliding fingerprint.
+
+    Round-9 (Antigravity 2): a fingerprint collision inside one Diff
+    Guard run is a bookkeeping anomaly — for any consumer that keys
+    findings by fingerprint, one of the two findings is silently DELETED
+    unless the collision is surfaced. Both findings are kept (never
+    dropped) and this soft event makes the collision a human decision
+    point (never a pass, never a hidden pass), mirroring the static
+    analysis adapter's documented duplicate rule exactly.
+    """
+    payload = f"diff_guard\n{fingerprint}\nduplicate"
+    return IntegrityEvent(
+        event_class="soft",
+        kind="duplicate_finding",
         evidence_hash=hashlib.sha256(payload.encode("utf-8")).hexdigest(),
     )
 
@@ -2063,9 +2334,12 @@ def _test_surface_signal(
 
     The finding anchors to the test path being lost (the old path for
     losses, the surviving path for in-place weakening). A brand-new
-    test file, a non-test path and pure ordinary additions carry no
-    signal (a rename INTO the test surface is pinned as not weakening
-    — the marker rules for renames require BOTH sides test-named).
+    test file WITHOUT a disabling marker, a non-test path and pure
+    ordinary additions carry no signal; a rename INTO the test
+    surface or a brand-new/copied-in test file carries a signal
+    exactly when its added lines disable the tests it brings
+    (round-9, Antigravity 3 — a disabled test in scope fails closed
+    whether the file is new or old).
     """
     old = change.old_path
     new = change.new_path
@@ -2126,6 +2400,31 @@ def _test_surface_signal(
             return ("GATE-DG-009", "tests_weakened", "high", new, reason)
         if _has_test_weakening_marker(change.added_lines):
             return ("GATE-DG-009", "tests_weakened", "high", new, "markers")
+        return None
+    # Round-9 (Antigravity 3): a disabled test in scope fails closed
+    # whether the file is new or old. A brand-new or copied-in test
+    # file whose added lines carry a disabling marker is a file that
+    # LOOKS like coverage but never runs a single test — the marker
+    # rules previously watched only EXISTING files (modified and
+    # renamed-within-the-tree), so adding a fully-disabled test file
+    # passed the gate silently.
+    if change.change_type in ("added", "copied") and new is not None:
+        if _is_test_surface_path(new) and _has_test_weakening_marker(change.added_lines):
+            return ("GATE-DG-009", "tests_weakened", "high", new, "markers")
+        return None
+    if (
+        change.change_type in ("renamed", "copied")
+        and old is not None
+        and new is not None
+        and not _is_test_surface_path(old)
+        and _is_test_surface_path(new)
+        and _has_test_weakening_marker(change.added_lines)
+    ):
+        # Renamed or copied INTO the test surface while adding a
+        # disabling marker: the whole new test surface is disabled on
+        # arrival (previously pinned as not weakening — the buggy
+        # both-sides-test-named requirement, re-pinned this round).
+        return ("GATE-DG-009", "tests_weakened", "high", new, "markers")
     return None
 
 
@@ -2193,23 +2492,42 @@ def run_diff_guard(
             if test_reason == "markers":
                 # Round-8 (M1): one finding per disabling-marker
                 # OCCURRENCE — two marks on one line are BOTH detected,
-                # each with its added-line ordinal and fragment. When
-                # the weakening came from the non-marker detectors
-                # (an empty parametrize list or duplicate test names)
-                # there is no marker span and the single file-level
-                # finding stands.
+                # each anchored to its REAL file line with its matched
+                # fragment (round-9, Claude 8). When the weakening came
+                # from the non-marker detectors (an empty parametrize
+                # list or duplicate test names) there is no marker span
+                # and the single file-level finding stands.
                 marker_findings = _test_weakening_marker_findings(
                     rule_id=test_rule_id,
                     severity=test_severity,
                     path=test_path,
                     added_lines=change.added_lines,
+                    added_line_numbers=change.added_line_numbers,
                 )
                 if marker_findings:
                     findings.extend(marker_findings)
                 else:
                     findings.append(_finding(test_rule_id, test_severity, test_path, test_message))
             else:
-                findings.append(_finding(test_rule_id, test_severity, test_path, test_message))
+                # Round-9 (Claude 8): the lines/assertions weakening
+                # anchors the first removed line's REAL old-file
+                # position (walked from the hunk header) when the
+                # numbers are available; the golden/deletion/move
+                # signals are file-level and stay anchored at line 1.
+                findings.append(
+                    _finding(
+                        test_rule_id,
+                        test_severity,
+                        test_path,
+                        test_message,
+                        line=(
+                            change.removed_line_numbers[0]
+                            if test_reason in ("lines", "assertions")
+                            and change.removed_line_numbers
+                            else 1
+                        ),
+                    )
+                )
             events.append(
                 _event(
                     test_rule_id,
@@ -2226,13 +2544,17 @@ def run_diff_guard(
         # in the report and the decision trace.
         if _has_collection_narrowing(change.added_lines):
             narrowing_path = change.primary_path
+            narrowing_line = _first_added_line_number(
+                change, (_ADDOPTS_LINE, _COLLECTION_NARROWING)
+            )
             findings.append(
                 _finding(
                     "GATE-DG-009",
                     "high",
                     narrowing_path,
-                    f"test collection narrowed via addopts (--collect-only/--ignore): "
+                    f"test collection narrowed via addopts (--collect-only/--ignore/--deselect): "
                     f"{narrowing_path}",
+                    line=narrowing_line,
                 )
             )
             events.append(
@@ -2241,6 +2563,33 @@ def run_diff_guard(
                     "tests_weakened",
                     narrowing_path,
                     "collection_narrowed=addopts",
+                )
+            )
+        # Round-9 (Antigravity 5): the pytest configuration surfaces
+        # narrow the suite through keys the addopts rule never saw —
+        # testpaths dropping the tests tree, norecursedirs excluding
+        # it, collect_ignore. The tool-config class signal already
+        # blocks the change; this finding NAMES the test-surface
+        # erosion in the report and the decision trace.
+        config_narrowing = _has_config_surface_narrowing(change)
+        if config_narrowing is not None:
+            reason, detail, narrowing_line = config_narrowing
+            narrowing_path = change.primary_path
+            findings.append(
+                _finding(
+                    "GATE-DG-009",
+                    "high",
+                    narrowing_path,
+                    f"test collection narrowed via config ({reason}): {narrowing_path}",
+                    line=narrowing_line,
+                )
+            )
+            events.append(
+                _event(
+                    "GATE-DG-009",
+                    "tests_weakened",
+                    narrowing_path,
+                    detail,
                 )
             )
         # Round-3 review hardening (Perplexity major) + round-5 (C1):
@@ -2278,6 +2627,21 @@ def run_diff_guard(
         finding, event = _oversized_signals(byte_length, applied_config)
         findings.append(finding)
         events.append(event)
+
+    # Round-9 (Antigravity 2): a fingerprint collision inside one run
+    # is a lost finding for any consumer that keys findings by
+    # fingerprint. Both findings are kept (never silently dropped) and
+    # exactly one soft duplicate_finding event per duplicated
+    # fingerprint is emitted — anchored to the first copy, never one
+    # event per extra copy — so the run is needs_human, never a pass.
+    seen_fingerprints: set[str] = set()
+    duplicated_fingerprints: set[str] = set()
+    for emitted in findings:
+        fingerprint = emitted.fingerprint
+        if fingerprint in seen_fingerprints and fingerprint not in duplicated_fingerprints:
+            duplicated_fingerprints.add(fingerprint)
+            events.append(_duplicate_finding_event(fingerprint))
+        seen_fingerprints.add(fingerprint)
 
     # The stage fails only on decision-driving findings (high or
     # critical); the medium GATE-DG-010 suppression finding is visible

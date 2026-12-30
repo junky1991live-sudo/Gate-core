@@ -5,6 +5,47 @@ All notable changes to Gate are recorded here. The format follows
 session; the project remains at version 0.1.0 during M0 (no releases
 are published yet — the upstream owner decides when to tag).
 
+## [Session 5, round 9] — 2026-12-31 (M0: consolidated review hardening, Antigravity 1-6 + Claude 7-8)
+
+The eighth consolidated review round on Session 5, fixed tests-first
+per category in the review's exact order (reproduction RED against
+the pushed round-8 head `41d52ee9a150df68a813728ebbd938f20f5d5118`,
+1473 tests green at the baseline; literal RED/GREEN counts in
+NOW.md's round-9 disposition table).
+
+### Fixed
+
+- Verdict-evidence binding: `build_report` verifies the caller's
+  bound evidence digest over the SNAPSHOT the report carries, so a
+  flip-flopping findings mapping can no longer have the binding
+  verify evidence the report never carried.
+- Report fingerprints: per-occurrence marker fingerprints are unique
+  (`rule:path:line:span-start`), and a genuine fingerprint collision
+  keeps both findings and emits a soft `duplicate_finding` event
+  (needs_human) — a collision is never a silent finding loss.
+- Test disabling: a disabled test fails closed even in a brand-new,
+  copied-in or renamed-in test file (six disabling spellings block
+  through the real CLI); an added test file without a disabling
+  marker stays clean.
+- Suppression comments: the `# gitleaks:allow`, `# pytype:`,
+  `# ty: ignore` and `# shellcheck disable=` families are visible
+  GATE-DG-010 findings with soft events (gitleaks runs in this
+  repository's own CI).
+- `.pytest.toml` DG-009: the collection rule covers the pytest
+  configuration surfaces pytest 9.2 reads — `testpaths` dropping the
+  tests tree, `norecursedirs` excluding tests, `collect_ignore`
+  presence, and `--deselect` in addopts — with the honest
+  `testpaths = ["tests"]` spelling clean.
+- Spaced filenames: real-git diffs for paths containing ` b/` and
+  binary ` and ` names parse through the unique equal-split
+  candidate; genuine ambiguity still fails closed.
+- run_id uniqueness: a report target that already carries the SAME
+  run id (two runs in the same UTC second) is a refused write —
+  controlled exit 2, previous report intact.
+- DG-009 diagnostics report the offending content's real file line
+  (markers, narrowing keys, first removed lines), not the added-line
+  ordinal placeholder.
+
 ## [Session 5] — 2026-12-24 (M0: CLI + report, review rounds 1-7)
 
 Sessions 1-4 (contracts, Diff Guard, the static-analysis adapter, the
