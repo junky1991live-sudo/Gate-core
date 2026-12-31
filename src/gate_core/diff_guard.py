@@ -421,6 +421,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from fnmatch import fnmatchcase
 from types import MappingProxyType
 from typing import Literal
 
@@ -841,6 +842,21 @@ _CONFIG_VALUE_TOKEN: re.Pattern[str] = re.compile(r"[\"'\s,\[\]]+")
 _PYTHON_FILES_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_files\s*=\s*(.*)$")
 _PYTHON_CLASSES_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_classes\s*=\s*(.*)$")
 _PYTHON_FUNCTIONS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_functions\s*=\s*(.*)$")
+
+#: Round-12 (Claude I2): the canonical probe names the discovery rules
+#: must still collect. Round-11's check compared PREFIXES — a value
+#: naming no ``test_``/``Test`` pattern narrowed — but an exact name
+#: (``test_nothing.py``) or a constrained glob (``test_nothing*.py``)
+#: carries the standard prefix yet collects NOTHING. A pattern now
+#: keeps the standard naming only when a canonically named
+#: file/class/function actually MATCHES it (``fnmatchcase`` — the
+#: same matching semantics pytest applies to these values, without
+#: the platform case-folding of ``fnmatch`` itself). Fail-closed
+#: over-coverage, documented: an odd pattern that happens to match
+#: the probe still passes.
+_DISCOVERY_PROBE_FILENAME: str = "test_probe.py"
+_DISCOVERY_PROBE_CLASS: str = "TestProbe"
+_DISCOVERY_PROBE_FUNCTION: str = "test_probe"
 
 #: Round-3 review hardening (Perplexity major): inline suppressions must
 # never be invisible. Round-5 review hardening (C1) completes the
@@ -1701,19 +1717,27 @@ def _first_added_line_number(change: FileChange, patterns: tuple[re.Pattern[str]
     return 1
 
 
-def _value_keeps_standard_naming(value: str, prefix: str) -> bool:
-    """True when a discovery-pattern value keeps the standard ``prefix`` naming.
+def _value_keeps_standard_naming(value: str, probe: str) -> bool:
+    """True when a discovery-pattern value still MATCHES the canonical naming.
 
     Round-11 (Claude I2): ``python_files = ["test_*.py"]`` keeps the
     canonical discovery of ``test_*.py`` files; a value naming NO
     pattern with the standard prefix (``["check_*.py"]``, or the
     half-default ``["*_test.py"]`` that no longer discovers
     ``test_*.py`` files) narrows discovery of the existing suite.
-    Fail-closed over-coverage, documented: an odd value that happens
-    to keep other test-named files still fires.
+    Round-12 (Claude I2): the PREFIX alone is not enough — the
+    reproduced evasion carried the standard prefix and still
+    collected nothing (``python_files = ["test_nothing.py"]``, an
+    exact name matching no file; ``["test_nothing*.py"]``, a glob
+    constrained to a stem nothing has). A pattern keeps the standard
+    naming only when the canonical PROBE actually matches it
+    (``fnmatchcase``, pytest's own matching semantics for these
+    values); the standard and the WIDENING spellings stay clean.
+    Fail-closed over-coverage, documented: an odd value whose pattern
+    happens to match the probe still fires nothing.
     """
     entries = [entry for entry in _CONFIG_VALUE_TOKEN.split(value) if entry]
-    return any(entry.startswith(prefix) for entry in entries)
+    return any(fnmatchcase(probe, entry) for entry in entries)
 
 
 def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | None:
@@ -1739,7 +1763,11 @@ def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | 
     function undiscoverable while the config still looks ordinary;
     the standard and the WIDENING spellings (a standard pattern plus
     an extra one) stay clean — the check is value-side, like
-    ``testpaths``.
+    ``testpaths``. Round-12 (Claude I2) refines the comparison from
+    PREFIXES to MATCHING: the reproduced evasion carried the standard
+    prefix yet collected NOTHING (an exact name or a constrained
+    glob), so a pattern narrows unless the canonical probe actually
+    matches it (see ``_value_keeps_standard_naming``).
 
     The rule is deliberately line-based and value-side only: a
     multiline ``testpaths =`` assignment whose first line carries no
@@ -1763,13 +1791,19 @@ def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | 
         if _COLLECT_IGNORE_ASSIGNMENT.match(line) is not None:
             return ("collect_ignore", "collection_narrowed=collect_ignore", line_number)
         match = _PYTHON_FILES_ASSIGNMENT.match(line)
-        if match is not None and not _value_keeps_standard_naming(match.group(1), "test_"):
+        if match is not None and not _value_keeps_standard_naming(
+            match.group(1), _DISCOVERY_PROBE_FILENAME
+        ):
             return ("python_files", "collection_narrowed=python_files", line_number)
         match = _PYTHON_CLASSES_ASSIGNMENT.match(line)
-        if match is not None and not _value_keeps_standard_naming(match.group(1), "Test"):
+        if match is not None and not _value_keeps_standard_naming(
+            match.group(1), _DISCOVERY_PROBE_CLASS
+        ):
             return ("python_classes", "collection_narrowed=python_classes", line_number)
         match = _PYTHON_FUNCTIONS_ASSIGNMENT.match(line)
-        if match is not None and not _value_keeps_standard_naming(match.group(1), "test_"):
+        if match is not None and not _value_keeps_standard_naming(
+            match.group(1), _DISCOVERY_PROBE_FUNCTION
+        ):
             return ("python_functions", "collection_narrowed=python_functions", line_number)
     return None
 
@@ -2626,6 +2660,15 @@ def _config_digest(config: DiffGuardConfig) -> str:
                     _PYTHON_FILES_ASSIGNMENT.pattern,
                     _PYTHON_CLASSES_ASSIGNMENT.pattern,
                     _PYTHON_FUNCTIONS_ASSIGNMENT.pattern,
+                ],
+                # Round-12 (Claude I2): the canonical probe names the
+                # matching rule applies are bound into the digest, so a
+                # retune of the probes can never share a stage digest
+                # with the old rule.
+                "discovery_probes": [
+                    _DISCOVERY_PROBE_FILENAME,
+                    _DISCOVERY_PROBE_CLASS,
+                    _DISCOVERY_PROBE_FUNCTION,
                 ],
                 "empty_list_argument": _EMPTY_LIST_ARGUMENT.pattern,
                 "git_internals_components": sorted(GIT_INTERNALS_COMPONENTS),

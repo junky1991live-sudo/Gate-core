@@ -84,8 +84,10 @@ END: datetime = START + timedelta(minutes=1)
 # payload), so the literal moves with it again.
 # Round-12 (Claude B2) added the dash/HTML-comment gitleaks suppression
 # prefix, so the literal moves with it again.
+# Round-12 (Claude I2) bound the discovery probe names into the payload,
+# so the literal moves with it again.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:34e776763a25405361eff794ff27607bc4bd3e4a4df28c18387075bb36d8cc71"
+    "sha256:a94095e1a7d0378b8f528a3ddee59262f4cf1ff31f6fd990d6914c82288d53ec"
 )
 FILE_CLASSES: set[str] = {
     "policy",

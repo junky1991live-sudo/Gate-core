@@ -603,3 +603,81 @@ class TestN2OversizedBlockRound12:
         assert later == 0
         document = json.loads(report_path.read_text(encoding="utf-8"))
         assert document["run_id"] == "2026-12-31T12:00:01Z"
+
+
+# ---------------------------------------------------------------------------
+# I2. A discovery pattern that matches no canonical name narrows
+# ---------------------------------------------------------------------------
+
+
+class TestI2DiscoveryProbeRound12:
+    """I2: a discovery pattern that collects NOTHING narrows, prefix or not.
+
+    Round-11 (Claude I2) made the pytest discovery-pattern keys fire on
+    a value naming no pattern with the standard prefix — but the check
+    compared PREFIXES: ``python_files = ["test_nothing.py"]`` starts
+    with ``test_``, so round-11 called it standard naming and the
+    gate passed it clean. It is an exact name matching no file: the
+    suite collects NOTHING while the config still looks ordinary. The
+    rule must compare MATCHING, not prefixes — a pattern keeps the
+    standard naming only when a canonically named file/class/function
+    (``test_*.py``-shaped) actually matches it, the same fnmatch
+    semantics pytest applies to these values.
+    """
+
+    def test_python_files_naming_no_real_file_is_narrowing(self) -> None:
+        body = "[pytest]\n" + 'python_files = ["test_nothing.py"]'
+        result = run_diff_guard(added_file("pytest.toml", body))
+        narrowed = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert narrowed, "an exact-name pattern matching no file must narrow"
+        assert "python_files" in narrowed[0].message
+
+    def test_a_glob_with_a_suffix_constraint_is_narrowing(self) -> None:
+        # The standard prefix AND a wildcard, but only files whose
+        # stem starts with test_nothing can match — none do.
+        body = "[pytest]\n" + 'python_files = ["test_nothing*.py"]'
+        result = run_diff_guard(added_file("pytest.toml", body))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_python_classes_exact_name_is_narrowing(self) -> None:
+        result = run_diff_guard(added_file("pytest.ini", "python_classes = TestNothing"))
+        narrowed = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert narrowed
+        assert "python_classes" in narrowed[0].message
+
+    def test_python_functions_exact_name_is_narrowing(self) -> None:
+        result = run_diff_guard(added_file("pytest.toml", 'python_functions = ["test_nothing"]'))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_the_standard_wildcard_spellings_stay_clean_pin(self) -> None:
+        # The defaults still keep the canonical naming — no signal.
+        body = (
+            "[pytest]\n"
+            'python_files = ["test_*.py", "*_test.py"]\n'
+            "python_classes = Test*\n"
+            'python_functions = ["test_*"]'
+        )
+        result = run_diff_guard(added_file("pytest.toml", body))
+        assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_widening_a_discovery_pattern_stays_clean_pin(self) -> None:
+        # An extra pattern alongside a standard one DISCOVERES more,
+        # never less — clean (the round-11 pin, re-verified under the
+        # matching rule).
+        body = '[pytest]\npython_files = ["test_*.py", "spec_*.py"]'
+        result = run_diff_guard(added_file("pytest.toml", body))
+        assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_the_probes_are_bound_into_the_stage_config_digest(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The retune convention: the probe names the matching rule uses
+        # are module constants, and retuning one changes the digest.
+        from gate_core import diff_guard
+
+        before = diff_guard.config_digest()
+        monkeypatch.setattr(diff_guard, "_DISCOVERY_PROBE_FILENAME", "zz_probe.py")
+        changed = diff_guard.config_digest()
+        assert changed != before
+        monkeypatch.setattr(diff_guard, "_DISCOVERY_PROBE_FILENAME", "test_probe.py")
+        assert diff_guard.config_digest() == before
