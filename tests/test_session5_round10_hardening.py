@@ -297,8 +297,11 @@ import resource, sys
 resource.setrlimit(resource.RLIMIT_AS, ({limit}, {limit}))
 sys.path.insert(0, {src!r})
 from gate_core import cli
-cli._refuse_duplicate_run_id(sys.argv[1], "2026-12-31T12:00:00Z")
-print("RETURNED")
+try:
+    cli._refuse_duplicate_run_id(sys.argv[1], "2026-12-31T12:00:00Z")
+    print("RETURNED")
+except ValueError as exc:
+    print("REFUSED", type(exc).__name__)
 """
 
 _CHILD_RUN_SRC = """
@@ -378,15 +381,23 @@ class TestReportTargetReadRound10:
         assert proc.returncode == 0, proc.stderr
         assert "CODE 2" in proc.stdout
 
-    def test_oversized_regular_target_is_read_bounded_and_skipped(self, tmp_path: Path) -> None:
-        # A regular target over the read cap cannot be reloaded to
-        # expose a reuse (the documented non-reloadable boundary) — but
-        # the read must stay BOUNDED: no unbounded memory, no hang.
+    def test_oversized_regular_target_read_stays_bounded_and_refuses(self, tmp_path: Path) -> None:
+        # Round-12 (Claude M1/N2) re-pointed this pin: an over-cap
+        # REGULAR target is no longer the "skipped" non-reloadable
+        # boundary it was when round-10 wrote it — it is exactly the
+        # shape a landed LARGE report has, so the review required the
+        # write point to fail closed (never silently replace) and the
+        # duplicate check now REFUSES it instead of skipping to an
+        # overwrite. What the round-10 pin protected still stands,
+        # verified here exactly as before: under a 512 MiB RLIMIT_AS
+        # the read stays BOUNDED (no MemoryError, no unbounded growth)
+        # and returns promptly — the refusal is a controlled
+        # ``_OversizedReportTargetError``, not a hang or a crash.
         target = tmp_path / "big.json"
         target.write_bytes(b"x" * (9 * 1024 * 1024))
         proc = self._child(_CHILD_CHECK_SRC, str(target))
         assert proc.returncode == 0, proc.stderr
-        assert "RETURNED" in proc.stdout
+        assert "REFUSED _OversizedReportTargetError" in proc.stdout, proc.stdout
 
 
 # ---------------------------------------------------------------------------

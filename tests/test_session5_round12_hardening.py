@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -375,3 +376,230 @@ class TestB2DashGitleaksFormsRound12:
         # directive is prose, not a suppression — no false positive.
         result = run_diff_guard(make_modified_diff("src/app.py", ("-- see the gitleaks workflow",)))
         assert not [f for f in result.findings if f.rule_id == "GATE-DG-010"]
+
+
+# ---------------------------------------------------------------------------
+# M1 + N2. An oversized report target fails closed — never a silent replace
+# ---------------------------------------------------------------------------
+
+
+class _LargeReportScenario:
+    """The shared M1/N2 scenario builders (one design requirement).
+
+    Round-12 (Claude M1+N2, one atomicity requirement with two IDs):
+    the duplicate-run-id check reads the report target under an 8 MiB
+    cap, and an over-cap REGULAR target returned ``None`` — treated as
+    the same non-reloadable boundary as garbage — so the check was
+    SKIPPED and the write proceeded: a same-target/same-run rerun
+    silently REPLACED a landed report, including a BLOCK report
+    replaced by a PASS (N2's shape). The required behaviour is one
+    rule for both IDs: fail closed — the write is refused
+    (needs_human), the previous report stays byte-intact, never a
+    silent replace — with a concurrency test proving it.
+    """
+
+    ENTRY_COUNT: int = 6_000
+    MESSAGE_PADDING: int = 1_030
+
+    @classmethod
+    def bandit_evidence(cls) -> dict[str, object]:
+        entries: list[dict[str, object]] = []
+        for index in range(cls.ENTRY_COUNT):
+            entries.append(
+                {
+                    "test_id": "B105",
+                    "filename": f"src/big/mod_{index % 50:02d}.py",
+                    "line_number": index + 1,
+                    "issue_text": (f"padding sentence number {index} " + "x" * cls.MESSAGE_PADDING),
+                    "issue_severity": "HIGH",
+                }
+            )
+        return {
+            "results": entries,
+            "errors": [],
+            "metrics": {
+                "_totals": {
+                    "SEVERITY.UNDEFINED": 0,
+                    "SEVERITY.LOW": 0,
+                    "SEVERITY.MEDIUM": 0,
+                    "SEVERITY.HIGH": len(entries),
+                }
+            },
+        }
+
+    @staticmethod
+    def clean_diff() -> str:
+        return make_modified_diff("src/a.py", ("y = 2",))
+
+
+@pytest.fixture(scope="module")
+def large_blocked_report(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> dict[str, object]:
+    """One REAL >8 MiB blocked gate report, landed once by the real CLI.
+
+    The static evidence (~6,000 HIGH bandit findings with unique
+    paths/lines and ~1 KiB messages) puts the report over the 8 MiB
+    reload cap while staying under the static-evidence read cap — the
+    literal M1 shape: a large report the gate must handle CORRECTLY,
+    without failure (the run lands, the report reloads), so the later
+    same-id rerun tests exercise the refusal against a real landed
+    large report, not a synthetic blob.
+    """
+    directory = tmp_path_factory.mktemp("large-report")
+    static = directory / "bandit.json"
+    static.write_text(json.dumps(_LargeReportScenario.bandit_evidence()), encoding="utf-8")
+    diff_path = write_file(directory, "clean.diff", _LargeReportScenario.clean_diff())
+    report_path = directory / "big-report.json"
+    code = cli.run_gate(
+        diff_path=diff_path,
+        static_paths=(f"bandit={static}",),
+        report_path=str(report_path),
+        now=FIXED_NOW,
+    )
+    assert code == 1, "the HIGH findings must block (exit 1), never fail the run"
+    data = report_path.read_bytes()
+    assert len(data) > 8 * 1024 * 1024, len(data)  # over the 8 MiB reload cap
+    return {"path": report_path, "bytes": data, "diff": diff_path, "code": code}
+
+
+class TestM1LargeReportRound12:
+    """M1: a large report is handled correctly — and never silently replaced."""
+
+    def test_a_large_report_lands_and_reloads_without_failure(
+        self, large_blocked_report: dict[str, object]
+    ) -> None:
+        from gate_core.report import RunReport
+
+        assert large_blocked_report["code"] == 1  # a blocked verdict, not a failure
+        data = large_blocked_report["bytes"]
+        assert isinstance(data, bytes)
+        document = RunReport.model_validate_json(data)  # reloads losslessly
+        assert document.verdict.decision == "block"
+        assert len(document.stage_results) == 2  # diff + one static stage
+
+    def test_same_id_rerun_over_a_large_report_is_refused_not_replaced(
+        self,
+        large_blocked_report: dict[str, object],
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        data = large_blocked_report["bytes"]
+        assert isinstance(data, bytes)
+        target = tmp_path / "big-report.json"
+        target.write_bytes(data)
+        diff_path = write_file(tmp_path, "rerun.diff", _LargeReportScenario.clean_diff())
+        code = cli.run_gate(diff_path=diff_path, report_path=str(target), now=FIXED_NOW)
+        assert code == 2, "a same-id rerun over an over-cap target must be refused, not pass"
+        stderr = capsys.readouterr().err
+        assert "reload cap" in stderr, stderr
+        assert target.read_bytes() == data, "the landed large report must stay byte-intact"
+
+    def test_concurrent_same_id_reruns_over_a_large_report_both_refuse(
+        self, large_blocked_report: dict[str, object], tmp_path: Path
+    ) -> None:
+        # The concurrency proof: two separate processes in the same UTC
+        # second racing the same over-cap target. Both must be refused
+        # and the landed large report must stay byte-intact — the
+        # silent replace cannot sneak back through a race (the refusal
+        # is size-based and holds under the write lock's serialisation).
+        data = large_blocked_report["bytes"]
+        assert isinstance(data, bytes)
+        target = tmp_path / "big-report.json"
+        target.write_bytes(data)
+        diff_path = write_file(tmp_path, "rerun.diff", _LargeReportScenario.clean_diff())
+        script = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(SRC_ROOT)!r})\n"
+            "from datetime import datetime, timezone\n"
+            "from gate_core import cli\n"
+            "code = cli.run_gate(\n"
+            "    diff_path=sys.argv[1],\n"
+            "    report_path=sys.argv[2],\n"
+            "    now=datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc),\n"
+            ")\n"
+            "print('CODE', code)\n"
+        )
+        processes = [
+            subprocess.Popen(  # noqa: S603 — the repo's established child spelling
+                [sys.executable, "-c", script, diff_path, str(target)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        outputs = [process.communicate(timeout=60) for process in processes]
+        codes = [stdout.strip() for stdout, _ in outputs]
+        assert codes == ["CODE 2", "CODE 2"], outputs
+        assert all("reload cap" in stderr for _, stderr in outputs), outputs
+        assert target.read_bytes() == data
+
+
+class TestN2OversizedBlockRound12:
+    """N2: an oversized BLOCK report is never silently replaced by a PASS."""
+
+    @staticmethod
+    def _seed_padded_block_report(tmp_path: Path) -> tuple[bytes, Path, str]:
+        # Land a REAL blocked report first (a policy-path change is a
+        # critical DG-002 block), then size the target over the reload
+        # cap — the exact N2 shape: a landed BLOCK report whose size
+        # makes the reuse check blind, with a passing rerun incoming.
+        report_path = tmp_path / "r.json"
+        block_diff = make_modified_diff(".github/workflows/ci.yml", ("x: 1",))
+        first = cli.run_gate(
+            diff_path=write_file(tmp_path, "block.diff", block_diff),
+            report_path=str(report_path),
+            now=FIXED_NOW,
+        )
+        assert first == 1
+        landed = report_path.read_bytes()
+        report_path.write_bytes(landed + b"\n" + b"x" * (9 * 1024 * 1024))
+        rerun_diff = write_file(tmp_path, "pass.diff", _LargeReportScenario.clean_diff())
+        return landed, report_path, rerun_diff
+
+    def test_an_oversized_block_report_is_never_replaced_by_a_pass(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        landed, report_path, rerun_diff = self._seed_padded_block_report(tmp_path)
+        before = report_path.read_bytes()
+        code = cli.run_gate(diff_path=rerun_diff, report_path=str(report_path), now=FIXED_NOW)
+        assert code == 2, "the PASS rerun must be refused, never silently replace the BLOCK"
+        assert "reload cap" in capsys.readouterr().err
+        assert report_path.read_bytes() == before
+        assert before.startswith(landed)  # the blocked report's bytes survive intact
+
+    def test_an_oversized_non_report_target_is_also_refused(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Fail-closed over-coverage, documented: Gate cannot read an
+        # over-cap regular target at all, so it cannot prove the file
+        # is not a previously landed report — ANY over-cap regular
+        # target is refused, not just recognisable gate reports.
+        target = tmp_path / "big-foreign.json"
+        target.write_bytes(b"x" * (9 * 1024 * 1024))
+        diff_path = write_file(tmp_path, "pass.diff", _LargeReportScenario.clean_diff())
+        code = cli.run_gate(diff_path=diff_path, report_path=str(target), now=FIXED_NOW)
+        assert code == 2
+        assert "reload cap" in capsys.readouterr().err
+        assert target.read_bytes() == b"x" * (9 * 1024 * 1024)
+
+    def test_a_small_report_target_still_overwrites_normally_pin(self, tmp_path: Path) -> None:
+        # The refusal is the over-cap boundary ONLY: a reloadable small
+        # report under a DIFFERENT run id is overwritten normally (the
+        # round-10 pin, unchanged by the round-12 rule).
+        report_path = tmp_path / "r.json"
+        first = cli.run_gate(
+            diff_path=write_file(tmp_path, "a.diff", _LargeReportScenario.clean_diff()),
+            report_path=str(report_path),
+            now=FIXED_NOW,
+        )
+        later = cli.run_gate(
+            diff_path=write_file(tmp_path, "b.diff", _LargeReportScenario.clean_diff()),
+            report_path=str(report_path),
+            now=datetime(2026, 12, 31, 12, 0, 1, tzinfo=UTC),
+        )
+        assert first == 0
+        assert later == 0
+        document = json.loads(report_path.read_text(encoding="utf-8"))
+        assert document["run_id"] == "2026-12-31T12:00:01Z"

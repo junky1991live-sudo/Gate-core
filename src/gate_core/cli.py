@@ -274,6 +274,11 @@ _READ_CHUNK_BYTES: int = 64 * 1024
 #: target beyond this cap is not something Gate reloaded anyway; the
 #: cap keeps a hostile multi-gigabyte target from exhausting memory
 #: instead of failing the bounded read.
+#: Round-12 (Claude M1/N2): the cap is also the FAIL-CLOSED boundary
+#: for large report targets — an over-cap REGULAR target cannot be
+#: reloaded, so it cannot be proven NOT to be a previously landed
+#: report under this run id, and the write is REFUSED (needs_human),
+#: never a silent replace (see ``_OversizedReportTargetError``).
 _MAX_REPORT_TARGET_READ_BYTES: int = 8 * 1024 * 1024
 
 
@@ -1137,11 +1142,16 @@ def _read_report_target(path: str) -> str | None:
     real mode is checked (only a REGULAR file is read — a FIFO, device,
     pipe or socket behind any spelling, including through a symlink,
     cannot expose a reuse and is skipped untouched), and the read
-    streams through ``_read_bounded`` so memory stays capped. Any
-    unreadable, undecodable or over-cap target is ``None`` — the same
-    documented boundary class as garbage and legacy targets: a target
-    that cannot be reloaded cannot expose a reuse, and the write
-    path's own target policy still refuses what it must refuse.
+    streams through ``_read_bounded`` so memory stays capped. A
+    non-regular, unreadable or undecodable target is ``None`` — the
+    documented boundary class (a FIFO, device, pipe or socket cannot
+    be a landed report, and an undecodable file cannot expose a
+    reuse). Round-12 (Claude M1/N2): an over-cap REGULAR target is
+    different in kind — it is exactly the shape a landed large report
+    has, and Gate cannot read it, so it cannot rule a reused identity
+    out; the over-cap read now RAISES ``_OversizedReportTargetError``
+    so the write point refuses instead of silently replacing the
+    target.
     """
     try:
         handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -1159,7 +1169,14 @@ def _read_report_target(path: str) -> str | None:
             path=path,
         )
         return data.decode("utf-8")
-    except (_EvidenceTooLargeError, OSError, UnicodeError):
+    except _EvidenceTooLargeError:
+        raise _OversizedReportTargetError(
+            f"the report target exceeds the {_MAX_REPORT_TARGET_READ_BYTES}-byte "
+            "reload cap, so Gate cannot prove it is not a previously landed report "
+            "under this run id — never a silent replace: move the file aside or "
+            "write to a different --report path"
+        ) from None
+    except (OSError, UnicodeError):
         return None
     finally:
         if stream is None:
@@ -1214,6 +1231,23 @@ class _DuplicateRunIdError(ValueError):
     """
 
 
+class _OversizedReportTargetError(ValueError):
+    """An over-cap REGULAR report target cannot prove absence of a reuse.
+
+    Round-12 (Claude M1/N2, one atomicity requirement): the duplicate-
+    run-id check reads the target under an 8 MiB cap, and an over-cap
+    regular target previously returned ``None`` — treated as the same
+    non-reloadable boundary as garbage — so the check was SKIPPED and
+    the write proceeded: a same-target/same-run rerun silently
+    REPLACED a landed report, including a BLOCK report replaced by a
+    PASS. Gate cannot read the target at all, so it cannot rule the
+    reuse out; the write is refused (needs_human, exit 2) and the
+    previous file stays byte-intact — never a silent replace. Fail-
+    closed over-coverage, documented: ANY over-cap regular target is
+    refused, not only recognisable gate reports.
+    """
+
+
 def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     """A run id already persisted at the target is a reused identity.
 
@@ -1236,8 +1270,13 @@ def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     not claimed closed. Round-10 (Claude B3): the target read is
     bounded, non-blocking and regular-only (``_read_report_target``)
     — a FIFO, an endless device or a symlinked stream target cannot
-    hang the check or grow memory; a non-regular or over-cap target is
-    the same non-reloadable boundary as garbage.
+    hang the check or grow memory; a non-regular target is the same
+    non-reloadable boundary as garbage. Round-12 (Claude M1/N2): an
+    over-cap REGULAR target is no longer that boundary — it is
+    exactly the shape a landed LARGE report has, and Gate cannot read
+    it, so it cannot rule a reused identity out: the read raises
+    ``_OversizedReportTargetError`` and the write point REFUSES
+    rather than silently replacing what it could not read.
     """
     existing = _read_report_target(report_path)
     if existing is None:
@@ -1298,8 +1337,12 @@ def run_gate(
     target that already carries a current gate report with THIS run's
     id (two runs in the same UTC second share one identity) is a
     refused write — a controlled exit 2 that leaves the previous
-    report intact, never a silent replace under a reused id. Raises
-    ``GateArgumentError`` (a ``ValueError``) for malformed ``--static``
+    report intact, never a silent replace under a reused id. Round-12
+    (Claude M1/N2): an over-cap regular target is refused the same
+    way — Gate cannot read it, so it cannot prove it is not a
+    previously landed report under this run id, and the write is
+    refused (exit 2) with the cap named, the previous file intact.
+    Raises ``GateArgumentError`` (a ``ValueError``) for malformed ``--static``
     specs, a naive ``now`` or a blank ``repo_root``; it never raises
     ``SystemExit`` and never prints for spec errors itself.
     """
@@ -1503,6 +1546,16 @@ def run_gate(
         # and nothing of THIS run was persisted.
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
         return _refused_write_status(verdict.decision)
+    except _OversizedReportTargetError as exc:
+        # Round-12 (Claude M1/N2): an over-cap regular target cannot be
+        # reloaded, so a same-target/same-run rerun cannot be told from
+        # a first write — the write is refused (needs_human, exit 2)
+        # and the previous file stays byte-intact. NEVER a silent
+        # replace: the refusal applies to ANY over-cap regular target,
+        # whatever its content (fail-closed over-coverage, documented
+        # in the error's docstring).
+        print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
+        return 2
     except (OSError, ValueError, TypeError) as exc:
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
         return 2
