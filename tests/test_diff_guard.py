@@ -86,8 +86,10 @@ END: datetime = START + timedelta(minutes=1)
 # prefix, so the literal moves with it again.
 # Round-12 (Claude I2) bound the discovery probe names into the payload,
 # so the literal moves with it again.
+# Round-12 (Claude N3) retuned the shadow rule token to the class-scoped
+# comparison, so the literal moves with it again.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:a94095e1a7d0378b8f528a3ddee59262f4cf1ff31f6fd990d6914c82288d53ec"
+    "sha256:c56b43c2893d808979d95114650f5c2056358d27241671b124eeaaa85ff918f6"
 )
 FILE_CLASSES: set[str] = {
     "policy",

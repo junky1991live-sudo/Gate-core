@@ -681,3 +681,99 @@ class TestI2DiscoveryProbeRound12:
         assert changed != before
         monkeypatch.setattr(diff_guard, "_DISCOVERY_PROBE_FILENAME", "test_probe.py")
         assert diff_guard.config_digest() == before
+
+
+# ---------------------------------------------------------------------------
+# N3. A same-named method in a DIFFERENT class is not a shadow
+# ---------------------------------------------------------------------------
+
+
+class TestN3ClassScopedShadowRound12:
+    """N3: the shadow comparison is CLASS-scoped, not (name, indent)-scoped.
+
+    Round-10's def-shadow rule compared (name, indent) pairs — but two
+    methods at the same indentation in two DIFFERENT classes are two
+    different Python scopes: adding ``def test_feature`` to a NEW class
+    ``TestBeta`` while the context still shows ``class TestAlpha:``'s
+    method of the same name false-BLOCKED the change (the review's N3
+    reproduction). The scope key must include the enclosing class —
+    resolved from the merged context+added window (the only surface
+    Gate has for the file's unchanged content) — so a same-named
+    method in a different class is clean, while a same-CLASS
+    redefinition still shadows exactly as before.
+    """
+
+    @staticmethod
+    def _different_classes_body() -> list[tuple[str, str]]:
+        return [
+            (" ", "class TestAlpha:"),
+            (" ", "    def test_feature(self):"),
+            (" ", "        assert alpha() == 1"),
+            (" ", ""),
+            ("+", "class TestBeta:"),
+            ("+", "    def test_feature(self):"),
+            ("+", "        assert beta() == 2"),
+        ]
+
+    @staticmethod
+    def _same_class_body() -> list[tuple[str, str]]:
+        return [
+            (" ", "class TestOld:"),
+            (" ", "    def test_feature(self):"),
+            (" ", "        assert feature() == 1"),
+            ("+", "    def test_feature(self):"),
+            ("+", "        assert feature() == 2"),
+        ]
+
+    def test_same_method_name_in_a_different_class_is_not_a_shadow(self) -> None:
+        result = run_diff_guard(
+            build_modification("tests/test_gate.py", self._different_classes_body())
+        )
+        assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"], (
+            "a same-named method in a DIFFERENT class is a different scope — no shadow"
+        )
+        assert result.stage_result.outcome == "passed"
+
+    def test_the_real_cli_passes_the_different_class_case(self, tmp_path: Path) -> None:
+        diff_path = write_file(
+            tmp_path,
+            "d.diff",
+            build_modification("tests/test_gate.py", self._different_classes_body()),
+        )
+        code = cli.run_gate(
+            diff_path=diff_path, report_path=str(tmp_path / "r.json"), now=FIXED_NOW
+        )
+        assert code == 0, "a legitimate different-class addition must pass, not block"
+
+    def test_same_class_redefinition_still_signals_pin(self) -> None:
+        result = run_diff_guard(build_modification("tests/test_gate.py", self._same_class_body()))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_module_level_function_shadow_still_signals_pin(self) -> None:
+        body = [
+            (" ", "def test_feature():"),
+            (" ", "    assert feature() == 1"),
+            ("+", "def test_feature():"),
+            ("+", "    assert feature() == 2"),
+        ]
+        result = run_diff_guard(build_modification("tests/test_gate.py", body))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_an_added_method_whose_class_header_is_invisible_stays_fail_closed_pin(
+        self,
+    ) -> None:
+        # The honest boundary, pinned: when the ADDED def's class header
+        # is not in the visible window (context or added), the diff
+        # alone cannot tell WHICH class the method lands in — fail
+        # closed keeps the round-10 signal for the context-visible
+        # original (a deliberately distant shadow is invisible, the
+        # documented limit; the header-invisible one is flagged).
+        body = [
+            (" ", "class TestAlpha:"),
+            (" ", "    def test_feature(self):"),
+            (" ", "        assert alpha() == 1"),
+            ("+", "    def test_feature(self):"),
+            ("+", "        assert beta() == 2"),
+        ]
+        result = run_diff_guard(build_modification("tests/test_gate.py", body))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]

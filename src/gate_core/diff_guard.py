@@ -1398,6 +1398,94 @@ def _test_definition_spans(
     return spans
 
 
+#: Round-12 (Claude N3): the scope key's UNDETERMINED marker — an
+#: added or context ``def`` whose enclosing class header is not in the
+#: visible window (context + added, new-file order). The marker is
+#: not a valid Python identifier, so it can never collide with a real
+#: class name; comparisons treat it as matching ANY same-named,
+#: same-indent definition (fail closed — the header-invisible shadow
+#: keeps the round-10 signal).
+_UNDETERMINED_SCOPE: str = "<undetermined-class-scope>"
+
+
+def _visible_window(
+    context_lines: tuple[str, ...],
+    context_line_numbers: tuple[int, ...],
+    added_lines: tuple[str, ...],
+    added_line_numbers: tuple[int, ...],
+) -> list[tuple[int, str]]:
+    """The context+added lines merged in NEW-FILE order, as (number, text).
+
+    Round-12 (Claude N3): the shadow rule's scope key needs each
+    definition's ENCLOSING CLASS, and the class header can sit on
+    either side of the hunk — an unchanged line (context) for a
+    method added to an existing class, an added line for a method
+    inside a newly written class. The merged window (sorted by the
+    real new-file line number, the two sides' positions being
+    disjoint by construction) is the one surface where both are
+    visible in order.
+    """
+    window: list[tuple[int, str]] = [
+        *zip(context_line_numbers, context_lines, strict=True),
+        *zip(added_line_numbers, added_lines, strict=True),
+    ]
+    window.sort(key=lambda item: item[0])
+    return window
+
+
+def _enclosing_class_scopes(window: Sequence[tuple[int, str]]) -> dict[int, str | None]:
+    """Each visible ``def test_*`` line number -> its enclosing class scope.
+
+    Round-12 (Claude N3): the scope is the nearest PRECEDING class
+    line in the window with a LOWER indentation than the def — the
+    enclosing class — as its name; ``None`` marks a module-level def
+    (indent 0, no enclosing class) and ``_UNDETERMINED_SCOPE`` marks a
+    def whose header is not in the window (fail closed — the caller
+    treats it as matching any same-named, same-indent definition).
+    """
+    scopes: dict[int, str | None] = {}
+    for position, (number, text) in enumerate(window):
+        match = _TEST_FUNCTION_DEFINITION.match(text)
+        if match is None:
+            continue
+        indent = len(text) - len(text.lstrip(" "))
+        scope: str | None = None if indent == 0 else _UNDETERMINED_SCOPE
+        for back in range(position - 1, -1, -1):
+            _, earlier = window[back]
+            class_match = _TEST_CLASS_DEFINITION.match(earlier)
+            if class_match is None:
+                continue
+            earlier_indent = len(earlier) - len(earlier.lstrip(" "))
+            if earlier_indent < indent:
+                scope = class_match.group(1)
+                break
+        scopes[number] = scope
+    return scopes
+
+
+def _scope_at(
+    scopes: Mapping[int, str | None], line_numbers: Sequence[int], index: int
+) -> str | None:
+    """The scope of the def at ``index``, fail-closed when unresolvable."""
+    if 0 <= index < len(line_numbers):
+        return scopes.get(line_numbers[index], _UNDETERMINED_SCOPE)
+    return _UNDETERMINED_SCOPE
+
+
+def _scopes_compatible(added_scope: str | None, context_scope: str | None) -> bool:
+    """True when the two scopes can hold the SAME definition.
+
+    Round-12 (Claude N3): same class name, or both module level — a
+    same-named method in a DIFFERENT class is a different scope and
+    shadows nothing. An undetermined header on either side matches
+    (fail closed — the diff alone cannot place the def, so the
+    context-visible original keeps its protection).
+    """
+    if _UNDETERMINED_SCOPE in (added_scope, context_scope):
+        return True
+    return added_scope == context_scope
+
+
 def _has_shadowed_test_definition(change: FileChange) -> bool:
     """True when an added ``def test_*`` or ``class Test*`` shadows one.
 
@@ -1417,6 +1505,15 @@ def _has_shadowed_test_definition(change: FileChange) -> bool:
     the file still looks populated. The class comparison uses the
     same (name, indent) scope key: same name, same indentation level.
 
+    Round-12 (Claude N3): the function comparison is CLASS-SCOPED —
+    two methods at the same indentation in two DIFFERENT classes are
+    two different Python scopes, so a same-named method added to a
+    new class no longer false-blocks a context-visible one in another
+    class. The enclosing class is resolved from the merged
+    context+added window (``_visible_window``); when a side's class
+    header is not visible the scope is undetermined and the
+    comparison stays fail-closed (documented boundary, pinned).
+
     Honest boundary (documented, pinned): an original whose definition
     is not inside any hunk's context cannot be compared against — Gate
     (M0) sees only the diff, never the file. Exactly like the variable
@@ -1424,19 +1521,33 @@ def _has_shadowed_test_definition(change: FileChange) -> bool:
     shadow is invisible; the context-visible one — the change a
     reviewer actually reads — fails closed.
     """
+    window = _visible_window(
+        change.context_lines,
+        change.context_line_numbers,
+        change.added_lines,
+        change.added_line_numbers,
+    )
+    scopes = _enclosing_class_scopes(window)
     context_names = {
-        (name, indent) for name, indent, _ in _test_definition_spans(change.context_lines)
+        (
+            name,
+            indent,
+            _scope_at(scopes, change.context_line_numbers, index),
+        )
+        for name, indent, index in _test_definition_spans(change.context_lines)
     }
     context_classes = {
         (name, indent) for name, indent, _ in _test_class_spans(change.context_lines)
     }
     if not context_names and not context_classes:
         return False
-    if any(
-        (name, indent) in context_names
-        for name, indent, _ in _test_definition_spans(change.added_lines)
-    ):
-        return True
+    for name, indent, index in _test_definition_spans(change.added_lines):
+        added_scope = _scope_at(scopes, change.added_line_numbers, index)
+        for context_name, context_indent, context_scope in context_names:
+            if (name, indent) != (context_name, context_indent):
+                continue
+            if _scopes_compatible(added_scope, context_scope):
+                return True
     return any(
         (name, indent) in context_classes
         for name, indent, _ in _test_class_spans(change.added_lines)
@@ -1488,7 +1599,14 @@ def _shadowed_definition_findings(
     emitted the same way, with its own fingerprint suffix and a
     message naming the class — the erosion it reports is the whole
     earlier class's body of tests, not one function.
+    Round-12 (Claude N3): the function matching is class-scoped
+    exactly like the signal (``_has_shadowed_test_definition``) — a
+    same-named method in a different class is emitted as nothing,
+    while a same-class or header-invisible (fail-closed) shadow
+    anchors both ends as before.
     """
+    window = _visible_window(context_lines, context_line_numbers, added_lines, added_line_numbers)
+    scopes = _enclosing_class_scopes(window)
     context_spans = _test_definition_spans(context_lines)
     findings: list[Finding] = []
     for name, indent, index in _test_definition_spans(added_lines):
@@ -1496,7 +1614,12 @@ def _shadowed_definition_findings(
             (
                 ctx_index
                 for ctx_name, ctx_indent, ctx_index in context_spans
-                if ctx_name == name and ctx_indent == indent
+                if ctx_name == name
+                and ctx_indent == indent
+                and _scopes_compatible(
+                    _scope_at(scopes, added_line_numbers, index),
+                    _scope_at(scopes, context_line_numbers, ctx_index),
+                )
             ),
             None,
         )
@@ -2699,9 +2822,7 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 # so a retune can never share a stage digest.
                 # Round-12 (Claude B1): the class shadows join the same
                 # rule — the token moves with the retune.
-                "shadowed_definition_rule": (
-                    "added-vs-context:test_function_and_class_definitions"
-                ),
+                "shadowed_definition_rule": ("added-vs-context:class_scoped_test_definitions"),
                 "test_surface_extensions": list(TEST_SURFACE_EXTENSIONS),
                 "test_weakening_markers": [pattern.pattern for pattern in _TEST_WEAKENING_MARKERS],
                 "tool_config_basenames": sorted(TOOL_CONFIG_BASENAMES),
