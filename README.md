@@ -7,19 +7,139 @@
 [![Bandit](https://img.shields.io/badge/bandit-0_issues-brightgreen)](https://bandit.readthedocs.io/)
 [![Coverage](https://img.shields.io/badge/coverage-94%25_(threshold_90%25)-success)](https://github.com/junky1991live-sudo/Gate-core/actions/workflows/ci.yml)
 
-Gate is a verification gate that checks work produced by AI coding agents and blocks it from merging unless the evidence passes.
+Gate is a verification gate that checks work produced by AI coding agents and
+blocks it from merging unless the evidence passes.
 
-Status: M0 in progress. Sessions 1-4.1 landed; Session 5 (CLI + report) is in PR #8, not yet merged (contracts, Diff Guard, static analysis adapter, verdict engine, CLI + report) plus the round-2 through round-9 consolidated review hardening (round 9: the report's bound evidence digest verifies the snapshot the report actually carries, Diff Guard fingerprint collisions are surfaced as soft duplicate_finding events, a disabled test fails closed even in a brand-new, copied-in or renamed-in test file, the `# gitleaks:allow`/`# pytype:`/`# ty: ignore`/`# shellcheck disable=` suppression families are visible, DG-009 covers the pytest configuration surfaces (`testpaths`/`norecursedirs`/`collect_ignore`, `--deselect`) and reports the offending content's real file line, real-git spaced filenames (paths containing ` b/`, binary ` and ` names) parse while genuine ambiguity still fails closed, and a reused run id at the report write point is refused — 1518 tests; round 8: alias-tracked disabling detection — a disabling mark through any dotted chain (`pytestmark = m.skip`, `d = m.skip`, the inline `@getattr(pytest, 'mark').skip`) blocks while legitimate alias use passes, `marks=` and string-form hook injections block, two marks on one line are both reported, the disabling names are exact so `@app.skip_auth_for_health` is clean, re-enable comments are not suppressions, the full serialization JSON schema is restored, and `py.typed` ships in the wheel); see NOW.md for the current state and the round-6/7/8/9 disposition tables, and AGENTS.md for the rules. Honest trust boundaries (documented in code, deferred to M1): caller tool attestations are claims, not proof of execution — Gate cannot verify that a supplied tool output was produced against the reviewed diff (`--require-static` enforces that static evidence is PRESENT; verifying its provenance is the M1 execution-attestation deferral) — and the report's `evidence_digest` and `run_binding_digest` are unkeyed integrity digests, not signatures. The branch history carries duplicate-message push-retry commits (coordinator-owned hygiene). The exact current evidence text lives in NOW.md.
+## Status
+
+M0 is in progress. Sessions 1-4.1 landed; Session 5 (CLI + report) is open in
+PR #8 and not yet merged. The branch carries the contracts, Diff Guard, the
+static analysis adapter, the verdict engine, and the CLI + report, hardened
+by the round-2 through round-11 consolidated cross-model reviews (1596 tests
+at the round-11 final state; every finding-to-fix mapping is a disposition
+table in NOW.md).
+
+Highlights of the review hardening, by round:
+
+- Round 11 — a real-git pure rename in a spaced directory parses;
+  distinct fingerprint collisions are named, never mislabelled
+  duplicates; a refused same-second write still mirrors a BLOCK
+  verdict; gutting-rename removals anchor the old side; `--stdout`
+  ends with the bound evidence digest; the pytest discovery-pattern
+  keys join the DG-009 narrowing; the oversized-diff diagnostic names
+  threshold, method and exclusions; CI installs with the committed
+  lockfile; the no-secret-content-scan boundary is disclosed on every
+  surface; the README walls are restructured and every replayable
+  evidence count re-verified.
+- Round 10 — shadowing an existing failing test fails closed; the
+  slash-comment gitleaks suppressions are visible; the report-target
+  read is bounded and non-hanging; the same-run-id check is atomic
+  with the write; the non-marker DG-009 findings anchor the real line.
+- Round 9 — the report's bound evidence digest verifies the snapshot the
+  report actually carries; Diff Guard fingerprint collisions are surfaced as
+  soft events; a disabled test fails closed even in a brand-new, copied-in
+  or renamed-in test file; the `gitleaks`/`pytype`/`ty`/`shellcheck`
+  suppression families are visible findings; DG-009 covers the pytest
+  configuration surfaces (`testpaths`/`norecursedirs`/`collect_ignore`,
+  `--deselect`) and reports the offending content's real file line; real-git
+  spaced filenames (paths containing the plain-header separator ` b/`, and
+  binary ` and ` names) parse while genuine ambiguity still fails closed; a
+  reused run id at the report write point is refused.
+- Round 8 — alias-tracked disabling detection (a disabling mark through any
+  dotted chain blocks while legitimate alias use passes); `marks=` and
+  string-form hook injections block; two marks on one line are both reported;
+  the disabling names are exact so `@app.skip_auth_for_health` stays clean;
+  re-enable comments are not suppressions; the full serialization JSON
+  schema is restored; `py.typed` ships in the wheel.
+- Rounds 2-7 — exact contract types with UTC-canonical timestamps, real
+  pyright exit semantics, tool-config basenames with test-weakening and
+  inline-suppression visibility, CLI tool attestations and `--repo-root`,
+  report evidence-digest binding, the round-5 alias/marker surface, and the
+  round-6/7 digest and serialisation hardening (see NOW.md's disposition
+  tables for every note).
+
+See NOW.md for the current state and the round-6 through round-11
+disposition tables, and AGENTS.md for the rules.
+
+## Honest trust boundaries (documented in code, deferred to M1)
+
+- Caller tool attestations are claims, not proof of execution: Gate cannot
+  verify that a supplied tool output was produced against the reviewed diff.
+  `--require-static` enforces that static evidence is PRESENT; verifying its
+  provenance is the M1 execution-attestation deferral.
+- Gate never scans file CONTENT for secrets: the secret-like PATH rules
+  (GATE-DG-004) classify file names and locations, but a literal access
+  key added inside an ordinary source file raises no Gate finding. The
+  secret-content scanner of record for this repository is the gitleaks
+  action in its own CI; a content-scanning stage inside Gate is M1
+  scope.
+- The report's `evidence_digest` and `run_binding_digest` are unkeyed
+  integrity digests, not signatures (see the "Evidence digest trust model"
+  section in `gate_core.report` for exactly what they do and do not prove).
+- The branch history carries duplicate-message push-retry commits
+  (coordinator-owned hygiene).
+
+The exact current evidence text lives in NOW.md.
 
 ## Configuration (no `gate.yaml` in M0)
 
-There is no configuration file: M0 Gate is configured entirely through CLI flags (`gate --help`), and no `gate.yaml` (or any other config file) exists or is read. A configuration-file schema is M1 scope (see NOW.md's "What does NOT exist yet" list) — until then the flags in the usage block are the whole surface.
+There is no configuration file: M0 Gate is configured entirely through CLI
+flags (`gate --help`), and no `gate.yaml` (or any other config file) exists
+or is read. A configuration-file schema is M1 scope (see NOW.md's "What does
+NOT exist yet" list) — until then the flags in the usage block are the whole
+surface.
 
 ## Usage (M0, local only)
 
 ```bash
 uv sync
-uv run gate --diff changes.diff --static ruff=ruff.json --static bandit=bandit.json --tool-version ruff=0.17.7 --tool-exit-code ruff=0 --repo-root /abs/repo --report gate-report.json --stdout
+uv run gate --diff changes.diff --static ruff=ruff.json --static bandit=bandit.json \
+  --tool-version ruff=0.17.7 --tool-exit-code ruff=0 --repo-root /abs/repo \
+  --report gate-report.json --stdout
 ```
 
-Exit codes: 0 pass, 1 block, 2 needs_human (argument errors and a report that cannot be written also exit 2). The JSON run report (schema `gate-report/3`) carries the full evidence: the run's required-stage set, per-stage results, findings, integrity events and the verdict with its decision trace. Integrity is a two-digest split: the verdict's `evidence_digest` is timestamp-free — identical evidence yields the identical digest and verdict regardless of the wall-clock time the run executed at — while `run_binding_digest` pins the run id and every stage's `started`/`ended` (an edited run id or timestamp is refused). The report reloads losslessly through `RunReport.model_validate_json` with the verdict RE-RENDERED from the report's own evidence and compared (decision, trace, summary) — tampered JSON, a missing/empty digest, duplicate JSON keys, an edited verdict, run id or timestamp, and legacy `gate-report/2` documents (rejected clearly with the rebuild path; there is no in-place migration) are all refused — and EVERY serialisation path (`report_json`, `model_dump`, `model_dump_json`, `TypeAdapter` dumps, `pydantic_core.to_json`, `dict()`, parent-model serialisation) re-verifies before emitting, so in-memory tampering fails closed. Evidence reads are bounded and walk `O_NOFOLLOW` component-by-component (symlinks, FIFOs and devices map to the stage's `error` outcome — never a hidden pass; diffs cap at Diff Guard's 512 KiB byte limit with the same GATE-DG-007 signal, static output at 8 MiB), and the report write is atomic (temp + rename, mode `0o600`) while refusing empty paths, `..`/NUL, FIFO or special-file targets (never replacing `/dev/null`) and any path that would overwrite a `--diff`/`--static` input; a target that already reloads as a current gate report carrying the SAME run id (two runs in the same UTC second) is likewise refused — a controlled needs_human exit that leaves the previous report intact, never a silent replace under a reused identity. With `--stdout` the decision and trace print before the report write (a failed write no longer suppresses them).
+### Exit codes
+
+0 = pass, 1 = block, 2 = needs_human. Argument errors and a report that
+cannot be written also exit 2.
+
+### The run report
+
+The JSON run report (schema `gate-report/3`) carries the full evidence: the
+run's required-stage set, per-stage results, findings, integrity events, and
+the verdict with its decision trace.
+
+Integrity is a two-digest split:
+
+- The verdict's `evidence_digest` is timestamp-free — identical evidence
+  yields the identical digest and verdict regardless of the wall-clock time
+  the run executed at.
+- `run_binding_digest` pins the run id and every stage's `started`/`ended`
+  (an edited run id or timestamp is refused).
+
+The report reloads losslessly through `RunReport.model_validate_json` with
+the verdict re-rendered from the report's own evidence and compared
+(decision, trace, summary). Tampered JSON, a missing or empty digest,
+duplicate JSON keys, an edited verdict, run id or timestamp, and legacy
+`gate-report/2` documents (rejected clearly, with the rebuild path; there is
+no in-place migration) are all refused — and every serialisation path
+(`report_json`, `model_dump`, `model_dump_json`, `TypeAdapter` dumps,
+`pydantic_core.to_json`, `dict()`, parent-model serialisation) re-verifies
+before emitting, so in-memory tampering fails closed.
+
+### Bounded, symlink-safe reads; atomic writes
+
+Evidence reads are bounded and walk `O_NOFOLLOW` component-by-component;
+symlinks, FIFOs and devices map to the stage's `error` outcome — never a
+hidden pass. Diffs cap at Diff Guard's 512 KiB byte limit with the same
+GATE-DG-007 signal; static-analysis output at 8 MiB.
+
+The report write is atomic (temp + rename, mode `0o600`) and refuses empty
+paths, `..`/NUL, FIFO or special-file targets (never replacing `/dev/null`),
+and any path that would overwrite a `--diff`/`--static` input. A target that
+already reloads as a current gate report carrying the SAME run id (two runs
+in the same UTC second) is likewise refused — a controlled stop that leaves
+the previous report intact, never a silent replace under a reused identity.
+
+With `--stdout` the decision and trace print before the report write (a
+failed write no longer suppresses them).

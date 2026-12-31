@@ -80,7 +80,7 @@ END: datetime = START + timedelta(minutes=1)
 # Round-10 (Claude B1) bound the shadowing rule into the digest, so
 # the literal moves with it again (the same-commit convention).
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:ca969d852e4d3cb7c4cdfe29c874848e61242067c82ef2c14ba2774b3f6f278a"
+    "sha256:69696eae78e3972365fa402da4f1f5531f25e159d847d1577e50cb656149b0fb"
 )
 FILE_CLASSES: set[str] = {
     "policy",
@@ -1621,7 +1621,13 @@ class TestRunDiffGuard:
         assert finding.fingerprint == "GATE-DG-007:diff"
         assert finding.severity == "high"
         byte_len = len(diff.encode("utf-8"))
-        assert finding.message == f"oversized diff: total {byte_len} bytes (limit {limit})"
+        # Round-11 (Claude I5): the diagnostic names the counting
+        # method and the no-exclusions statement in the signal itself.
+        assert finding.message == (
+            f"oversized diff: total {byte_len} bytes (limit {limit}, "
+            "counted as raw bytes of the whole unified diff text — no path is "
+            "excluded, generated or vendored content included)"
+        )
         assert result.events[0].kind == "oversized_diff"
 
     def test_oversized_diff_bytes_at_limit_passes(self) -> None:

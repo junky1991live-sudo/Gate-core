@@ -671,7 +671,10 @@ class TestRunIdUniquenessRound9:
     run's evidence gone. The persistence point is the only place Gate
     (M0) can observe the reuse: when the target already reloads as a
     current gate report carrying the SAME run id, the write is refused
-    (needs_human) and the previous report stays intact.
+    and the previous report stays intact. Round-11 (Claude L3) refined
+    the refusal's exit code: a refused BLOCK verdict still mirrors to
+    exit 1 (never "tool problem" 2); a refused pass stays needs_human
+    (2) — its report never landed, so nothing may claim it passed.
     """
 
     def _clean_run(self, tmp_path: Path) -> int:
@@ -695,9 +698,12 @@ class TestRunIdUniquenessRound9:
         first = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
         # The second run happens in the SAME UTC second (the same
         # injected clock) with DIFFERENT evidence: reusing the first
-        # run's id for it must fail closed, not overwrite.
+        # run's id for it must fail closed, not overwrite. Round-11
+        # (Claude L3): the refusal's exit code mirrors the BLOCK
+        # verdict — 1, not the old 2 — while the refusal itself is
+        # unchanged (stderr names the run id; the report is intact).
         code = self._blocking_run(tmp_path)
-        assert code == 2
+        assert code == 1
         second = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
         assert second == first  # the first report is intact, untouched
 

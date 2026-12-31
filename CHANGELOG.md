@@ -5,6 +5,71 @@ All notable changes to Gate are recorded here. The format follows
 session; the project remains at version 0.1.0 during M0 (no releases
 are published yet — the upstream owner decides when to tag).
 
+## [Session 5, round 11] — 2026-12-31 (M0: consolidated review hardening, Claude L1-L9 + I1-I8)
+
+The tenth consolidated review round on Session 5, fixed tests-first
+per item in the review's order (reproduction RED against the round-11
+starting tree, identical to the round-10 final state, 1542 tests
+green at the baseline; literal RED/GREEN counts in NOW.md's round-11
+disposition table). Every L1-L9 and I1-I8 note the coordinator
+supplied was processed; no item was silently dropped.
+
+### Fixed
+
+- Spaced-directory renames: a pure rename whose path embeds the
+  plain-header separator ` b/` now resolves from the rename from/to
+  extended headers when the pair reconstructs the header
+  byte-for-byte, so a legitimate real-git diff is gated; every other
+  multi-candidate shape keeps the fail-closed ambiguity error.
+- Fingerprint collisions: two DISTINCT findings sharing a fingerprint
+  raise a `fingerprint_collision` event (never a mislabelled
+  `duplicate_finding` that invites a consumer to drop one), while
+  content-identical copies keep the duplicate label — in both the
+  Diff Guard and the static analysis adapter; both kinds keep every
+  finding and are soft.
+- Refused-write exit code: a write refused under a REUSED run id (two
+  runs in one UTC second) still mirrors a BLOCK verdict — exit 1 —
+  while a refused PASS stays needs_human (2): its report never
+  landed, so nothing may claim it passed.
+- Gutting-rename anchors: removed-line findings carry the OLD path
+  with the old-file line (side-consistent); added-line weakening in a
+  renamed file keeps anchoring the new path.
+- Discovery-pattern narrowing: the pytest `python_files` /
+  `python_classes` / `python_functions` keys join the GATE-DG-009
+  config-surface rule — a value excluding the standard test naming
+  is a named narrowing, value-side and fail-closed; the narrowing key
+  patterns are bound into the stage-config digest.
+- Oversized-diff diagnostic: the GATE-DG-007 finding names the
+  threshold, the counting method (raw bytes of the whole unified
+  diff text) and the exclusions (none — generated or vendored content
+  included).
+- CI lockfile pin: every job installs with `uv sync --locked`; a
+  stale or drifted `uv.lock` fails the job loudly instead of silently
+  re-resolving.
+
+### Added
+
+- `--stdout` ends with the report's bound `evidence_digest` line:
+  the printed verdict is pinnable to its evidence without reading the
+  report file, identical across clocks, surviving a refused write.
+
+### Documentation
+
+- The README status and usage walls restructured into readable
+  sections (every fact preserved; structure tests pin the shape).
+- NOW.md editing-script remnants removed (spliced line, stray fence,
+  duplicated paragraph) with structure tests.
+- Every replayable evidence count re-executed in fresh worktrees and
+  matched; the self-gate figures re-measured with a live
+  anti-staleness check.
+- The no-secret-content-scan boundary disclosed on every surface
+  (Gate classifies secret-like PATHS, never file CONTENT — pinned).
+- The unkeyed-digest trust model verified honest on every surface and
+  pinned against overclaims.
+- The B105 comment corrected to the verified bandit behaviour, pinned
+  by test.
+- REVIEW_REQUEST.md replaced with the current round-11 brief.
+
 ## [Session 5, round 10] — 2026-12-31 (M0: consolidated review hardening, Claude B1-B3 + M1-M2)
 
 The ninth consolidated review round on Session 5, fixed tests-first

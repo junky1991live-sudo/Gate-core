@@ -56,7 +56,10 @@ atomically. ``--require-static`` (round-5, B4) makes static-analysis
 evidence mandatory: with no ``--static`` spec the run synthesizes a
 ``static_analysis`` error stage and exits needs_human — never a
 diff-only pass. ``--stdout`` additionally prints the full
-decision trace BEFORE the report write (round-5, B2): a failed write
+decision trace, ending with the report's bound ``evidence_digest``,
+BEFORE the report write (round-5, B2; the digest line: round-11,
+Claude I1 — a consumer piping stdout can pin the printed verdict to
+its evidence without reading the report file): a failed write
 (controlled stderr, exit 2) can no longer silently suppress the
 decision, and a consumer closing the pipe early is survived cleanly
 (stdout is redirected to /dev/null, the report is still written, the
@@ -183,7 +186,12 @@ Exit codes
 0 = pass, 1 = block, 2 = needs_human (mirrors the verdict; anything
 else would invite callers to script against an unstable convention).
 Argument errors exit 2 via argparse before any stage runs, and a failed
-report write also exits 2 (needs_human), as documented above.
+report write also exits 2 (needs_human), as documented above. One
+deliberate exception (round-11, Claude L3): a write refused because the
+run id was already used (two runs in one UTC second) still mirrors a
+BLOCK verdict — exit 1 — because the refusal masks neither the decision
+the run rendered nor its evidence; a refused PASS stays needs_human
+(2): its report never landed, so nothing may claim it passed.
 
 Attestation trust boundary (round-4 review hardening, note 8)
 --------------------------------------------------------------
@@ -282,14 +290,32 @@ def _decision_status(decision: str) -> int:
     """Process exit status for one verdict decision.
 
     0 = the run passed, 1 = blocked, 2 = needs a human. (Written as a
-    function, not a ``pass``-keyed dict literal: a dict whose key or
-    variable name resembles a credential trips bandit's B105 heuristic.)
+    function, not a ``pass``-keyed dict literal: bandit's B105 fires on
+    any dict literal carrying a ``pass`` KEY — verified against the
+    pinned bandit 1.9.4 and pinned by test, whatever the variable is
+    named — while a credential-like variable name alone does NOT fire
+    on a dict display, only on a plain string assignment.)
     """
     if decision == "block":
         return 1
     if decision == "needs_human":
         return 2
     return 0
+
+
+def _refused_write_status(decision: str) -> int:
+    """Process exit status when the report write was refused (L3).
+
+    Round-11 (Claude L3): a write refused under a REUSED run id must
+    not mask the verdict the run already rendered and printed. A BLOCK
+    decision still mirrors to exit 1 — a CI must never read "tool
+    problem, retry" (2) off a blocked change. A refused PASS may never
+    exit 0: that run's report never landed, so nothing may claim it
+    passed (needs_human, 2). needs_human maps to 2 either way.
+    """
+    if decision == "block":
+        return 1
+    return 2
 
 
 _STATIC_TOOLS: tuple[str, ...] = ("ruff", "bandit", "pyright")
@@ -1031,14 +1057,19 @@ def _validated_repo_root(repo_root: str | None) -> str:
     return root
 
 
-def _print_decision_trace(verdict: Verdict) -> None:
-    """Print the decision line and the trace, surviving a closed pipe (B2).
+def _print_decision_trace(verdict: Verdict, evidence_digest: str) -> None:
+    """Print the decision line, trace and bound digest, surviving a closed pipe.
 
     Round-5 review hardening: ``--stdout`` promises the decision and
     the trace, so they print BEFORE the report write — a failed write
     (a controlled stderr message and exit 2) no longer silently
     suppresses them, and the trace the caller sees always matches the
-    verdict the run reached. A consumer closing the pipe early
+    verdict the run reached. Round-11 (Claude I1) extends the channel
+    to the evidence binding: one final line carries the report's own
+    ``evidence_digest``, so a consumer piping stdout (and discarding
+    the report file) can pin the printed verdict to its evidence —
+    the digest is the content binding, identical for identical
+    evidence across clocks. A consumer closing the pipe early
     (``gate ... | head``) is not a run failure: stdout is redirected to
     ``/dev/null`` (so the interpreter's shutdown flush cannot raise
     again), the report write continues, and the exit code still mirrors
@@ -1048,6 +1079,7 @@ def _print_decision_trace(verdict: Verdict) -> None:
         print(f"gate: decision={verdict.decision}", file=sys.stdout)
         for line in verdict.decision_trace:
             print(line, file=sys.stdout)
+        print(f"gate: evidence_digest={evidence_digest}", file=sys.stdout)
         sys.stdout.flush()
     except BrokenPipeError:
         with contextlib.suppress(OSError):
@@ -1173,6 +1205,15 @@ def _exclusive_report_write(report_path: str) -> Generator[None, None, None]:
         os.close(lock_fd)
 
 
+class _DuplicateRunIdError(ValueError):
+    """The write point refused a REUSED run id (round-9, Claude 7).
+
+    Round-11 (Claude L3) gives the refusal its own type so ``run_gate``
+    can mirror the verdict through it (block still exits 1) while an
+    ordinary write failure stays needs_human (exit 2).
+    """
+
+
 def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     """A run id already persisted at the target is a reused identity.
 
@@ -1183,8 +1224,9 @@ def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     id, the first run's evidence gone. The persistence point is the
     only place Gate (M0) can observe the reuse: when the target already
     reloads as a current-schema gate report carrying the SAME run id,
-    this raises ``ValueError`` (the caller maps it to the controlled
-    needs_human exit and the previous report stays intact).
+    this raises ``_DuplicateRunIdError`` (the caller maps it to the
+    controlled refusal that keeps the previous report intact while the
+    verdict still mirrors through — round-11, Claude L3).
 
     Honest boundary: a target that is not a reloadable current gate
     report (garbage, a foreign file or a legacy schema) cannot expose
@@ -1205,7 +1247,7 @@ def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     except (ValueError, TypeError):
         return
     if previous.run_id == run_id:
-        raise ValueError(
+        raise _DuplicateRunIdError(
             f"the run id {run_id!r} was already used by the report at {report_path}: "
             "two runs in the same UTC second share one identity — rerun after the "
             "clock ticks or write to a different --report path"
@@ -1435,7 +1477,10 @@ def run_gate(
     if stdout:
         # Round-5 (B2): the decision and trace print BEFORE the report
         # write, so a failed write can never silently suppress them.
-        _print_decision_trace(verdict)
+        # Round-11 (Claude I1): the channel also carries the report's
+        # bound evidence digest — the printed verdict is pinnable to
+        # its evidence without reading the report file.
+        _print_decision_trace(verdict, run.evidence_digest)
     try:
         # Round-9 (Claude 7): a report already persisted at the target
         # under THIS run id must not be silently replaced by a second,
@@ -1448,6 +1493,16 @@ def run_gate(
         with _exclusive_report_write(report_path):
             _refuse_duplicate_run_id(report_path, run.run_id)
             dump_report(run, report_path)
+    except _DuplicateRunIdError as exc:
+        # Round-11 (Claude L3): a refused write under a REUSED identity
+        # is a known, controlled condition — the verdict was rendered
+        # and printed, only the identity write is refused. The exit
+        # code mirrors the verdict: block still exits 1 (a CI must
+        # never read "retry" off a blocked change); a pass that never
+        # landed stays needs_human (2) — the previous report is intact
+        # and nothing of THIS run was persisted.
+        print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
+        return _refused_write_status(verdict.decision)
     except (OSError, ValueError, TypeError) as exc:
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
         return 2

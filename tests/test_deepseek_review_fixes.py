@@ -906,7 +906,14 @@ class TestNoteFStdoutTrace:
         captured = capsys.readouterr()
         document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         trace = list(document["verdict"]["decision_trace"])
-        assert captured.out == "gate: decision=block\n" + "".join(f"{line}\n" for line in trace)
+        # Round-11 (Claude I1): the channel ends with the report's bound
+        # evidence digest — the printed verdict is pinnable to its
+        # evidence; the trace lines themselves are unchanged.
+        assert captured.out == (
+            "gate: decision=block\n"
+            + "".join(f"{line}\n" for line in trace)
+            + f"gate: evidence_digest={document['evidence_digest']}\n"
+        )
         assert captured.err == ""
 
     def test_report_write_failure_keeps_stdout_empty_even_with_the_flag(

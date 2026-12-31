@@ -85,6 +85,15 @@ component still wins (``secrets/test_api_key.py``), location beats
 naming, fail closed. The ``service-account`` hyphen spelling joins the
 underscore variant as a credential token.
 
+Honest boundary (round-11, Claude I3), stated prominently: this
+rule is PATH-based ONLY. Gate M0 never inspects file CONTENT for
+credential patterns — a literal access key, token or password added
+inside an ordinary source file (``src/config.py``) raises NO finding,
+verified by probe. The secret-content scanner of record for this
+repository is the gitleaks action in its own CI (whose
+suppression directives GATE-DG-010 makes visible); a content-scanning
+stage inside Gate is M1 scope, not claimed here.
+
 Test-execution surfaces are additionally protected by change-type
 rules (GATE-DG-009 below), not by classification: a test file keeps
 file class ``other`` while its deletion or weakening is still a hard
@@ -332,7 +341,12 @@ characters (NUL, TAB, CR, ...) anywhere in those structural lines
 raise. The split of the header at the first `` b/`` is unambiguous:
 if the remainder contains another `` b/`` (e.g. a path containing a
 space-b sequence crafted to mislead the split), the header is
-rejected as ambiguous rather than guessed.
+rejected as ambiguous rather than guessed — EXCEPT through the two
+documented recoveries: a modification's unique equal-split candidate
+(round-9) and, when the section carries ``rename from``/``rename to``
+(or ``copy from``/``copy to``) headers whose pair reconstructs the
+header byte-for-byte, that exact pair (round-11, Claude L1: a real-git
+pure rename in a spaced directory is otherwise ungated).
 
 Diff paths must be canonical: every character must be printable (no
 control characters such as tab, CR, NUL or NEL anywhere, no zero-width
@@ -397,7 +411,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
@@ -785,6 +799,16 @@ _NORECURSE_DIRS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*norecursedirs\s*=
 _COLLECT_IGNORE_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*collect_ignore(?:_glob)?\s*=")
 _CONFIG_VALUE_TOKEN: re.Pattern[str] = re.compile(r"[\"'\s,\[\]]+")
 
+#: Round-11 (Claude I2): the DISCOVERY-PATTERN keys — pytest's naming
+#: conventions that define what the suite IS. A value excluding the
+#: standard ``test_*``/``Test*`` naming makes every existing test
+#: file, class or function undiscoverable while the config still
+#: looks ordinary; DG-003's class signal fires on the file, and this
+#: rule names the test-surface erosion, aligned with it.
+_PYTHON_FILES_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_files\s*=\s*(.*)$")
+_PYTHON_CLASSES_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_classes\s*=\s*(.*)$")
+_PYTHON_FUNCTIONS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_functions\s*=\s*(.*)$")
+
 #: Round-3 review hardening (Perplexity major): inline suppressions must
 # never be invisible. Round-5 review hardening (C1) completes the
 # lint/bandit/typing inventory: the marker is case-insensitive (``NOQA``
@@ -907,6 +931,17 @@ _CLASS_SIGNALS: Mapping[FileClass, tuple[str, str, _SignalSeverity, str]] = Mapp
 
 class DiffParseError(ValueError):
     """Raised when a diff is structurally invalid (fail closed)."""
+
+
+class _AmbiguousHeaderError(DiffParseError):
+    """The plain `` b/`` split of a ``diff --git`` header is ambiguous.
+
+    Round-11 (Claude L1): the section parser catches exactly THIS
+    error to attempt the rename/copy-hint recovery; every other
+    header-split failure (a malformed quoted header, trailing
+    characters, ...) is a structural error no extended header can
+    repair, so it propagates unchanged.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -1515,6 +1550,21 @@ def _first_added_line_number(change: FileChange, patterns: tuple[re.Pattern[str]
     return 1
 
 
+def _value_keeps_standard_naming(value: str, prefix: str) -> bool:
+    """True when a discovery-pattern value keeps the standard ``prefix`` naming.
+
+    Round-11 (Claude I2): ``python_files = ["test_*.py"]`` keeps the
+    canonical discovery of ``test_*.py`` files; a value naming NO
+    pattern with the standard prefix (``["check_*.py"]``, or the
+    half-default ``["*_test.py"]`` that no longer discovers
+    ``test_*.py`` files) narrows discovery of the existing suite.
+    Fail-closed over-coverage, documented: an odd value that happens
+    to keep other test-named files still fires.
+    """
+    entries = [entry for entry in _CONFIG_VALUE_TOKEN.split(value) if entry]
+    return any(entry.startswith(prefix) for entry in entries)
+
+
 def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | None:
     """The (reason, detail, line) of a pytest-config narrowing key, or ``None``.
 
@@ -1529,6 +1579,16 @@ def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | 
       their presence in a config surface is itself the narrowing
       intent; fail-closed over-coverage, and the tool-config class
       signal already blocks any change to these files).
+
+    Round-11 (Claude I2) aligns the case inventory with DG-003's class
+    signal for the DISCOVERY-PATTERN keys — ``python_files``,
+    ``python_classes``, ``python_functions``: a value naming no pattern
+    with the standard prefix (``test_`` for files and functions,
+    ``Test`` for classes) makes every existing test file, class or
+    function undiscoverable while the config still looks ordinary;
+    the standard and the WIDENING spellings (a standard pattern plus
+    an extra one) stay clean — the check is value-side, like
+    ``testpaths``.
 
     The rule is deliberately line-based and value-side only: a
     multiline ``testpaths =`` assignment whose first line carries no
@@ -1551,6 +1611,15 @@ def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | 
             return ("norecursedirs", "collection_narrowed=norecursedirs", line_number)
         if _COLLECT_IGNORE_ASSIGNMENT.match(line) is not None:
             return ("collect_ignore", "collection_narrowed=collect_ignore", line_number)
+        match = _PYTHON_FILES_ASSIGNMENT.match(line)
+        if match is not None and not _value_keeps_standard_naming(match.group(1), "test_"):
+            return ("python_files", "collection_narrowed=python_files", line_number)
+        match = _PYTHON_CLASSES_ASSIGNMENT.match(line)
+        if match is not None and not _value_keeps_standard_naming(match.group(1), "Test"):
+            return ("python_classes", "collection_narrowed=python_classes", line_number)
+        match = _PYTHON_FUNCTIONS_ASSIGNMENT.match(line)
+        if match is not None and not _value_keeps_standard_naming(match.group(1), "test_"):
+            return ("python_functions", "collection_narrowed=python_functions", line_number)
     return None
 
 
@@ -1725,6 +1794,17 @@ def _split_diff_git_header(line: str) -> tuple[str, str]:
     into equal halves, that candidate IS the real header; genuine
     ambiguity (a rename whose old or new side contains `` b/``, with
     no equal split) still fails closed with the ambiguity error.
+
+    Round-11 (Claude L1): that ambiguity rule rejected a real-git PURE
+    RENAME whose directory path contains spaces — the exact paths sit
+    in the ``rename from``/``rename to`` (or ``copy from``/``copy to``)
+    extended headers, unambiguous because each header line carries one
+    whole path. The section parser now resolves a multi-candidate
+    header from those headers when the pair reconstructs the header
+    byte-for-byte (``diff --git a/<from> b/<to>``); every other shape
+    keeps the fail-closed ambiguity error. The resolution lives in
+    :meth:`_DiffParser._resolve_header_from_rename_hint`, which sees
+    the section's following lines; this function alone cannot.
     """
     body = line[len(_DIFF_GIT_PREFIX) :]
     if body.startswith('"'):
@@ -1778,7 +1858,9 @@ def _split_diff_git_header(line: str) -> tuple[str, str]:
         if len(equal_splits) == 1:
             index = equal_splits[0]
             return rest[:index], rest[index + 3 :]
-        raise DiffParseError(f"ambiguous ' b/' separator in 'diff --git' header: {line[:60]!r}")
+        raise _AmbiguousHeaderError(
+            f"ambiguous ' b/' separator in 'diff --git' header: {line[:60]!r}"
+        )
     return rest[:separator], remainder
 
 
@@ -1814,13 +1896,67 @@ class _DiffParser:
             changes.append(self._parse_section())
         return tuple(changes)
 
+    def _resolve_header_from_rename_hint(self, header: str) -> tuple[str, str]:
+        """Recover an ambiguous header split from the rename/copy headers.
+
+        Round-11 (Claude L1): the plain `` b/`` split of a rename whose
+        directory path contains spaces is genuinely multi-candidate
+        (no equal split exists for old != new), and real git emits
+        those diffs unquoted — but the ``rename from``/``rename to``
+        (or copy) extended headers carry both paths exactly, one whole
+        path per line. When the pair reconstructs this header
+        byte-for-byte (``diff --git a/<from> b/<to>``) the split is
+        recovered; anything else — no pair, an unquotable pair, or a
+        pair that does not reconstruct the header — keeps the
+        fail-closed ambiguity error (re-raised here, same wording as
+        :func:`_split_diff_git_header`).
+
+        The lookahead scans the raw lines ahead of the parser index
+        until the next section header; hunk content lines always carry
+        a leading ``+``/``-``/space, so a ``rename from`` at column 0
+        inside the scan window is a genuine extended header (and a
+        marker that appears after the '---/+++' paths fails the
+        section grammar later regardless).
+        """
+        old: str | None = None
+        new: str | None = None
+        for line in self._lines[self._index :]:
+            if line.startswith(_DIFF_GIT_PREFIX):
+                break
+            if line.startswith("rename from ") or line.startswith("copy from "):
+                prefix = "rename from " if line.startswith("rename from ") else "copy from "
+                try:
+                    old = _unquote_git_path(line[len(prefix) :])
+                except DiffParseError:
+                    old = None
+            elif line.startswith("rename to ") or line.startswith("copy to "):
+                prefix = "rename to " if line.startswith("rename to ") else "copy to "
+                try:
+                    new = _unquote_git_path(line[len(prefix) :])
+                except DiffParseError:
+                    new = None
+        if old is not None and new is not None and header == f"{_DIFF_GIT_PREFIX}a/{old} b/{new}":
+            return old, new
+        raise _AmbiguousHeaderError(
+            f"ambiguous ' b/' separator in 'diff --git' header: {header[:60]!r}"
+        )
+
     def _parse_section(self) -> FileChange:
         header = self._advance()
         if header is None:
             raise self._error("missing 'diff --git' header")
         if not header.isprintable():
             raise self._error(f"non-printable character in 'diff --git' header: {header[:60]!r}")
-        git_old, git_new = _split_diff_git_header(header)
+        try:
+            git_old, git_new = _split_diff_git_header(header)
+        except _AmbiguousHeaderError:
+            # Round-11 (Claude L1): a pure rename/copy in a spaced
+            # directory is real git output; the extended headers carry
+            # the exact paths. Recovery is exact (byte-for-byte
+            # reconstruction) and every other shape re-raises the
+            # ambiguity error unchanged; structural (non-ambiguity)
+            # header failures above never reach the recovery at all.
+            git_old, git_new = self._resolve_header_from_rename_hint(header)
 
         added_marker = False
         deleted_marker = False
@@ -2328,6 +2464,18 @@ def _config_digest(config: DiffGuardConfig) -> str:
             },
             "rules": {
                 "collection_narrowing": _COLLECTION_NARROWING.pattern,
+                # Round-11 (Claude I2): the config-surface narrowing KEY
+                # patterns are bound into the digest so retuning any of
+                # them (the discovery patterns included) can never share
+                # a stage digest with the old rule.
+                "config_surface_narrowing_keys": [
+                    _TESTPATHS_ASSIGNMENT.pattern,
+                    _NORECURSE_DIRS_ASSIGNMENT.pattern,
+                    _COLLECT_IGNORE_ASSIGNMENT.pattern,
+                    _PYTHON_FILES_ASSIGNMENT.pattern,
+                    _PYTHON_CLASSES_ASSIGNMENT.pattern,
+                    _PYTHON_FUNCTIONS_ASSIGNMENT.pattern,
+                ],
                 "empty_list_argument": _EMPTY_LIST_ARGUMENT.pattern,
                 "git_internals_components": sorted(GIT_INTERNALS_COMPONENTS),
                 "github_root": GITHUB_ROOT,
@@ -2380,9 +2528,26 @@ def config_digest(config: DiffGuardConfig | None = None) -> str:
 
 
 def _oversized_signals(total_bytes: int, config: DiffGuardConfig) -> tuple[Finding, IntegrityEvent]:
-    """The GATE-DG-007 byte-limit finding and event (one implementation)."""
-    message = f"oversized diff: total {total_bytes} bytes (limit {config.max_diff_bytes})"
-    detail = f"bytes={total_bytes};limit={config.max_diff_bytes}"
+    """The GATE-DG-007 byte-limit finding and event (one implementation).
+
+    Round-11 (Claude I5): the diagnostic names every fact a blocked
+    coordinator needs, in the signal itself — the threshold, the
+    counting method (raw bytes of the whole unified diff text), the
+    exclusions (NONE: generated or vendored content is INCLUDED) and
+    the real size — because Gate self-gates its own branch diff
+    against this limit and the block must be diagnosable without
+    reading the source: the wrong question "does the count exclude
+    generated files?" is answered in the finding, not left open.
+    """
+    message = (
+        f"oversized diff: total {total_bytes} bytes (limit {config.max_diff_bytes}, "
+        "counted as raw bytes of the whole unified diff text — no path is "
+        "excluded, generated or vendored content included)"
+    )
+    detail = (
+        f"bytes={total_bytes};limit={config.max_diff_bytes}"
+        ";counting=raw-unified-diff-bytes;exclusions=none"
+    )
     return (
         _finding("GATE-DG-007", "high", OVERSIZED_DIFF_PATH, message),
         _event("GATE-DG-007", "oversized_diff", OVERSIZED_DIFF_PATH, detail),
@@ -2493,21 +2658,60 @@ def _event(
 
 
 def _duplicate_finding_event(fingerprint: str) -> IntegrityEvent:
-    """One soft ``duplicate_finding`` event for a colliding fingerprint.
+    """One soft ``duplicate_finding`` event for a GENUINE duplicate.
 
-    Round-9 (Antigravity 2): a fingerprint collision inside one Diff
-    Guard run is a bookkeeping anomaly — for any consumer that keys
-    findings by fingerprint, one of the two findings is silently DELETED
-    unless the collision is surfaced. Both findings are kept (never
-    dropped) and this soft event makes the collision a human decision
-    point (never a pass, never a hidden pass), mirroring the static
-    analysis adapter's documented duplicate rule exactly.
+    Round-11 (Claude L2): this event is reserved for content-identical
+    findings — two copies of the same finding, where consuming either
+    copy loses nothing. Two DISTINCT findings sharing a fingerprint
+    are a bookkeeping defect of the identity scheme, not a duplicate:
+    they raise :func:`_fingerprint_collision_event` instead, so a
+    consumer reading the event kind never drops one as redundant.
+    Both kinds keep every finding and make the run needs_human
+    (round-9, Antigravity 2: never a pass, never a hidden pass).
     """
     payload = f"diff_guard\n{fingerprint}\nduplicate"
     return IntegrityEvent(
         event_class="soft",
         kind="duplicate_finding",
         evidence_hash=hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+    )
+
+
+def _fingerprint_collision_event(fingerprint: str) -> IntegrityEvent:
+    """One soft ``fingerprint_collision`` event for DISTINCT findings.
+
+    Round-11 (Claude L2): two findings that differ in content (line,
+    message, severity, ...) while sharing one fingerprint are NOT
+    duplicates — a consumer keying findings by fingerprint would
+    silently DELETE one of them if the event called the collision a
+    duplicate. The event says what it is: a fingerprint collision,
+    both findings kept, a human decision point (soft, needs_human).
+    """
+    payload = f"diff_guard\n{fingerprint}\nfingerprint-collision"
+    return IntegrityEvent(
+        event_class="soft",
+        kind="fingerprint_collision",
+        evidence_hash=hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+    )
+
+
+def _findings_are_content_identical(findings: Sequence[Finding]) -> bool:
+    """True when every finding carries the same content (L2).
+
+    Comparison covers every field except the fingerprint itself:
+    identical severity, status, rule id, path, line and message mean
+    the findings are two copies of one finding; ANY divergence makes
+    them distinct findings that merely share an identity.
+    """
+    first = findings[0]
+    return all(
+        copy.severity == first.severity
+        and copy.status == first.status
+        and copy.rule_id == first.rule_id
+        and copy.path == first.path
+        and copy.line == first.line
+        and copy.message == first.message
+        for copy in findings[1:]
     )
 
 
@@ -2567,13 +2771,17 @@ def _test_surface_signal(
       line churn there stays an ordinary change (pinned).
 
     The finding anchors to the test path being lost (the old path for
-    losses, the surviving path for in-place weakening). A brand-new
-    test file WITHOUT a disabling marker, a non-test path and pure
-    ordinary additions carry no signal; a rename INTO the test
-    surface or a brand-new/copied-in test file carries a signal
-    exactly when its added lines disable the tests it brings
-    (round-9, Antigravity 3 — a disabled test in scope fails closed
-    whether the file is new or old).
+    losses — deletions anchor the old path with the old-file line, so
+    path and line are side-consistent (round-11, Claude L4) — and the
+    surviving path for in-place weakening or added-line weakening
+    inside a renamed file: markers and shadows are ADDED lines and
+    anchor the new path, their true side). A brand-new test file
+    WITHOUT a disabling marker, a non-test path and pure ordinary
+    additions carry no signal; a rename INTO the test surface or a
+    brand-new/copied-in test file carries a signal exactly when its
+    added lines disable the tests it brings (round-9, Antigravity 3 —
+    a disabled test in scope fails closed whether the file is new or
+    old).
     """
     old = change.old_path
     new = change.new_path
@@ -2636,7 +2844,12 @@ def _test_surface_signal(
     ):
         if change.deletions > 0:
             reason = "assertions" if _has_removed_assertions(change.removed_lines) else "lines"
-            return ("GATE-DG-009", "tests_weakened", "high", new, reason)
+            # Round-11 (Claude L4): the removed lines lived in the OLD
+            # file and their numbers are OLD-file positions — the loss
+            # anchors the old path, so path and line are side-consistent
+            # (a consumer jumping to <new path>:<old line> previously
+            # landed on a different line of a different file).
+            return ("GATE-DG-009", "tests_weakened", "high", old, reason)
         if _has_test_weakening_marker(change.added_lines):
             return ("GATE-DG-009", "tests_weakened", "high", new, "markers")
         if _has_shadowed_test_definition(change):
@@ -2918,18 +3131,27 @@ def run_diff_guard(
 
     # Round-9 (Antigravity 2): a fingerprint collision inside one run
     # is a lost finding for any consumer that keys findings by
-    # fingerprint. Both findings are kept (never silently dropped) and
-    # exactly one soft duplicate_finding event per duplicated
-    # fingerprint is emitted — anchored to the first copy, never one
-    # event per extra copy — so the run is needs_human, never a pass.
-    seen_fingerprints: set[str] = set()
-    duplicated_fingerprints: set[str] = set()
+    # fingerprint. Both findings are kept (never silently dropped)
+    # and exactly one soft event per duplicated fingerprint is
+    # emitted — anchored to the first copy, never one event per extra
+    # copy — so the run is needs_human, never a pass.
+    # Round-11 (Claude L2): the event KIND now distinguishes the two
+    # anomalies. Content-identical findings are a GENUINE duplicate
+    # (consuming either copy loses nothing); DISTINCT findings that
+    # merely share an identity are a FINGERPRINT COLLISION — labelling
+    # those "duplicate_finding" invited a consumer to drop one as
+    # redundant, silently deleting evidence. Both kinds are soft and
+    # keep every finding.
+    by_fingerprint: dict[str, list[Finding]] = {}
     for emitted in findings:
-        fingerprint = emitted.fingerprint
-        if fingerprint in seen_fingerprints and fingerprint not in duplicated_fingerprints:
-            duplicated_fingerprints.add(fingerprint)
-            events.append(_duplicate_finding_event(fingerprint))
-        seen_fingerprints.add(fingerprint)
+        by_fingerprint.setdefault(emitted.fingerprint, []).append(emitted)
+    for fingerprint, copies in by_fingerprint.items():
+        if len(copies) > 1:
+            events.append(
+                _duplicate_finding_event(fingerprint)
+                if _findings_are_content_identical(copies)
+                else _fingerprint_collision_event(fingerprint)
+            )
 
     # The stage fails only on decision-driving findings (high or
     # critical); the medium GATE-DG-010 suppression finding is visible

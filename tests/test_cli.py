@@ -591,7 +591,13 @@ class TestBoundedEvidenceReads:
         finding = document["findings_by_stage"]["diff_guard"][0]
         assert finding["rule_id"] == "GATE-DG-007"
         assert finding["severity"] == "high"
-        assert finding["message"] == f"oversized diff: total {cap + 1024} bytes (limit {cap})"
+        # Round-11 (Claude I5): the diagnostic names the counting
+        # method and the no-exclusions statement in the signal itself.
+        assert finding["message"] == (
+            f"oversized diff: total {cap + 1024} bytes (limit {cap}, "
+            "counted as raw bytes of the whole unified diff text — no path is "
+            "excluded, generated or vendored content included)"
+        )
         assert document["verdict"]["decision"] == "block"
 
     def test_oversized_diff_evidence_hash_covers_only_the_bounded_head(self, tmp_path: Any) -> None:

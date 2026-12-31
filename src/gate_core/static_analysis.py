@@ -136,11 +136,18 @@ Fingerprints and duplicates
 ----------------------------
 
 ``fingerprint`` = ``"<TOOL>-<rule>:<path>:<line>"`` (for ruff
-``RUF-F401:src/a.py:1``), deterministic across runs. Two findings
-with the same fingerprint are *duplicates*: both are kept (never
-silently dropped — the tool reported them twice, the evidence must
-show them twice) and exactly one extra ``IntegrityEvent`` of kind
-``duplicate_finding`` is emitted per duplicated fingerprint.
+``RUF-F401:src/a.py:1``), deterministic across runs. Two entries with
+the same fingerprint are kept (never silently dropped — the tool
+reported them twice, the evidence must show them twice) and exactly
+one extra ``IntegrityEvent`` is emitted per repeated fingerprint,
+whose KIND says which of two anomalies it is (round-11, Claude L2):
+content-identical entries are a *genuine duplicate* — kind
+``duplicate_finding`` — while entries that differ in severity or
+message are DISTINCT findings sharing an identity — kind
+``fingerprint_collision``. Labelling distinct findings "duplicate"
+invited a consumer keying by fingerprint to drop one copy as
+redundant, silently deleting evidence; both kinds are soft and keep
+every finding.
 
 Baseline vs new status (documented decision)
 ---------------------------------------------
@@ -158,11 +165,14 @@ One ``IntegrityEvent`` (``event_class="info"``) per finding with kind
 already drives the decision through its severity, and a hard event per
 low finding made the run block while the trace called the findings
 "(non-blocking)" (round-5 review hardening, B4). One event per
-duplicated fingerprint (kind ``duplicate_finding``) carries
-``event_class="soft"`` — a bookkeeping anomaly is a human decision
-point (never a pass), not tampering (never a block). Their
-``evidence_hash`` is sha256 over ``"<rule_id>\n<path>\n<message>"``
-(``"...duplicate"`` for the duplicate variant).
+repeated fingerprint carries ``event_class="soft"`` —
+``duplicate_finding`` when the copies are content-identical,
+``fingerprint_collision`` when they are distinct findings sharing
+the identity (round-11, Claude L2) — a bookkeeping anomaly is a
+human decision point (never a pass), not tampering (never a block).
+Their ``evidence_hash`` is sha256 over ``"<rule_id>\n<path>\n<message>"``
+(``"...duplicate"`` / ``"...fingerprint-collision"`` for the two
+repetition variants).
 
 StageResult
 -----------
@@ -770,17 +780,50 @@ def _finding_event(tool: str, rule_id: str, path: str, message: str) -> Integrit
 
 
 def _duplicate_event(tool: str, rule_id: str, path: str) -> IntegrityEvent:
-    """One SOFT duplicate event per duplicated fingerprint (round-5, B4).
+    """One SOFT duplicate event per GENUINE duplicate (round-5, B4).
 
-    A duplicated fingerprint is a bookkeeping anomaly in the tool's
-    output — suspicious enough for a human decision point (never a
-    pass), not evidence of tampering (never a block): soft is exactly
-    that signal.
+    Round-11 (Claude L2) narrowed the label to content-identical
+    findings: two copies of one finding, where consuming either copy
+    loses nothing. Two DISTINCT findings sharing a fingerprint raise
+    :func:`_collision_event` instead, so a consumer reading the event
+    kind never drops one as redundant. Both kinds stay soft — a
+    bookkeeping anomaly is a human decision point (never a pass), not
+    evidence of tampering (never a block).
     """
     return IntegrityEvent(
         event_class="soft",
         kind="duplicate_finding",
         evidence_hash=_sha256(tool, f"{rule_id}\n{path}\nduplicate"),
+    )
+
+
+def _collision_event(tool: str, rule_id: str, path: str) -> IntegrityEvent:
+    """One SOFT fingerprint_collision event for DISTINCT findings (L2).
+
+    Two findings that differ in content (severity, message) while
+    sharing one fingerprint (rule/path/line) are NOT duplicates — a
+    consumer keying findings by fingerprint would silently DELETE one
+    of them if the event called it a duplicate. The event says what it
+    is: a fingerprint collision, both findings kept, soft,
+    needs_human.
+    """
+    return IntegrityEvent(
+        event_class="soft",
+        kind="fingerprint_collision",
+        evidence_hash=_sha256(tool, f"{rule_id}\n{path}\nfingerprint-collision"),
+    )
+
+
+def _entries_are_content_identical(group: list[_Entry]) -> bool:
+    """True when every entry of one fingerprint group carries the same content.
+
+    The fingerprint already fixes rule id, path and line, so only
+    severity and message can diverge; ANY divergence makes the entries
+    distinct findings that merely share an identity (L2).
+    """
+    first = group[0]
+    return all(
+        entry.severity == first.severity and entry.message == first.message for entry in group[1:]
     )
 
 
@@ -790,14 +833,20 @@ def _emit_findings(
 ) -> tuple[tuple[Finding, ...], tuple[IntegrityEvent, ...]]:
     """Turn validated entries into contract findings plus events.
 
-    Duplicates are kept, and exactly one ``duplicate_finding`` event is
-    emitted per fingerprint that appears more than once (anchored to the
-    first entry carrying it), never one per extra copy.
+    Duplicates are kept, and exactly one soft event per fingerprint
+    that appears more than once is emitted (anchored to the first
+    entry carrying it), never one per extra copy. Round-11 (Claude
+    L2): the event KIND distinguishes the two anomalies —
+    content-identical entries are a GENUINE duplicate (consuming
+    either copy loses nothing); DISTINCT entries that merely share an
+    identity are a FINGERPRINT COLLISION, because labelling those
+    ``duplicate_finding`` invited a consumer to drop one as redundant,
+    silently deleting evidence. Both kinds are soft and keep every
+    finding.
     """
     findings: list[Finding] = []
     events: list[IntegrityEvent] = []
-    seen: set[str] = set()
-    duplicate_keys: set[str] = set()
+    by_fingerprint: dict[str, list[_Entry]] = {}
     for entry in entries:
         fingerprint = f"{entry.rule_id}:{entry.path}:{entry.line}"
         findings.append(
@@ -812,15 +861,14 @@ def _emit_findings(
             )
         )
         events.append(_finding_event(tool, entry.rule_id, entry.path, entry.message))
-        if fingerprint in seen:
-            duplicate_keys.add(fingerprint)
-        seen.add(fingerprint)
-    emitted: set[str] = set()
-    for entry in entries:
-        fingerprint = f"{entry.rule_id}:{entry.path}:{entry.line}"
-        if fingerprint in duplicate_keys and fingerprint not in emitted:
-            emitted.add(fingerprint)
-            events.append(_duplicate_event(tool, entry.rule_id, entry.path))
+        by_fingerprint.setdefault(fingerprint, []).append(entry)
+    for _fingerprint, group in by_fingerprint.items():
+        if len(group) > 1:
+            events.append(
+                _duplicate_event(tool, group[0].rule_id, group[0].path)
+                if _entries_are_content_identical(group)
+                else _collision_event(tool, group[0].rule_id, group[0].path)
+            )
     return tuple(findings), tuple(events)
 
 
