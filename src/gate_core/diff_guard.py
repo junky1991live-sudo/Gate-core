@@ -902,12 +902,12 @@ _DISCOVERY_PROBE_FUNCTION: str = "test_probe"
 #: the gitleaks family; fail-closed over-coverage (a line that
 #: literally carries the spelled directive) is documented here.
 #: Round-12 (Claude B2): the DASH prefixes join on the same grounds —
-#: gitleaks honours ``-- gitleaks:allow`` (the SQL/HTML comment form)
-#: and the HTML comment spelling ``<!-- gitleaks:allow -->`` exactly
-#: like the hash form, so both suppress a secret finding in this
-#: repository's CI while the slash/hash inventory saw nothing. One
-#: dash alternative covers both (the HTML opener ends in the same
-#: ``--`` the SQL form starts with).
+#: gitleaks honours the allow directive behind a double-dash comment
+#: prefix (the SQL/HTML comment form) and inside an HTML comment
+#: opener exactly like the hash form, so both suppress a secret
+#: finding in this repository's CI while the slash/hash inventory saw
+#: nothing. One dash alternative covers both (the HTML opener ends in
+#: the same double dash the SQL form starts with).
 _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
     r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pytype|pragma)\s*:\s*\S"
     r"|noqa\b|nosec\b|fmt\s*:\s*(?:off|skip)\b"

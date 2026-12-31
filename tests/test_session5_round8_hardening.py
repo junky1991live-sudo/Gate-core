@@ -763,23 +763,20 @@ class TestDocsHonestyRound8:
             cwd=REPO_ROOT,
             capture_output=True,
         )
-        if marker.returncode != 0:
-            return
         on_branch = subprocess.run(  # noqa: S603
             [git, "merge-base", "--is-ancestor", self._SESSION_BRANCH_HEAD, "HEAD"],
             cwd=REPO_ROOT,
         )
-        if on_branch.returncode != 0:
-            return
-        for head in heads:
-            exists = subprocess.run(  # noqa: S603
-                [git, "cat-file", "-t", head], cwd=REPO_ROOT, capture_output=True
-            )
-            assert exists.returncode == 0, f"cited head does not exist: {head}"
-            ancestor = subprocess.run(  # noqa: S603
-                [git, "merge-base", "--is-ancestor", head, "HEAD"], cwd=REPO_ROOT
-            )
-            assert ancestor.returncode == 0, f"cited head is not reachable from HEAD: {head}"
+        if marker.returncode == 0 and on_branch.returncode == 0:
+            for head in heads:
+                exists = subprocess.run(  # noqa: S603
+                    [git, "cat-file", "-t", head], cwd=REPO_ROOT, capture_output=True
+                )
+                assert exists.returncode == 0, f"cited head does not exist: {head}"
+                ancestor = subprocess.run(  # noqa: S603
+                    [git, "merge-base", "--is-ancestor", head, "HEAD"], cwd=REPO_ROOT
+                )
+                assert ancestor.returncode == 0, f"cited head is not reachable from HEAD: {head}"
 
     def test_now_md_claims_the_real_python_floor(self) -> None:
         text = self._read("NOW.md")

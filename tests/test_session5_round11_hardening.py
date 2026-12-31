@@ -1209,17 +1209,23 @@ class TestSelfGateFigureRound11:
             timeout=120,
             check=False,
         )
-        if anchored.returncode != 0:
-            assert match, "the stated figure remains in the prose"
-            return
-        completed = subprocess.run(  # noqa: S603 — read-only history query, disclosed
-            [git, "diff", "a74ab1df51a7d2dffd663bce993e81765dc6f1f6", "HEAD", "--", "src", "tests"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        assert completed.returncode == 0, completed.stderr
-        live = len(completed.stdout.encode("utf-8"))
-        assert stated == live, f"NOW.md states {stated} bytes; the tree measures {live}"
+        if anchored.returncode == 0:
+            completed = subprocess.run(  # noqa: S603 — read-only history query, disclosed
+                [
+                    git,
+                    "diff",
+                    "a74ab1df51a7d2dffd663bce993e81765dc6f1f6",
+                    "HEAD",
+                    "--",
+                    "src",
+                    "tests",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            assert completed.returncode == 0, completed.stderr
+            live = len(completed.stdout.encode("utf-8"))
+            assert stated == live, f"NOW.md states {stated} bytes; the tree measures {live}"
