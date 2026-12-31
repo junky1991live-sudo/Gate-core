@@ -227,6 +227,7 @@ import hashlib
 import os
 import stat
 import sys
+import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NoReturn
@@ -280,6 +281,19 @@ _READ_CHUNK_BYTES: int = 64 * 1024
 #: report under this run id, and the write is REFUSED (needs_human),
 #: never a silent replace (see ``_OversizedReportTargetError``).
 _MAX_REPORT_TARGET_READ_BYTES: int = 8 * 1024 * 1024
+
+#: Round-12 (Claude N4): the report-directory lock timeout (seconds).
+#: The write point's exclusive flock was a BLOCKING acquire — a holder
+#: that never releases hung every later same-directory run forever.
+#: The acquire now polls LOCK_NB under this deadline; on timeout the
+#: write is refused (needs_human) with the directory and the timeout
+#: named, never a hang.
+_REPORT_LOCK_TIMEOUT_SECONDS: float = 10.0
+
+#: The poll interval between LOCK_NB attempts — short enough that the
+#: acquire is responsive to a release, long enough that a waiting run
+#: costs no measurable CPU.
+_REPORT_LOCK_POLL_SECONDS: float = 0.05
 
 
 class GateArgumentError(ValueError):
@@ -1212,11 +1226,34 @@ def _exclusive_report_write(report_path: str) -> Generator[None, None, None]:
     module, the CI matrix and every gate run on Linux, and a platform
     without it fails the import loudly rather than silently losing
     the serialisation.
+
+    Round-12 (Claude N4): the acquire is no longer an unbounded
+    BLOCK — a holder that never releases (a Gate process killed
+    between acquire and release, a foreign lock taker) hung every
+    later same-directory run forever. The acquire polls ``LOCK_NB``
+    under a deadline (``_REPORT_LOCK_TIMEOUT_SECONDS``); on timeout
+    the write is REFUSED — a ``TimeoutError`` (an ``OSError``, handled
+    by the write-point containment: needs_human, exit 2, the
+    directory and the timeout named) — never a hang, never a silent
+    replace. Once the holder releases, the very same run writes
+    normally.
     """
     parent = os.path.dirname(report_path) or "."
     lock_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        deadline = time.monotonic() + _REPORT_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"the report directory lock for {parent} was still held after "
+                        f"{_REPORT_LOCK_TIMEOUT_SECONDS}s — another Gate run holds it; the "
+                        "write is refused rather than waiting forever"
+                    ) from None
+                time.sleep(_REPORT_LOCK_POLL_SECONDS)
         yield
     finally:
         os.close(lock_fd)

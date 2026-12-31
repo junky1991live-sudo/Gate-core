@@ -24,9 +24,11 @@ since round 5).
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -777,3 +779,75 @@ class TestN3ClassScopedShadowRound12:
         ]
         result = run_diff_guard(build_modification("tests/test_gate.py", body))
         assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+
+# ---------------------------------------------------------------------------
+# N4. The report-directory lock times out instead of hanging
+# ---------------------------------------------------------------------------
+
+
+class TestN4ReportLockTimeoutRound12:
+    """N4: the exclusive report lock is acquired under a deadline.
+
+    Round-10 (Claude M1) serialised the duplicate-check + write with a
+    blocking exclusive ``flock`` on the report's parent directory —
+    but a BLOCKING acquire hangs forever when a holder never releases
+    (a Gate process killed between acquire and release, a foreign
+    process taking the lock): every later same-directory run waits
+    indefinitely. The acquire now polls LOCK_NB under a bounded
+    deadline; on timeout the write is REFUSED (needs_human, exit 2,
+    the lock and the timeout named) — never a hang, never a silent
+    replace — and once the holder releases, the very same run writes
+    normally.
+    """
+
+    def test_a_held_report_lock_times_out_instead_of_hanging(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        import fcntl
+
+        report_path = tmp_path / "r.json"
+        diff_path = write_file(tmp_path, "d.diff", make_modified_diff("src/a.py", ("y = 2",)))
+        monkeypatch.setattr(cli, "_REPORT_LOCK_TIMEOUT_SECONDS", 0.3)
+        monkeypatch.setattr(cli, "_REPORT_LOCK_POLL_SECONDS", 0.02)
+        parent = os.open(str(tmp_path), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(parent, fcntl.LOCK_EX)  # hold the lock like another Gate run
+            outcome: dict[str, int] = {}
+
+            def worker() -> None:
+                outcome["code"] = cli.run_gate(
+                    diff_path=diff_path, report_path=str(report_path), now=FIXED_NOW
+                )
+
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+            thread.join(timeout=3.0)
+            assert not thread.is_alive(), "the report lock must time out, not hang forever"
+            assert outcome["code"] == 2
+            stderr = capsys.readouterr().err
+            assert "report directory lock" in stderr, stderr
+            assert "was still held after" in stderr, stderr
+        finally:
+            fcntl.flock(parent, fcntl.LOCK_UN)
+            os.close(parent)
+        # After the release the very same run writes normally — the
+        # timeout refuses the WRITE, it never corrupts the target or
+        # leaves the lock poisoned.
+        code = cli.run_gate(diff_path=diff_path, report_path=str(report_path), now=FIXED_NOW)
+        assert code == 0
+        document = json.loads(report_path.read_text(encoding="utf-8"))
+        assert document["run_id"] == "2026-12-31T12:00:00Z"
+
+    def test_the_lock_timeout_is_bounded_and_polled_by_default_pin(self) -> None:
+        # The production defaults: a bounded wait (never infinite) and
+        # a poll interval well under it (the acquire is responsive).
+        # (getattr: the constants are private to the cli module; the
+        # pin reads their values without widening the typed surface.)
+        timeout = getattr(cli, "_REPORT_LOCK_TIMEOUT_SECONDS")
+        poll = getattr(cli, "_REPORT_LOCK_POLL_SECONDS")
+        assert isinstance(timeout, float) and timeout > 0
+        assert isinstance(poll, float) and 0 < poll <= 1.0
