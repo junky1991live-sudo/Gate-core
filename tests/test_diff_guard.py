@@ -77,8 +77,10 @@ END: datetime = START + timedelta(minutes=1)
 # isort/yapf disabling-directive split), so the literal moves with it;
 # round-9 (Antigravity 4) added the gitleaks/pytype/ty/shellcheck
 # suppression families, so the literal moves with it again.
+# Round-10 (Claude B1) bound the shadowing rule into the digest, so
+# the literal moves with it again (the same-commit convention).
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:6437321f7f0736af996dca08698b5dab2a2b1916867087e5149a7bdbe46a6995"
+    "sha256:ca969d852e4d3cb7c4cdfe29c874848e61242067c82ef2c14ba2774b3f6f278a"
 )
 FILE_CLASSES: set[str] = {
     "policy",

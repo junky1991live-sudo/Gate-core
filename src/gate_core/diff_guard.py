@@ -408,7 +408,7 @@ from gate_core.contracts import Finding, IntegrityEvent, StageResult
 FileClass = Literal["policy", "workflow", "git_internals", "tool_config", "secret_like", "other"]
 ChangeType = Literal["added", "copied", "deleted", "modified", "renamed"]
 _SignalSeverity = Literal["medium", "high", "critical"]
-_WeakeningReason = Literal["lines", "assertions", "markers", "golden"]
+_WeakeningReason = Literal["lines", "assertions", "markers", "golden", "shadow"]
 
 STAGE_NAME: str = "diff_guard"
 OVERSIZED_DIFF_PATH: str = "diff"
@@ -820,6 +820,14 @@ _CONFIG_VALUE_TOKEN: re.Pattern[str] = re.compile(r"[\"'\s,\[\]]+")
 #: (``# shellcheck disable=…`` — the space-separated spelling). Each is
 #: matched by its DISABLING directive, so prose naming the tool (``see
 #: the gitleaks workflow``) is not a suppression.
+#: Round-10 (Claude B2): gitleaks matches its allow directive
+#: LINE-WISE — the comment marker is not part of its check — so the
+#: slash-comment spellings (a double-slash prefix or a block-comment
+#: prefix carrying the same directive) suppress a secret finding in
+#: this repository's CI exactly like the hash form while the hash-only
+#: inventory saw nothing. The two slash prefixes join the table for
+#: the gitleaks family; fail-closed over-coverage (a line that
+#: literally carries the spelled directive) is documented here.
 _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
     r"#\s*(?:(?:ruff|flake8|bandit|mypy|pyright|type|pylint|pytype|pragma)\s*:\s*\S"
     r"|noqa\b|nosec\b|fmt\s*:\s*(?:off|skip)\b"
@@ -827,7 +835,9 @@ _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
     r"|yapf\s*:\s*disable\b"
     r"|gitleaks\s*:\s*allow\b"
     r"|ty\s*:\s*ignore\b"
-    r"|shellcheck\s+disable\b)",
+    r"|shellcheck\s+disable\b)"
+    r"|//\s*gitleaks\s*:\s*allow\b"
+    r"|/\*\s*gitleaks\s*:\s*allow\b",
     re.IGNORECASE,
 )
 
@@ -929,6 +939,15 @@ class FileChange:
     # offending content's real line, never an ordinal placeholder.
     added_line_numbers: tuple[int, ...] = ()
     removed_line_numbers: tuple[int, ...] = ()
+    # Round-10 (Claude B1): the hunk CONTEXT lines (leading ' '
+    # stripped) and their REAL new-file positions. The context is the
+    # only visibility Gate (M0) has into the file's UNCHANGED content —
+    # the shadowing rule compares an added ``def test_*`` against the
+    # definitions the context still shows. A file Gate never reads
+    # cannot be compared against; the context is the documented,
+    # bounded surface for that comparison.
+    context_lines: tuple[str, ...] = ()
+    context_line_numbers: tuple[int, ...] = ()
 
     @property
     def primary_path(self) -> str:
@@ -1252,6 +1271,193 @@ def _has_duplicate_test_definitions(added_lines: tuple[str, ...]) -> bool:
         if match is not None:
             names.append(match.group(1))
     return len(names) != len(set(names))
+
+
+def _test_definition_spans(
+    lines: tuple[str, ...],
+) -> list[tuple[str, int, int]]:
+    """Every ``def test_*`` in ``lines`` as (name, indent, index).
+
+    Round-10 (Claude B1): the shadowing rule needs each definition's
+    NAME and its leading indentation (the scope marker — a
+    differently-indented def lives in another scope and shadows
+    nothing) plus its position inside the tuple, so the caller can
+    map it back to the real file line via the parallel numbers tuple.
+    """
+    spans: list[tuple[str, int, int]] = []
+    for index, line in enumerate(lines):
+        match = _TEST_FUNCTION_DEFINITION.match(line)
+        if match is None:
+            continue
+        name = match.group(1)
+        indent = len(line) - len(line.lstrip(" "))
+        spans.append((name, indent, index))
+    return spans
+
+
+def _has_shadowed_test_definition(change: FileChange) -> bool:
+    """True when an added ``def test_*`` shadows an existing one.
+
+    Round-10 (Claude B1): Python keeps the LAST definition of a name
+    in a scope, so an added definition re-using the name of a test the
+    hunk's CONTEXT still shows stops that test from running — the
+    failing suite quietly goes green while the file still looks fully
+    populated. The round-5 duplicate-def rule compared only the names
+    among the ADDED lines; this rule compares against the one surface
+    the diff exposes for the file's unchanged content — the hunk
+    context lines. The indentation must match (the same scope); a
+    differently-indented def is a different scope and shadows nothing.
+
+    Honest boundary (documented, pinned): an original whose definition
+    is not inside any hunk's context cannot be compared against — Gate
+    (M0) sees only the diff, never the file. Exactly like the variable
+    aliasing limit of the marker rules, a deliberately distant
+    shadow is invisible; the context-visible one — the change a
+    reviewer actually reads — fails closed.
+    """
+    context_names = {
+        (name, indent) for name, indent, _ in _test_definition_spans(change.context_lines)
+    }
+    if not context_names:
+        return False
+    return any(
+        (name, indent) in context_names
+        for name, indent, _ in _test_definition_spans(change.added_lines)
+    )
+
+
+def _shadowed_definition_findings(
+    *,
+    rule_id: str,
+    severity: _SignalSeverity,
+    path: str,
+    added_lines: tuple[str, ...],
+    added_line_numbers: tuple[int, ...],
+    context_lines: tuple[str, ...],
+    context_line_numbers: tuple[int, ...],
+) -> list[Finding]:
+    """One finding per added definition that shadows a context-visible one.
+
+    Round-10 (Claude B1, M2): each finding anchors the SHADOWING
+    definition's REAL file line (walked from the hunk header) and
+    names the shadowed original's real line, so a reviewer jumps to
+    both. The fingerprint embeds the real line and the def's span
+    start — the round-9 (Antigravity 2) occurrence-uniqueness
+    discipline — so two shadowing definitions never share one.
+    """
+    context_spans = _test_definition_spans(context_lines)
+    findings: list[Finding] = []
+    for name, indent, index in _test_definition_spans(added_lines):
+        shadowed = next(
+            (
+                ctx_index
+                for ctx_name, ctx_indent, ctx_index in context_spans
+                if ctx_name == name and ctx_indent == indent
+            ),
+            None,
+        )
+        if shadowed is None:
+            continue
+        line_number = added_line_numbers[index] if 0 <= index < len(added_line_numbers) else None
+        shadowed_line = (
+            context_line_numbers[shadowed] if 0 <= shadowed < len(context_line_numbers) else None
+        )
+        if line_number is None:
+            anchor = f"added line {index + 1}"
+            reported_line = index + 1
+        else:
+            anchor = f"line {line_number}"
+            reported_line = line_number
+        shadowed_anchor = (
+            f"line {shadowed_line}" if shadowed_line is not None else "an unknown line"
+        )
+        findings.append(
+            Finding(
+                fingerprint=f"{rule_id}:{path}:{reported_line}:shadow",
+                severity=severity,
+                status="new",
+                rule_id=rule_id,
+                path=path,
+                line=reported_line,
+                message=(
+                    f"test surface weakened (definition shadows an existing test): {path}: "
+                    f"{anchor} redefines {name} from {shadowed_anchor} — Python keeps the "
+                    "last definition, so the earlier test never runs"
+                ),
+            )
+        )
+    return findings
+
+
+def _empty_parametrize_line_index(added_lines: tuple[str, ...]) -> int | None:
+    """The added-line INDEX starting the first empty ``parametrize`` call.
+
+    Round-10 (Claude M2): mirrors ``_has_empty_parametrize``'s joined
+    balanced-parenthesis walk, but attributes the call to the line the
+    DECORATOR starts on — the offending content a reviewer must jump
+    to — or ``None`` when no call carries an empty list.
+    """
+    text = "\n".join(added_lines)
+    for match in _EMPTY_PARAMETRIZE_CALL.finditer(text):
+        depth = 1
+        index = match.end()
+        while index < len(text) and depth > 0:
+            char = text[index]
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+            index += 1
+        arguments = text[match.end() : index - 1] if depth == 0 else text[match.end() :]
+        if _EMPTY_LIST_ARGUMENT.search(arguments):
+            return text[: match.start()].count("\n")
+    return None
+
+
+def _duplicate_definition_index(added_lines: tuple[str, ...]) -> int | None:
+    """The added-line INDEX of the first SHADOWING duplicate definition.
+
+    Round-10 (Claude M2): within the added lines, the SECOND definition
+    of a name is the one that wins — it is the shadow that stops the
+    first test from running — so it is the offending content. Returns
+    ``None`` when the added lines define every test name at most once.
+    """
+    seen: set[str] = set()
+    for index, line in enumerate(added_lines):
+        match = _TEST_FUNCTION_DEFINITION.match(line)
+        if match is None:
+            continue
+        if match.group(1) in seen:
+            return index
+        seen.add(match.group(1))
+    return None
+
+
+def _non_marker_weakening_line(change: FileChange) -> int | None:
+    """The REAL file line of the first non-marker weakening, or ``None``.
+
+    Round-10 (Claude M2): when the ``markers`` reason fired without a
+    marker span — an empty ``parametrize`` list or a duplicate ``def
+    test_*`` among the added lines — the file-level fallback finding
+    reported the line-1 file anchor although the offending content's
+    real line is knowable from the hunk walk. The first such content in
+    added order anchors the finding; ``None`` means nothing resolvable
+    stands (the defensive file-level anchor 1 stays).
+    """
+    candidates = [
+        index
+        for index in (
+            _empty_parametrize_line_index(change.added_lines),
+            _duplicate_definition_index(change.added_lines),
+        )
+        if index is not None
+    ]
+    if not candidates:
+        return None
+    index = min(candidates)
+    if index >= len(change.added_line_numbers):
+        return None
+    return change.added_line_numbers[index]
 
 
 def _has_collection_narrowing(added_lines: tuple[str, ...]) -> bool:
@@ -1764,6 +1970,8 @@ class _DiffParser:
         removed_line_contents: list[str] = []
         added_line_number_contents: list[int] = []
         removed_line_number_contents: list[int] = []
+        context_line_contents: list[str] = []
+        context_line_number_contents: list[int] = []
         if not ended_by_binary:
             next_line = self._peek()
             if next_line is not None and next_line.startswith("@@ "):
@@ -1780,6 +1988,8 @@ class _DiffParser:
                         hunk_removed,
                         hunk_added_numbers,
                         hunk_removed_numbers,
+                        hunk_context,
+                        hunk_context_numbers,
                     ) = self._parse_hunk()
                     additions += hunk_additions
                     deletions += hunk_deletions
@@ -1787,6 +1997,8 @@ class _DiffParser:
                     removed_line_contents.extend(hunk_removed)
                     added_line_number_contents.extend(hunk_added_numbers)
                     removed_line_number_contents.extend(hunk_removed_numbers)
+                    context_line_contents.extend(hunk_context)
+                    context_line_number_contents.extend(hunk_context_numbers)
                     hunk_count += 1
                 after = self._peek()
                 if after is not None and not after.startswith(_DIFF_GIT_PREFIX):
@@ -1891,6 +2103,8 @@ class _DiffParser:
             removed_lines=tuple(removed_line_contents),
             added_line_numbers=tuple(added_line_number_contents),
             removed_line_numbers=tuple(removed_line_number_contents),
+            context_lines=tuple(context_line_contents),
+            context_line_numbers=tuple(context_line_number_contents),
         )
 
     def _parse_binary_differ_line(self, line: str) -> tuple[str | None, str | None]:
@@ -1984,7 +2198,7 @@ class _DiffParser:
 
     def _parse_hunk(
         self,
-    ) -> tuple[int, int, list[str], list[str], list[int], list[int]]:
+    ) -> tuple[int, int, list[str], list[str], list[int], list[int], list[str], list[int]]:
         header = self._advance()
         if header is None:
             raise self._error("missing hunk header")
@@ -2013,6 +2227,10 @@ class _DiffParser:
         removed_lines: list[str] = []
         added_numbers: list[int] = []
         removed_numbers: list[int] = []
+        # Round-10 (Claude B1): context lines and their new-file
+        # positions — the unchanged content the shadowing rule sees.
+        context_lines: list[str] = []
+        context_numbers: list[int] = []
 
         while remaining_old > 0 or remaining_new > 0:
             line = self._advance()
@@ -2027,6 +2245,8 @@ class _DiffParser:
                     raise self._error("hunk exceeds the declared line counts")
                 remaining_old -= 1
                 remaining_new -= 1
+                context_lines.append(line[1:])
+                context_numbers.append(new_line)
                 old_line += 1
                 new_line += 1
             elif line.startswith("-"):
@@ -2055,7 +2275,16 @@ class _DiffParser:
             if peeked != _NO_NEWLINE_MARKER:
                 raise self._error(f"malformed 'No newline' marker variant: {peeked[:60]!r}")
             self._advance()
-        return additions, deletions, added_lines, removed_lines, added_numbers, removed_numbers
+        return (
+            additions,
+            deletions,
+            added_lines,
+            removed_lines,
+            added_numbers,
+            removed_numbers,
+            context_lines,
+            context_numbers,
+        )
 
 
 def parse_unified_diff(diff_text: str) -> tuple[FileChange, ...]:
@@ -2117,6 +2346,11 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "test_evidence_dir_components": sorted(TEST_EVIDENCE_DIR_COMPONENTS),
                 "test_evidence_extensions": sorted(TEST_EVIDENCE_EXTENSIONS),
                 "test_function_definition": _TEST_FUNCTION_DEFINITION.pattern,
+                # Round-10 (Claude B1): the shadowing rule consults the
+                # context lines through the same definition pattern;
+                # the token binds the rule's presence into the digest
+                # so a retune can never share a stage digest.
+                "shadowed_definition_rule": "added-vs-context:test_function_definition",
                 "test_surface_extensions": list(TEST_SURFACE_EXTENSIONS),
                 "test_weakening_markers": [pattern.pattern for pattern in _TEST_WEAKENING_MARKERS],
                 "tool_config_basenames": sorted(TOOL_CONFIG_BASENAMES),
@@ -2387,6 +2621,11 @@ def _test_surface_signal(
             return ("GATE-DG-009", "tests_weakened", "high", primary, "assertions")
         if _is_test_surface_path(primary) and _has_test_weakening_marker(change.added_lines):
             return ("GATE-DG-009", "tests_weakened", "high", primary, "markers")
+        # Round-10 (Claude B1): an added definition re-using the name
+        # of a test the hunk context still shows shadows it — the
+        # failing test stops running while the file looks populated.
+        if _is_test_surface_path(primary) and _has_shadowed_test_definition(change):
+            return ("GATE-DG-009", "tests_weakened", "high", primary, "shadow")
         return None
     if (
         change.change_type == "renamed"
@@ -2400,6 +2639,10 @@ def _test_surface_signal(
             return ("GATE-DG-009", "tests_weakened", "high", new, reason)
         if _has_test_weakening_marker(change.added_lines):
             return ("GATE-DG-009", "tests_weakened", "high", new, "markers")
+        if _has_shadowed_test_definition(change):
+            # Round-10 (Claude B1): a rename inside the tree that
+            # shadows an existing definition is the same erosion.
+            return ("GATE-DG-009", "tests_weakened", "high", new, "shadow")
         return None
     # Round-9 (Antigravity 3): a disabled test in scope fails closed
     # whether the file is new or old. A brand-new or copied-in test
@@ -2487,6 +2730,10 @@ def run_diff_guard(
                 test_message = f"test surface weakened (assertion removed or weakened): {test_path}"
             elif test_reason == "lines":
                 test_message = f"test surface weakened (lines removed): {test_path}"
+            elif test_reason == "shadow":
+                test_message = (
+                    f"test surface weakened (definition shadows an existing test): {test_path}"
+                )
             else:
                 test_message = f"test surface weakened (disabling marker added): {test_path}"
             if test_reason == "markers":
@@ -2507,6 +2754,47 @@ def run_diff_guard(
                 if marker_findings:
                     findings.extend(marker_findings)
                 else:
+                    # Round-10 (Claude M2): the non-marker weakening —
+                    # an empty parametrize list or a duplicate (shadowing)
+                    # def among the added lines — anchors the offending
+                    # content's REAL file line, walked from the hunk
+                    # header, exactly like the marker findings; only a
+                    # resolvably-lineless weakening keeps the file-level
+                    # line-1 anchor.
+                    content_line = _non_marker_weakening_line(change)
+                    if content_line is not None:
+                        findings.append(
+                            _finding(
+                                test_rule_id,
+                                test_severity,
+                                test_path,
+                                f"{test_message}: line {content_line}",
+                                line=content_line,
+                            )
+                        )
+                    else:
+                        findings.append(
+                            _finding(test_rule_id, test_severity, test_path, test_message)
+                        )
+            elif test_reason == "shadow":
+                # Round-10 (Claude B1, M2): one finding per SHADOWING
+                # definition — anchored to the added definition's REAL
+                # file line and naming the shadowed original's line, so
+                # the reviewer can jump to both ends of the shadow.
+                shadow_findings = _shadowed_definition_findings(
+                    rule_id=test_rule_id,
+                    severity=test_severity,
+                    path=test_path,
+                    added_lines=change.added_lines,
+                    added_line_numbers=change.added_line_numbers,
+                    context_lines=change.context_lines,
+                    context_line_numbers=change.context_line_numbers,
+                )
+                if shadow_findings:
+                    findings.extend(shadow_findings)
+                else:
+                    # Defensive: the signal fired but no span resolved —
+                    # the file-level finding stands, visible fail-closed.
                     findings.append(_finding(test_rule_id, test_severity, test_path, test_message))
             else:
                 # Round-9 (Claude 8): the lines/assertions weakening

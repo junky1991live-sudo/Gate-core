@@ -214,13 +214,13 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import fcntl
 import hashlib
 import os
 import stat
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, NoReturn
 
 from gate_core import diff_guard, static_analysis
@@ -244,6 +244,7 @@ __all__ = [
     "_error_stage",
     "_read_bounded",
     "_read_evidence",
+    "_read_report_target",
 ]
 
 #: Bounded read cap for static-analysis evidence files (bytes). The
@@ -257,6 +258,15 @@ MAX_STATIC_EVIDENCE_BYTES: int = 8 * 1024 * 1024
 #: that no single read is unbounded, large enough that real files take
 #: a handful of reads; the cap itself is enforced while streaming.
 _READ_CHUNK_BYTES: int = 64 * 1024
+
+#: Bounded read cap for the report TARGET at the write point (bytes).
+#: Round-10 (Claude B3): the duplicate-run-id check reads whatever the
+#: ``--report`` path currently is, and that read must be exactly as
+#: disciplined as an evidence read — a real gate report is tiny, so a
+#: target beyond this cap is not something Gate reloaded anyway; the
+#: cap keeps a hostile multi-gigabyte target from exhausting memory
+#: instead of failing the bounded read.
+_MAX_REPORT_TARGET_READ_BYTES: int = 8 * 1024 * 1024
 
 
 class GateArgumentError(ValueError):
@@ -1082,6 +1092,87 @@ def _reject_report_over_evidence(report_path: str, evidence_paths: Sequence[str]
             )
 
 
+def _read_report_target(path: str) -> str | None:
+    """Bounded, non-blocking read of a REGULAR report target, or ``None``.
+
+    Round-10 (Claude B3): the duplicate-run-id check must read the
+    report target exactly as defensively as the evidence reads — the
+    previous plain ``Path.read_text`` BLOCKED forever on a FIFO target
+    (a reader waits for a writer), grew without bound on an endless
+    device like ``/dev/zero``, and followed a ``/dev/stdout`` symlink
+    into the process's own stdout pipe. Here the open is
+    ``O_NONBLOCK`` (a FIFO open never waits), the opened descriptor's
+    real mode is checked (only a REGULAR file is read — a FIFO, device,
+    pipe or socket behind any spelling, including through a symlink,
+    cannot expose a reuse and is skipped untouched), and the read
+    streams through ``_read_bounded`` so memory stays capped. Any
+    unreadable, undecodable or over-cap target is ``None`` — the same
+    documented boundary class as garbage and legacy targets: a target
+    that cannot be reloaded cannot expose a reuse, and the write
+    path's own target policy still refuses what it must refuse.
+    """
+    try:
+        handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    stream: Any = None
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            return None
+        stream = os.fdopen(handle, "rb")
+        data = _read_bounded(
+            stream.read,
+            max_bytes=_MAX_REPORT_TARGET_READ_BYTES,
+            chunk_size=_READ_CHUNK_BYTES,
+            path=path,
+        )
+        return data.decode("utf-8")
+    except (_EvidenceTooLargeError, OSError, UnicodeError):
+        return None
+    finally:
+        if stream is None:
+            os.close(handle)
+        else:
+            stream.close()
+
+
+@contextlib.contextmanager
+def _exclusive_report_write(report_path: str) -> Generator[None, None, None]:
+    """Serialize the duplicate-check + write for one report target.
+
+    Round-10 (Claude M1): the refusal was a check-then-write with no
+    lock between the two — two runs in the same UTC second (the SAME
+    derived run id) could both pass the check before either write
+    landed, and the later atomic rename silently REPLACED the earlier
+    report under the shared identity: the exact silent replace round-9
+    refused, resurrected by a race. Holding an exclusive ``flock`` on
+    the target's PARENT DIRECTORY across the check and the write
+    makes the pair one step for every Gate process: the first writer
+    lands, the next same-id writer reads the landed report and is
+    refused with the run id named — the winner's report stays intact.
+
+    Honest boundaries (documented): the lock coordinates Gate
+    processes only (advisory, by design — the WRITE path's own
+    O_NOFOLLOW walk remains the security boundary and still refuses
+    what it must); writers that never take the lock (a foreign
+    process renaming the target between check and write) are outside
+    M0's reach. Serialisation is per directory, so two DIFFERENT
+    report targets in one directory queue briefly behind each other
+    — never refused — and a different-id run still overwrites the
+    target normally (pinned). POSIX only: ``fcntl`` is a POSIX
+    module, the CI matrix and every gate run on Linux, and a platform
+    without it fails the import loudly rather than silently losing
+    the serialisation.
+    """
+    parent = os.path.dirname(report_path) or "."
+    lock_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(lock_fd)
+
+
 def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     """A run id already persisted at the target is a reused identity.
 
@@ -1100,11 +1191,14 @@ def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     a reuse, so the documented overwrite flow applies there; and two
     same-second runs writing to DIFFERENT targets cannot be detected
     without a run-id store, which M0 does not have — stated plainly,
-    not claimed closed.
+    not claimed closed. Round-10 (Claude B3): the target read is
+    bounded, non-blocking and regular-only (``_read_report_target``)
+    — a FIFO, an endless device or a symlinked stream target cannot
+    hang the check or grow memory; a non-regular or over-cap target is
+    the same non-reloadable boundary as garbage.
     """
-    try:
-        existing = Path(report_path).read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+    existing = _read_report_target(report_path)
+    if existing is None:
         return
     try:
         previous = RunReport.model_validate_json(existing)
@@ -1347,9 +1441,13 @@ def run_gate(
         # under THIS run id must not be silently replaced by a second,
         # different run sharing the identity — same UTC second, same
         # derived id. The refusal is the write-time fail-closed stop;
-        # the previous report stays intact.
-        _refuse_duplicate_run_id(report_path, run.run_id)
-        dump_report(run, report_path)
+        # the previous report stays intact. Round-10 (Claude M1): the
+        # check and the write are ONE serialized step (an exclusive
+        # flock on the parent directory) so two same-second runs can
+        # never both pass the check and race the replace.
+        with _exclusive_report_write(report_path):
+            _refuse_duplicate_run_id(report_path, run.run_id)
+            dump_report(run, report_path)
     except (OSError, ValueError, TypeError) as exc:
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
         return 2

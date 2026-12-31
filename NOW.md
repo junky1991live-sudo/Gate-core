@@ -452,14 +452,75 @@ real CLI outcome (block, exit 1, GATE-DG-007 only) and decides; no
 DiffGuard rule, severity or class was weakened to make the self-gate
 pass, and no per-path allowlist exists in the code.
 
-## PR-body evidence for the coordinator (round-9)
+## PR-body evidence for the coordinator (round-10)
 
 The upstream PR body is stale and owned by the coordinator account —
 the agent never edits it. The exact current replacement evidence text
 for the coordinator's owner-account update (no unfilled placeholders;
-the baseline head is the REACHABLE pushed round-8 final state — the
-round-8 delivery lesson stands: no evidence citation names a commit
-that a fresh clone of the branch cannot resolve):
+the baseline head is the REACHABLE pushed round-9 final state
+`a74ab1df51a7d2dffd663bce993e81765dc6f1f6` — the round-8 delivery
+lesson stands: no evidence citation names a commit that a fresh clone
+of the branch cannot resolve):
+
+```text
+M0 Sessions 1-5 + round-2..10 consolidated review hardening on
+feat/session-5-cli-report (fork mememamaly-oss/Gate-core).
+
+Round-10 fixes (Claude B1-B3 + M1-M2, each reproduced RED first
+against the pushed round-9 final head
+a74ab1df51a7d2dffd663bce993e81765dc6f1f6 — the 1518-test green
+baseline was re-executed there before any change): shadowing an
+existing failing test fails closed (an added def re-using the name
+of a test the hunk context still shows emits GATE-DG-009 anchored
+to the shadowing definition's real line, naming the shadowed
+original — the real CLI blocks, exit 1; an original outside the
+hunk context is invisible to a diff-only gate, documented and
+pinned); the slash-comment gitleaks suppression spellings (a
+double-slash or block-comment prefix carrying the allow directive)
+are visible GATE-DG-010 findings with soft events — gitleaks
+matches its directive line-wise, comment syntax or not, so those
+spellings suppressed secrets in this repo's own CI while Gate saw
+nothing; the report-target read at the write point is bounded,
+non-blocking and regular-only (a FIFO target no longer hangs the
+run, an endless device no longer grows the read unbounded —
+MemoryError — and a dev/stdout symlink no longer feeds the
+process's own stdout pipe; the real CLI over a FIFO target is the
+controlled exit 2); the same-run-id refusal is atomic with the
+write (an exclusive flock on the parent directory across the
+check+write — two same-second racing runs leave exactly one
+report, the loser refused naming the run id, instead of a silent
+replace); and the non-marker GATE-DG-009 findings (an empty
+parametrize list, a within-added duplicate def) anchor the
+offending content's real file line instead of the line-1 file
+anchor. Every round-8 and round-9 guarantee stands unchanged.
+
+Evidence (executed locally by the agent on the pins in
+pyproject.toml; literal RED/GREEN counts per category in NOW.md's
+round-10 disposition table): 1542 tests passed on CPython 3.12
+(24-test round-10 suite written RED-first, category by category in
+the review's order: 17 reproduction tests failed RED at their
+stage and 7 pins passed by design); ruff check clean; ruff format
+--check clean (35 files); pyright strict 0 errors; bandit 0 issues;
+coverage 94.08% measured (the enforced threshold is 90).
+Honest scope statement: the review's L1-L9 and I1-I8 note texts
+were not available to the agent (the upstream review is not
+readable with those credentials); nothing is claimed for them.
+Honest M1 deferrals: execution attestation and report signing (both
+digests are unkeyed; attestations are claims). Honest round-10
+limits: a shadow whose original definition is outside the hunk
+context is undetectable from the diff alone; the write-point lock
+coordinates Gate processes only; two scoped per-line S603 noqa
+spellings were added for the deliberate interpreter-spawning
+reproduction tests (the repo's existing convention), visible to
+the self-gate and disclosed in NOW.md's round-10 honesty notes.
+```
+
+The agent never writes the upstream PR; this text exists so the
+coordinator can copy it verbatim. The round-9 replacement text it
+supersedes, and the round-8 CI-correction record, remain in the
+history below and in the round-8/9 final reports.
+
+The superseded round-9 replacement text (kept for the record):
 
 ```text
 M0 Sessions 1-5 + round-2..9 consolidated review hardening on
@@ -627,21 +688,66 @@ test body and named here — never silently rewritten; the coverage
 badge stays at the 94% floor while the measured level is 94.28%
 (re-measured at the round-9 final state with the CI invocation).
 
+## Round-10 disposition table (every review finding, Claude B1-B3 + M1-M2)
+
+The Claude review verdict at the pushed round-9 final head
+`a74ab1df51a7d2dffd663bce993e81765dc6f1f6` was FAIL. The five
+B/M notes were fixed tests-first in the review's order below (each
+reproduction RED was recorded at `a74ab1d` before its fix; the
+remaining L1-L9 and I1-I8 note TEXTS were not available in this
+session — the upstream review is not readable with these credentials
+and no local artifact carries them — so nothing is claimed for them;
+stated plainly, not silently omitted).
+
+| Finding | Disposition | Where |
+| --- | --- | --- |
+| B1 disabling/shadowing an existing failing test passed — must be caught/fail | An added `def` re-using the name of an existing test the same hunk's CONTEXT still shows shadows it (Python keeps the last definition; the failing test never runs again) and raised NOTHING — the round-5 duplicate-def rule compared only the ADDED lines. The parser now carries the hunk context lines and their real new-file positions; a same-scope added definition whose name matches a context-visible one emits GATE-DG-009 (high, tests_weakened) anchored to the ADDED definition's real line and naming the shadowed original's line; the real CLI blocks (exit 1, pinned). RED at `a74ab1d`: 4 failed 3 passed — `test_added_def_shadowing_an_existing_test_signals`, `test_shadow_finding_anchors_the_added_defs_real_line`, `test_class_method_shadow_with_matching_indent_signals` and the end-to-end `test_shadow_blocks_the_real_cli` (`assert 0 == 1` — the CLI PASSED the shadowing change); GREEN: 7 passed. Pins: a differently-indented def (another scope) shadows nothing; an original outside the hunk context is invisible to a diff-only gate — the documented honest boundary; the existing marker rules still fire | `diff_guard.py`, round-10 suite |
+| B2 non-`#` gitleaks suppressions using `//` and `/*` passed — must be caught/fail | gitleaks matches its allow directive LINE-WISE (the comment marker is not part of its check), so the double-slash and block-comment spellings suppressed secret findings in this repository's own CI while the hash-anchored GATE-DG-010 marker saw nothing. The two slash prefixes join the suppression table for the gitleaks family: a visible medium finding plus a SOFT event (needs_human, never a silent pass), exactly like the hash form (real-CLI pinned). An ordinary slash comment and the tool's name without the directive stay clean (pinned). RED: 4 failed 9 passed (the three parametrized spellings and the end-to-end needs_human case); GREEN: 13 passed. The rule-table digest literal moves with the retune in the same commit | `diff_guard.py`, round-10 suite, `test_diff_guard.py` (digest literal) |
+| B3 run_id / report-target read hang and memory regression — FIFO, /dev/stdout symlink, /dev/zero targets must neither hang nor consume unbounded memory | The duplicate-run-id read was a plain blocking, unbounded `Path.read_text`: a FIFO target hung the run forever, `/dev/zero` grew the read until the child died of `MemoryError` (`pathlib.read_text` traceback, `assert 1 == 0`), and a `/dev/stdout` symlink read the process's own stdout pipe. The read is now `_read_report_target`: `O_NONBLOCK` open (a FIFO open never waits), fstat regular-file check (a FIFO, device, pipe or socket behind any spelling — including through a symlink — is skipped untouched), and a `_read_bounded` stream capped at 8 MiB; an over-cap regular target is read bounded and treated as the documented non-reloadable boundary (pinned). RED: 4 failed 14 passed in 46.70s (three 15-second subprocess timeouts + the MemoryError); GREEN: 18 passed in 2.33s. The real CLI over a FIFO report target is the controlled needs_human exit 2 (pinned) | `cli.py`, round-10 suite |
+| M1 run_id atomicity under concurrency | The refusal was check-then-write with no lock: two runs in the same UTC second racing one target both passed the check before either write landed, and the later rename silently REPLACED the earlier report under the shared identity. The check and the write are now ONE serialized step — an exclusive `flock` on the target's parent directory held across both. RED: 2 failed 1 passed — `{'T0': 0, 'T1': 0}` (both same-second writers succeeded, one report silently lost) and `3 == 1` (three racing PROCESSES all wrote); GREEN: 21 passed — exactly one winner, the losers refused with the run id named, and a different-id run still overwrites normally (pinned). Honest boundaries in code: the lock coordinates Gate processes only (advisory; the write path's own O_NOFOLLOW walk remains the security boundary), serialisation is per directory, `fcntl` is POSIX-only by loud import failure | `cli.py`, round-10 suite |
+| M2 DG-009 reports wrong line numbers — report the true lines | Round-9 anchored the MARKER findings' real lines, but the non-marker weakenings — an empty `parametrize` list and a duplicate `def test_*` within the added lines — still fell back to the line-1 file anchor. The fallback now anchors the offending content's real line and names it in the message: the decorator line that starts the empty parametrize call (also for a call split across lines) and the SHADOWING (second) definition's line. RED: 3 failed — `assert 1 == 32`, `assert 1 == 6`, `assert 1 == 53`; GREEN: 24 passed in the round-10 file | `diff_guard.py`, round-10 suite |
+
+Round-10 honesty notes, stated plainly: the five categories were fixed
+in the review's order, tests-first (every RED above was recorded at
+the verified starting head `a74ab1d…` before its fix); no existing
+test was weakened, disabled, shadowed or deleted — the only existing
+file touched is `test_diff_guard.py`'s digest literal (the
+established same-commit convention for a rule-table retune). Two
+scoped per-line `# noqa: S603` spellings were added on the deliberate
+interpreter-spawning reproduction tests, following the repo's existing
+convention (`test_format_gate.py`, round-8) — they are visible to the
+self-gate as GATE-DG-010 (below), disclosed here and in the commit,
+and silence no review finding. The self-gate diagnostic over the
+round-10 code-and-tests diff (`git diff a74ab1d… HEAD -- src tests`,
+4 files, 54,310 bytes, under the 512 KiB cap): the REAL CLI run exits
+1 — GATE-DG-009 high for the test file edit that carries the digest
+literal (`test_diff_guard.py`, line 81 — the same intentional class as
+every earlier digest retune) — and the raised-limit diagnostic
+enumerates exactly two findings (GATE-DG-009 x1 as above; GATE-DG-010
+x1 — the two noqa lines in the round-10 suite); the round-10 suite
+itself carries NO GATE-DG-009 (the `_spell` convention held). Owner
+override basis unchanged: the coordinator reviews this enumeration
+and decides; no rule, severity or class was weakened and no allowlist
+exists.
+
 ## Next step
 
-The Session 5 round-9 consolidated review fixes have landed (this
-branch; the round-8 fixes and every earlier round remain below in the
-history). The honestly-deferred trust gaps remain for M1, unchanged:
-genuine execution attestation (Gate executes no tools, so
-`--require-static` enforces PRESENCE — absence is needs_human, pinned
-by test — while verifying that a caller-supplied output was produced
-against THIS diff stays the M1 attestation deferral) and report
-signing (both digests are unkeyed integrity digests, not signatures).
-The genuine line-matching limits of the weakening/suppression
-inventories are documented in `diff_guard`'s module docstring
-(variable aliasing is not line-detectable; AST-based detection is an
-M1 architecture change); the ordinary spellings — including the
-round-8 alias surface — all block now.
+The Session 5 round-10 consolidated review fixes have landed (this
+branch; the round-9 fixes and every earlier round remain below in the
+history). The round-10 review's L1-L9 and I1-I8 note texts were not
+available in this session (stated plainly above); if the coordinator
+has them, they need their own round. The honestly-deferred trust gaps
+remain for M1, unchanged: genuine execution attestation (Gate
+executes no tools, so `--require-static` enforces PRESENCE — absence
+is needs_human, pinned by test — while verifying that a
+caller-supplied output was produced against THIS diff stays the M1
+attestation deferral) and report signing (both digests are unkeyed
+integrity digests, not signatures). The genuine line-matching limits
+of the weakening/suppression inventories are documented in
+`diff_guard`'s module docstring (variable aliasing is not
+line-detectable; AST-based detection is an M1 architecture change);
+the ordinary spellings — including the round-8 alias surface and the
+round-10 shadow rule — all block now.
 
 Separately reported (owner-account and future-architecture items,
 NOT claimed fixed): the upstream PR body is owned by the coordinator

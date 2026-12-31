@@ -5,6 +5,47 @@ All notable changes to Gate are recorded here. The format follows
 session; the project remains at version 0.1.0 during M0 (no releases
 are published yet — the upstream owner decides when to tag).
 
+## [Session 5, round 10] — 2026-12-31 (M0: consolidated review hardening, Claude B1-B3 + M1-M2)
+
+The ninth consolidated review round on Session 5, fixed tests-first
+per category in the review's order (reproduction RED against the
+pushed round-9 final head
+`a74ab1df51a7d2dffd663bce993e81765dc6f1f6`, 1518 tests green at the
+baseline; literal RED/GREEN counts in NOW.md's round-10 disposition
+table). The review's L1-L9 and I1-I8 note texts were not available
+in this session; nothing is claimed for them.
+
+### Fixed
+
+- Shadowing an existing test: an added `def` re-using the name of a
+  test the same hunk's context still shows (Python keeps the last
+  definition, so the failing test never runs again) emits GATE-DG-009
+  anchored to the shadowing definition's real file line and naming
+  the shadowed original; the real CLI blocks. A differently-indented
+  def (another scope) is not shadowing; an original outside the hunk
+  context is invisible to a diff-only gate — documented and pinned.
+- Slash-comment gitleaks suppressions: gitleaks matches its allow
+  directive line-wise regardless of comment syntax, so the
+  double-slash and block-comment spellings suppressed secrets in
+  this repository's own CI while Gate's hash-anchored GATE-DG-010
+  marker saw nothing. Both spellings are now visible findings with
+  soft events (needs_human); an ordinary slash comment and the
+  tool's name without the directive stay clean.
+- Report-target read discipline: the duplicate-run-id read at the
+  write point is bounded, non-blocking and regular-only — a FIFO
+  target no longer hangs the run, an endless device (the /dev/zero
+  case) no longer grows the read into a MemoryError, and a
+  /dev/stdout symlink no longer feeds the process's own stdout
+  pipe; the real CLI over a FIFO target is the controlled exit 2.
+- run_id atomicity under concurrency: the same-run-id refusal and
+  the report write are one serialized step (an exclusive flock on
+  the target's parent directory), so two same-second racing runs
+  leave exactly one report — the loser is refused naming the run id —
+  instead of silently replacing the winner.
+- Non-marker GATE-DG-009 findings (an empty parametrize list, a
+  within-added duplicate `def test_*`) anchor the offending content's
+  real file line instead of the line-1 file anchor.
+
 ## [Session 5, round 9] — 2026-12-31 (M0: consolidated review hardening, Antigravity 1-6 + Claude 7-8)
 
 The eighth consolidated review round on Session 5, fixed tests-first
