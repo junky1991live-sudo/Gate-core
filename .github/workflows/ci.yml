@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
 
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run pyright
 
   test:
@@ -46,7 +46,7 @@ jobs:
           # A depth-1 PR checkout omits those ancestors and fails despite a valid history.
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: uv sync --python ${{ matrix.python-version }}
+      - run: uv sync --locked --python ${{ matrix.python-version }}
       - run: uv run pytest --cov=src/gate_core --cov-fail-under=90 --cov-report=term-missing
 
   security:
@@ -56,7 +56,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run bandit -r src
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e
         env:
