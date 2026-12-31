@@ -79,8 +79,11 @@ END: datetime = START + timedelta(minutes=1)
 # suppression families, so the literal moves with it again.
 # Round-10 (Claude B1) bound the shadowing rule into the digest, so
 # the literal moves with it again (the same-commit convention).
+# Round-12 (Claude B1) added the rebind/del weakening markers and the
+# class-shadow rule (with its definition pattern bound into the
+# payload), so the literal moves with it again.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:69696eae78e3972365fa402da4f1f5531f25e159d847d1577e50cb656149b0fb"
+    "sha256:2141ccf03f38af22676f8af937934dff8066a999e665a7523c416085f964d06e"
 )
 FILE_CLASSES: set[str] = {
     "policy",

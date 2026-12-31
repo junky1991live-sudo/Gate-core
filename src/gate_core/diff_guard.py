@@ -172,8 +172,15 @@ not line-level; severity is ``critical`` for secret-like paths and
   marker (a file that looks like coverage but never runs a single
   test), and a rename INTO the test surface that adds one — a
   disabled test in scope fails closed whether the file is new or
-  old. Round-4 review hardening (note 5) closes the remaining
-  content-level evasions: the marker rule now also covers a rename
+  old. Round-12 (Claude B1) adds the last removal shapes that passed
+  the REAL CLI: an appended REBINDING of a collected test name — the
+  name assigned ``None``, a bare stub name or a lambda after the real
+  ``def`` (pytest collects no non-function attribute, so the test
+  silently stops running while the file still looks populated) —, a
+  ``del`` removing the name outright, and a redefined ``class
+  Test…:`` whose later (empty) definition shadows the earlier
+  class's every test. Round-4 review hardening (note 5) closes the
+  remaining content-level evasions: the marker rule now also covers a rename
   INSIDE the tests tree that adds a disabling marker without removing
   a line (the file survives, the suite just stops running it), an
   added empty ``@pytest.mark.parametrize(..., [])`` list (a test that
@@ -631,6 +638,15 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # binding the mark OBJECT (``from pytest import mark``, ``mark =
 # pytest.mark``, ``getattr(pytest, 'mark')``) stays NOT weakening —
 # only the disabling USE flags (H1's both-directions requirement).
+# Round-12 (Claude B1): the REBINDING and DELETION evasions join the
+# table — an appended assignment re-binding a collected test name to
+# ``None``, a bare stub name or a lambda (pytest collects no
+# non-function attribute, so the test never runs again while the
+# file still looks populated) and a ``del`` removing the name
+# outright. A structured or call right-hand side (a dict, a list, a
+# factory call, a dotted mark use) stays clean: those are everyday
+# module-level data fixtures and legitimate test factories, and the
+# disabling dotted marks are already covered by the alias rules.
 _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     # pytestmark in ANY form — bare, annotated (``pytestmark: list =
     # [...]``), augmented (``+=``) or recomposed — naming a disabling
@@ -732,6 +748,15 @@ _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bitems\s*\.\s*clear\s*\("),
     re.compile(r"^\s*del\s+items\s*\[\s*:\s*\]"),
     re.compile(r"\bitems\s*\[\s*:\s*\]\s*=\s*\[\s*\]"),
+    # Round-12 (Claude B1): re-binding a collected test name to None.
+    re.compile(r"^\s*test_\w+\s*(?::[^=\n]+)?\s*=\s*None\s*(?:#.*)?$"),
+    # … to a lambda stub (any body).
+    re.compile(r"^\s*test_\w+\s*(?::[^=\n]+)?\s*=\s*lambda\b"),
+    # … to a bare stub name (``test_x = stub``); a structured or call
+    # right-hand side stays clean (data fixtures, test factories).
+    re.compile(r"^\s*test_\w+\s*(?::[^=\n]+)?\s*=\s*\w+\s*(?:#.*)?$"),
+    # … and the ``del`` removing the name outright.
+    re.compile(r"^\s*del\s+test_\w+"),
 )
 
 # Round-4 review hardening (note 5): REMOVED lines that carried an
@@ -761,6 +786,14 @@ _EMPTY_LIST_ARGUMENT: re.Pattern[str] = re.compile(r"(?<!\[)\[\s*\](?!\])")
 # one file shadow the earlier definition (the later wins; a stub later
 # disables the real test above it).
 _TEST_FUNCTION_DEFINITION: re.Pattern[str] = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(")
+
+#: Round-12 (Claude B1): pytest-collected class definitions — the
+#: ``Test*`` naming the default ``python_classes`` discovers. Python
+#: keeps the LAST definition of a module-level name, so a later
+#: ``class Test…: pass`` redefinition removes every test inside the
+#: earlier class while the file still looks populated; the shadowing
+#: rule compares class names exactly like function names.
+_TEST_CLASS_DEFINITION: re.Pattern[str] = re.compile(r"^\s*class\s+(Test\w+)\b")
 
 # Round-5 review hardening (C4): ``addopts`` narrowing the collection —
 # ``--collect-only``, ``--co`` or ``--ignore`` — turns a failing suite
@@ -1294,18 +1327,29 @@ def _has_empty_parametrize(added_lines: tuple[str, ...]) -> bool:
 
 
 def _has_duplicate_test_definitions(added_lines: tuple[str, ...]) -> bool:
-    """True when the added lines define the same ``def test_*`` twice.
+    """True when the added lines define the same test name twice.
 
     A duplicate definition shadows the earlier one: Python keeps the
     LAST definition, so a stub added beneath a real test disables it
     while the file still looks fully populated (round-5, C2).
+    Round-12 (Claude B1): the same rule covers ``class Test*`` names —
+    Python keeps the last class definition, so a duplicated class
+    name among the added lines shadows the earlier class's whole
+    body of tests.
     """
     names: list[str] = []
     for line in added_lines:
         match = _TEST_FUNCTION_DEFINITION.match(line)
         if match is not None:
             names.append(match.group(1))
-    return len(names) != len(set(names))
+    if len(names) != len(set(names)):
+        return True
+    class_names: list[str] = []
+    for line in added_lines:
+        class_match = _TEST_CLASS_DEFINITION.match(line)
+        if class_match is not None:
+            class_names.append(class_match.group(1))
+    return len(class_names) != len(set(class_names))
 
 
 def _test_definition_spans(
@@ -1331,7 +1375,7 @@ def _test_definition_spans(
 
 
 def _has_shadowed_test_definition(change: FileChange) -> bool:
-    """True when an added ``def test_*`` shadows an existing one.
+    """True when an added ``def test_*`` or ``class Test*`` shadows one.
 
     Round-10 (Claude B1): Python keeps the LAST definition of a name
     in a scope, so an added definition re-using the name of a test the
@@ -1343,6 +1387,12 @@ def _has_shadowed_test_definition(change: FileChange) -> bool:
     context lines. The indentation must match (the same scope); a
     differently-indented def is a different scope and shadows nothing.
 
+    Round-12 (Claude B1): the same comparison covers ``class Test*``
+    names — a later ``class Test…:`` redefinition (typically with a
+    ``pass`` body) removes every test the earlier class carried while
+    the file still looks populated. The class comparison uses the
+    same (name, indent) scope key: same name, same indentation level.
+
     Honest boundary (documented, pinned): an original whose definition
     is not inside any hunk's context cannot be compared against — Gate
     (M0) sees only the diff, never the file. Exactly like the variable
@@ -1353,12 +1403,43 @@ def _has_shadowed_test_definition(change: FileChange) -> bool:
     context_names = {
         (name, indent) for name, indent, _ in _test_definition_spans(change.context_lines)
     }
-    if not context_names:
+    context_classes = {
+        (name, indent) for name, indent, _ in _test_class_spans(change.context_lines)
+    }
+    if not context_names and not context_classes:
         return False
-    return any(
+    if any(
         (name, indent) in context_names
         for name, indent, _ in _test_definition_spans(change.added_lines)
+    ):
+        return True
+    return any(
+        (name, indent) in context_classes
+        for name, indent, _ in _test_class_spans(change.added_lines)
     )
+
+
+def _test_class_spans(
+    lines: tuple[str, ...],
+) -> list[tuple[str, int, int]]:
+    """Every ``class Test*`` in ``lines`` as (name, indent, index).
+
+    Round-12 (Claude B1): the class-shadowing rule needs the same
+    triple the function rule uses — name, indentation (the scope
+    level) and position inside the tuple — so a redefinition of a
+    context-visible test class anchors exactly like a redefined
+    function. Only the ``Test*`` naming pytest's default
+    ``python_classes`` discovery collects is a test class; a
+    differently-named class shadows no collected tests.
+    """
+    spans: list[tuple[str, int, int]] = []
+    for index, line in enumerate(lines):
+        match = _TEST_CLASS_DEFINITION.match(line)
+        if match is None:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        spans.append((match.group(1), indent, index))
+    return spans
 
 
 def _shadowed_definition_findings(
@@ -1379,6 +1460,10 @@ def _shadowed_definition_findings(
     both. The fingerprint embeds the real line and the def's span
     start — the round-9 (Antigravity 2) occurrence-uniqueness
     discipline — so two shadowing definitions never share one.
+    Round-12 (Claude B1): a shadowing ``class Test*`` redefinition is
+    emitted the same way, with its own fingerprint suffix and a
+    message naming the class — the erosion it reports is the whole
+    earlier class's body of tests, not one function.
     """
     context_spans = _test_definition_spans(context_lines)
     findings: list[Finding] = []
@@ -1421,6 +1506,50 @@ def _shadowed_definition_findings(
                 ),
             )
         )
+    # Round-12 (Claude B1): the class shadows, anchored and messaged the
+    # same way (the fingerprint suffix keeps them distinct from function
+    # shadows on the same line).
+    context_class_spans = _test_class_spans(context_lines)
+    for name, indent, index in _test_class_spans(added_lines):
+        shadowed = next(
+            (
+                ctx_index
+                for ctx_name, ctx_indent, ctx_index in context_class_spans
+                if ctx_name == name and ctx_indent == indent
+            ),
+            None,
+        )
+        if shadowed is None:
+            continue
+        line_number = added_line_numbers[index] if 0 <= index < len(added_line_numbers) else None
+        shadowed_line = (
+            context_line_numbers[shadowed] if 0 <= shadowed < len(context_line_numbers) else None
+        )
+        if line_number is None:
+            anchor = f"added line {index + 1}"
+            reported_line = index + 1
+        else:
+            anchor = f"line {line_number}"
+            reported_line = line_number
+        shadowed_anchor = (
+            f"line {shadowed_line}" if shadowed_line is not None else "an unknown line"
+        )
+        findings.append(
+            Finding(
+                fingerprint=f"{rule_id}:{path}:{reported_line}:class-shadow",
+                severity=severity,
+                status="new",
+                rule_id=rule_id,
+                path=path,
+                line=reported_line,
+                message=(
+                    "test surface weakened (class definition shadows an existing test "
+                    f"class): {path}: {anchor} redefines class {name} from "
+                    f"{shadowed_anchor} — Python keeps the last definition, so the earlier "
+                    "class's tests never run"
+                ),
+            )
+        )
     return findings
 
 
@@ -1456,16 +1585,30 @@ def _duplicate_definition_index(added_lines: tuple[str, ...]) -> int | None:
     of a name is the one that wins — it is the shadow that stops the
     first test from running — so it is the offending content. Returns
     ``None`` when the added lines define every test name at most once.
+    Round-12 (Claude B1): duplicated ``class Test*`` names are the same
+    shadowing shape and anchor exactly like duplicated functions.
     """
-    seen: set[str] = set()
-    for index, line in enumerate(added_lines):
-        match = _TEST_FUNCTION_DEFINITION.match(line)
-        if match is None:
-            continue
-        if match.group(1) in seen:
-            return index
-        seen.add(match.group(1))
-    return None
+
+    def _first_duplicate(pattern: re.Pattern[str]) -> int | None:
+        seen: set[str] = set()
+        for index, line in enumerate(added_lines):
+            match = pattern.match(line)
+            if match is None:
+                continue
+            if match.group(1) in seen:
+                return index
+            seen.add(match.group(1))
+        return None
+
+    candidates = [
+        index
+        for index in (
+            _first_duplicate(_TEST_FUNCTION_DEFINITION),
+            _first_duplicate(_TEST_CLASS_DEFINITION),
+        )
+        if index is not None
+    ]
+    return min(candidates) if candidates else None
 
 
 def _non_marker_weakening_line(change: FileChange) -> int | None:
@@ -2494,11 +2637,20 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "test_evidence_dir_components": sorted(TEST_EVIDENCE_DIR_COMPONENTS),
                 "test_evidence_extensions": sorted(TEST_EVIDENCE_EXTENSIONS),
                 "test_function_definition": _TEST_FUNCTION_DEFINITION.pattern,
+                # Round-12 (Claude B1): the class-shadowing rule and its
+                # definition pattern are bound into the digest exactly
+                # like the function rule — a retune can never share a
+                # stage digest with the old rule table.
+                "test_class_definition": _TEST_CLASS_DEFINITION.pattern,
                 # Round-10 (Claude B1): the shadowing rule consults the
-                # context lines through the same definition pattern;
+                # context lines through the same definition patterns;
                 # the token binds the rule's presence into the digest
                 # so a retune can never share a stage digest.
-                "shadowed_definition_rule": "added-vs-context:test_function_definition",
+                # Round-12 (Claude B1): the class shadows join the same
+                # rule — the token moves with the retune.
+                "shadowed_definition_rule": (
+                    "added-vs-context:test_function_and_class_definitions"
+                ),
                 "test_surface_extensions": list(TEST_SURFACE_EXTENSIONS),
                 "test_weakening_markers": [pattern.pattern for pattern in _TEST_WEAKENING_MARKERS],
                 "tool_config_basenames": sorted(TOOL_CONFIG_BASENAMES),

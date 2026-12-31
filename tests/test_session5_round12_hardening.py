@@ -1,0 +1,302 @@
+"""Session 5 round-12 hardening — the Claude round-12 review fixes.
+
+Round-12 items (Claude's notes at the review head
+``9bd1e38469141d5d8feaf2b3b945d5998d16b824``): B1 (the rebind/del/
+class-redefinition evasions of the test-removal rules), B2 (the dash
+and HTML-comment gitleaks suppression spellings), M1+N2 (an oversized
+report target fails closed — never a silent replace, with the
+concurrency proof), I2 (a discovery pattern that matches no canonical
+test name narrows), L7/I7/I8 (the round-11 success claims corrected by
+literal replay; the delivered commit structure stated exactly; the
+bandit claims verified literally), N1 (the docs tests survive the
+squash merge to main), N3 (a same-named method in a different class is
+not a shadow), N4 (the report lock times out instead of hanging).
+
+Every reproduction was written RED-first against
+``9bd1e38469141d5d8feaf2b3b945d5998d16b824`` (the baseline replayed
+literally in the round-12 session: 1596 passed on CPython 3.12,
+coverage 94.01%, ruff/format/pyright/bandit clean). Marker and
+suppression literals are assembled from fragments so this file's own
+source never trips the rule tables (the standing self-gate discipline
+since round 5).
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from gate_core import cli
+from gate_core.diff_guard import run_diff_guard
+
+FIXED_NOW: datetime = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+SRC_ROOT: Path = Path(__file__).resolve().parents[1] / "src"
+REPO_ROOT: Path = Path(__file__).resolve().parents[1]
+
+#: The session-5 branch head the round-12 review was run against. It
+#: is the marker the squash-merge decoupling (N1) uses to tell the
+#: branch state (the session history is this checkout's own history —
+#: enforce everything) from the merged state (a squash merge to main
+#: leaves none of the branch commits in the clone — the citations are
+#: historical prose, and the git-dependent checks skip, documented).
+SESSION_BRANCH_HEAD: str = "9bd1e38469141d5d8feaf2b3b945d5998d16b824"
+
+
+def _spell(*parts: str) -> str:
+    """Assemble a marker/suppression literal from fragments (self-gating)."""
+    return "".join(parts)
+
+
+def write_file(tmp_path: Path, name: str, text: str) -> str:
+    target = tmp_path / name
+    target.write_text(text, encoding="utf-8")
+    return str(target)
+
+
+def make_modified_diff(path: str, added: Sequence[str]) -> str:
+    """A valid in-place modification diff for ``path`` (added lines at +3)."""
+    context = ("keep1", "keep2")
+    tail = "keep3"
+    old_body = [*context, tail]
+    new_body = [*context, *added, tail]
+    lines = [
+        f"diff --git a/{path} b/{path}",
+        f"--- a/{path}",
+        f"+++ b/{path}",
+        f"@@ -1,{len(old_body)} +1,{len(new_body)} @@",
+    ]
+    lines += [" " + line for line in context]
+    lines += ["+" + line for line in added]
+    lines += [" " + tail]
+    return "\n".join(lines) + "\n"
+
+
+def build_modification(
+    path: str,
+    body: Sequence[tuple[str, str]],
+    *,
+    new_start: int = 10,
+) -> str:
+    """One modified-file section; ``body`` is (kind, text) hunk lines.
+
+    ``kind`` is ``" "`` (context), ``"+"`` (added) or ``"-"`` (removed);
+    the hunk header counts are derived, and the new-file start defaults
+    to 10 so real-line assertions have comfortable arithmetic.
+    """
+    context = sum(1 for kind, _ in body if kind == " ")
+    removed = sum(1 for kind, _ in body if kind == "-")
+    added = sum(1 for kind, _ in body if kind == "+")
+    lines = [
+        f"diff --git a/{path} b/{path}",
+        f"--- a/{path}",
+        f"+++ b/{path}",
+        f"@@ -{new_start},{context + removed} +{new_start},{context + added} @@",
+    ]
+    lines += [f"{kind}{text}" for kind, text in body]
+    return "\n".join(lines) + "\n"
+
+
+def added_file(path: str, body: str) -> str:
+    """A unified-diff section creating a new text file from ``body``."""
+    count = len(body.splitlines())
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        "new file mode 100644\n"
+        "index 0000000..2222222\n"
+        "--- /dev/null\n"
+        f"+++ b/{path}\n"
+        f"@@ -0,0 +1,{count} @@\n" + "".join(f"+{line}\n" for line in body.splitlines())
+    )
+
+
+def run_git(*arguments: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """One read-only git query (the repo's established test spelling)."""
+    git = shutil.which("git")
+    assert git is not None
+    return subprocess.run(  # noqa: S603 — read-only history query, disclosed
+        [git, *arguments],
+        cwd=str(cwd or REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def session_history_is_this_checkout() -> bool:
+    """N1: True when the session-5 branch history is this checkout's own.
+
+    The squash-merge decoupling's single switch: the branch state (the
+    review/CI state) enforces every git-dependent docs claim; a main
+    checkout after the squash merge carries none of the branch commits,
+    so those checks skip (the claims are historical prose there). The
+    marker is the round-12 review head — present and ancestral wherever
+    the session history exists, absent from any plain clone of main.
+    """
+    if not (REPO_ROOT / ".git").exists():
+        return False
+    exists = run_git("cat-file", "-e", SESSION_BRANCH_HEAD)
+    if exists.returncode != 0:
+        return False
+    return run_git("merge-base", "--is-ancestor", SESSION_BRANCH_HEAD, "HEAD").returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# B1. Removing a test by rebinding, deleting or redefining fails closed
+# ---------------------------------------------------------------------------
+
+
+class TestB1RebindingEvasionsRound12:
+    """B1: the rebind/del/class-redefinition evasions must not pass.
+
+    Round-10's shadow rule watches ``def`` redefinitions and the round-5
+    marker table watches the disabling spellings — but a test can be
+    removed WITHOUT a second ``def``: append ``<name> = None`` (or a
+    stub name, or a lambda) after the real test and pytest silently
+    stops collecting the name; ``del <name>`` removes it outright; and
+    redefining the whole ``class Test...:`` with a ``pass`` body kills
+    every test in the earlier class. All three shapes passed the gate
+    with no signal at the review head (the RED below), while the file
+    still LOOKS fully populated — the same quiet erosion the shadow
+    rule exists for.
+    """
+
+    @staticmethod
+    def _rebind_body(rhs: str) -> list[tuple[str, str]]:
+        # The context still shows the real test; the appended line
+        # rebinds its collected name to ``rhs`` — pytest collects no
+        # non-function attribute, so the test never runs again.
+        return [
+            (" ", _spell("def ", "test_feature", "():")),
+            (" ", "    assert calc() == 2"),
+            ("+", _spell("test_", "feature = ", rhs)),
+        ]
+
+    def test_appending_a_none_rebind_of_a_test_name_signals(self) -> None:
+        result = run_diff_guard(build_modification("tests/test_gate.py", self._rebind_body("None")))
+        weakened = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert weakened, "a None rebind of a collected test name must fail closed"
+        # Context occupies new-file lines 10-11, so the rebind sits at 12.
+        assert weakened[0].line == 12
+        assert "line 12" in weakened[0].message
+        assert _spell("test_", "feature") in weakened[0].message
+        assert result.stage_result.outcome == "failed"
+
+    def test_appending_a_stub_name_rebind_of_a_test_name_signals(self) -> None:
+        result = run_diff_guard(build_modification("tests/test_gate.py", self._rebind_body("stub")))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_appending_a_lambda_stub_rebind_signals(self) -> None:
+        result = run_diff_guard(
+            build_modification("tests/test_gate.py", self._rebind_body("lambda: None"))
+        )
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_del_of_a_collected_test_name_signals(self) -> None:
+        body = [
+            (" ", _spell("def ", "test_feature", "():")),
+            (" ", "    assert calc() == 2"),
+            ("+", _spell("del ", "test_feature")),
+        ]
+        result = run_diff_guard(build_modification("tests/test_gate.py", body))
+        weakened = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert weakened, "deleting a collected test name must fail closed"
+        assert weakened[0].line == 12
+
+    def test_data_assignments_with_a_rhs_are_not_markers_pin(self) -> None:
+        # Fail-closed has a floor: a module-level DATA name with a
+        # structured or call right-hand side (a dict, a list, a factory
+        # call) is not a test rebind — pytest never collected a
+        # non-function anyway, and the shapes are everyday fixtures.
+        for rhs in ('{"slow": True}', "[1, 2]", "make_case()", _spell("pytest", ".mark.slow")):
+            body = [
+                (" ", _spell("def ", "test_feature", "():")),
+                (" ", "    assert calc() == 2"),
+                ("+", _spell("test_", "data = ", rhs)),
+            ]
+            result = run_diff_guard(build_modification("tests/test_gate.py", body))
+            assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"], rhs
+
+    def test_dunder_test_false_is_already_caught_pin(self) -> None:
+        # Re-verified literally at the review head before the fix: the
+        # module switch was the ONE evasion shape already covered (the
+        # round-8 marker rule) — this pin keeps it that way.
+        body = [
+            (" ", _spell("def ", "test_feature", "():")),
+            (" ", "    assert calc() == 2"),
+            ("+", _spell("__", "test__ = ", "False")),
+        ]
+        result = run_diff_guard(build_modification("tests/test_gate.py", body))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+
+class TestB1ClassRedefinitionRound12:
+    """B1: a later ``class Test...: pass`` redefinition shadows the class.
+
+    Python keeps the LAST definition of a module-level name, so
+    redefining an existing test class with an empty body removes every
+    test inside it while the file still looks populated — the
+    class-level sibling of the round-10 def-shadow rule, which watched
+    functions only. The redefinition passed the gate with no signal at
+    the review head (the RED below).
+    """
+
+    @staticmethod
+    def _redefinition_body() -> list[tuple[str, str]]:
+        return [
+            (" ", "class TestFeature:"),
+            (" ", "    def test_feature(self):"),
+            (" ", "        assert calc() == 2"),
+            ("+", "class TestFeature:"),
+            ("+", "    pass"),
+        ]
+
+    def test_class_redefinition_shadow_signals(self) -> None:
+        result = run_diff_guard(build_modification("tests/test_gate.py", self._redefinition_body()))
+        shadow = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert shadow, "redefining an existing test class must fail closed"
+        message = shadow[0].message
+        # Context occupies new-file lines 10-12, so the redefining
+        # class sits at 13 and the shadowed original at 10.
+        assert shadow[0].line == 13
+        assert "line 13" in message and "line 10" in message
+        assert "class definition shadows an existing test class" in message
+        assert "TestFeature" in message
+
+    def test_class_redefinition_blocks_the_real_cli(self, tmp_path: Path) -> None:
+        diff_path = write_file(
+            tmp_path, "d.diff", build_modification("tests/test_gate.py", self._redefinition_body())
+        )
+        report_path = str(tmp_path / "r.json")
+        code = cli.run_gate(diff_path=diff_path, report_path=report_path, now=FIXED_NOW)
+        assert code == 1, "a class-redefinition erosion must block, never pass"
+        verdict = json.loads(Path(report_path).read_text(encoding="utf-8"))["verdict"]
+        assert verdict["decision"] == "block"
+
+    def test_duplicate_class_names_among_added_lines_signal(self) -> None:
+        body = (
+            "import pytest\n"
+            + _spell("class ", "TestDup", ":\n")
+            + "    def test_one(self):\n"
+            + "        assert 1\n"
+            + _spell("class ", "TestDup", ":\n")
+            + "    pass\n"
+        )
+        result = run_diff_guard(added_file("tests/test_new.py", body))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"], (
+            "a duplicated test-class name among the added lines is the same erosion"
+        )
+
+    def test_a_brand_new_single_class_stays_clean_pin(self) -> None:
+        body = (
+            "import pytest\n"
+            + _spell("class ", "TestFresh", ":\n")
+            + "    def test_one(self):\n"
+            + "        assert 1\n"
+        )
+        result = run_diff_guard(added_file("tests/test_new.py", body))
+        assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"]
