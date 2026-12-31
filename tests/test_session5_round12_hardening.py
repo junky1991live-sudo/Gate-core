@@ -916,6 +916,71 @@ def _squash_merged_simulation(tmp_path: Path) -> Path:
     return sim
 
 
+def _faithful_squash_merged_main(tmp_path: Path) -> Path:
+    """A faithful clone of main AFTER the session-5 squash merge.
+
+    The minimal simulation above proves the SHAPE (two trees, two
+    commits, nothing else resolves); this one carries the HISTORY a
+    real clone of main has after the squash merge: every object
+    reachable from the recorded merge base with main (main's own nine
+    commits — the merge keeps that history) plus exactly ONE
+    single-parent commit carrying the branch tree (the squash
+    commit). Built from objects only — the fetch names the anchor by
+    its full hash, never a ref — so it is constructible in ANY clone
+    of the delivered history, including a plain clone of the
+    delivery bundle, which has no refs at all.
+    """
+    import io
+    import tarfile
+
+    sim = tmp_path / "faithful-squash-merged-main"
+    sim.mkdir()
+    git = shutil.which("git")
+    assert git is not None
+    main = "a16106c92f403f467d427321809b1a8a07cbde61"
+    for arguments in (
+        ("init", "-q"),
+        ("fetch", "-q", str(REPO_ROOT), main),
+        ("checkout", "-q", main),
+    ):
+        subprocess.run(  # noqa: S603 — scratch repo construction, disclosed
+            [git, *arguments],
+            cwd=str(sim),
+            capture_output=True,
+            check=False,
+        )
+    # Clear the worktree (keep .git) so the branch tree replaces
+    # main's instead of layering over it.
+    for entry in sim.iterdir():
+        if entry.name == ".git":
+            continue
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    archive = subprocess.run(  # noqa: S603 — read-only tree export, disclosed
+        [git, "archive", "--format=tar", "HEAD"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert archive.returncode == 0, archive.stderr
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r") as tar:
+        tar.extractall(sim, filter="data")
+    for arguments in (
+        ("add", "-A"),
+        ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "squash merge (#8)"),
+    ):
+        subprocess.run(  # noqa: S603 — scratch repo construction, disclosed
+            [git, *arguments],
+            cwd=str(sim),
+            capture_output=True,
+            check=False,
+        )
+    return sim
+
+
 class TestN1SquashMergeDecouplingRound12:
     """N1: the docs tests hold on the branch AND after the squash merge.
 
@@ -970,7 +1035,7 @@ class TestN1SquashMergeDecouplingRound12:
             == 0
         )
 
-    def test_the_round12_figure_anchor_is_squash_stable_pin(self) -> None:
+    def test_the_round12_figure_anchor_is_squash_stable_pin(self, tmp_path: Path) -> None:
         # The round-12 self-gate figure anchors at the merge base with
         # main (a16106c…) — a commit on MAIN's own history, so it
         # exists in the branch checkout AND in any clone of main
@@ -980,11 +1045,74 @@ class TestN1SquashMergeDecouplingRound12:
         # head); this pin holds the round-12 anchor to the stable
         # kind, so the round-12 figure check stays live-checkable on
         # both surfaces.
+        #
+        # This pin's own first draft was the defect this round fixed.
+        # Its third assertion named the remote-tracking ref that
+        # spells "the fork's main" in a GitHub clone — clone layout,
+        # not delivered history. Proven literally: a plain clone of
+        # the delivery bundle has NO refs at all, so that query exited
+        # 128 there and the suite failed on the exact head dbfc891
+        # (the coordinator's verification: 1 failed, 1645 passed,
+        # this test, line 987 — reproduced in this round's fresh
+        # clone), while the same commit passed wherever a tracking
+        # ref happened to exist — and there the ref equalled the
+        # anchor itself, so the query reduced to an
+        # ancestor-of-itself no-op that never discriminated stable
+        # from fragile anchors. The pin was the defect, and the
+        # squash-stability it intended is now verified from the
+        # object graph alone, in any clone of the delivered history:
         anchor = "a16106c92f403f467d427321809b1a8a07cbde61"
+        fragile = (
+            "a74ab1df51a7d2dffd663bce993e81765dc6f1f6",  # the round-11 figure anchor
+            "41d52ee9a150df68a813728ebbd938f20f5d5118",  # a head the round-8 PR body cites
+        )
+        # On the branch surface: the anchor exists, is ancestral, and
+        # the anchored figure check itself resolves.
         assert run_git("cat-file", "-e", anchor, cwd=REPO_ROOT).returncode == 0
         assert run_git("merge-base", "--is-ancestor", anchor, "HEAD", cwd=REPO_ROOT).returncode == 0
-        on_main = run_git("merge-base", "--is-ancestor", anchor, "origin/main", cwd=REPO_ROOT)
-        assert on_main.returncode == 0, "the round-12 figure anchor must sit on main"
+        assert run_git("diff", anchor, "HEAD", "--", "src", "tests", cwd=REPO_ROOT).returncode == 0
+        # In the faithful post-squash clone (main's real history + the
+        # one squash commit, built from objects only — no refs): the
+        # anchor SURVIVES the squash and the anchored figure check
+        # stays live-checkable on the merged surface — the assertion
+        # the ref-dependent draft intended, stated hermetically.
+        sim = _faithful_squash_merged_main(tmp_path)
+        assert run_git("cat-file", "-e", anchor, cwd=sim).returncode == 0
+        assert run_git("diff", anchor, "HEAD", "--", "src", "tests", cwd=sim).returncode == 0
+        above = run_git("rev-list", "--count", f"{anchor}..HEAD", cwd=sim)
+        assert above.stdout.strip() == "1", above.stdout
+        # Fidelity controls, so the two assertions above discriminate
+        # rather than hold vacuously: the fragile branch-only heads do
+        # NOT survive the squash in the very same clone — and where
+        # the session history is this checkout's own they exist HERE,
+        # proving the simulation drops exactly the session-only
+        # commits (the squash-dropped set).
+        for head in fragile:
+            assert run_git("cat-file", "-e", head, cwd=sim).returncode != 0
+        if session_history_is_this_checkout():
+            for head in fragile:
+                assert run_git("cat-file", "-e", head, cwd=REPO_ROOT).returncode == 0
+
+    def test_no_test_or_source_file_names_a_remote_tracking_ref(self) -> None:
+        # The delivered suite must be hermetic — runnable in ANY clone
+        # of the delivered history. The pin above, at the exact head
+        # dbfc891, named a remote-tracking ref: clone layout, not
+        # delivered history (a plain clone of the delivery bundle has
+        # no refs at all, the tracking-ref query exited 128 there and
+        # the suite failed — the coordinator's verification: 1 failed,
+        # 1645 passed, reproduced literally in this round's fresh
+        # clone). This scan fails on dbfc891 — the round-12 file
+        # carried the tracking-ref spelling — and holds after the fix:
+        # no test or source file names one, so the suite is green in
+        # the bundle-only clone too. The needle is fragment-spelled so
+        # this file's own source never carries it.
+        needle = _spell("origin", "/")
+        checked = 0
+        for directory in (REPO_ROOT / "tests", REPO_ROOT / "src"):
+            for path in sorted(directory.rglob("*.py")):
+                assert needle not in path.read_text(encoding="utf-8"), path
+                checked += 1
+        assert checked >= 25  # 27 files this round — the scan is real, not vacuous
 
 
 # ---------------------------------------------------------------------------
