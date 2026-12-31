@@ -1192,6 +1192,26 @@ class TestSelfGateFigureRound11:
         stated = int(match.group(1).replace(",", ""))
         git = shutil.which("git")
         assert git is not None
+        # Round-12 (Claude N1) decoupled this live anti-staleness check
+        # from the squash merge: its anchor (a74ab1d…) is a branch-only
+        # commit, so after the squash merge to main a plain clone has
+        # no such object and the diff itself fails ("bad revision",
+        # exit 128 — reproduced literally in the round-12 suite's
+        # simulated squash-merged clone). The LIVE recomputation runs
+        # exactly where the anchor exists — on the branch (and any
+        # clone of it), the state where the re-measure discipline
+        # applies; in the merged state the figure stays as stated prose
+        # (checked below), never an unresolvable git error.
+        anchored = subprocess.run(  # noqa: S603 — read-only history query, disclosed
+            [git, "cat-file", "-e", "a74ab1df51a7d2dffd663bce993e81765dc6f1f6"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        if anchored.returncode != 0:
+            assert match, "the stated figure remains in the prose"
+            return
         completed = subprocess.run(  # noqa: S603 — read-only history query, disclosed
             [git, "diff", "a74ab1df51a7d2dffd663bce993e81765dc6f1f6", "HEAD", "--", "src", "tests"],
             cwd=REPO_ROOT,

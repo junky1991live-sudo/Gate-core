@@ -722,6 +722,14 @@ class TestDocsHonestyRound8:
     def _read(relative: str) -> str:
         return (REPO_ROOT / relative).read_text(encoding="utf-8")
 
+    #: Round-12 (Claude N1): the session-5 branch head — the marker that
+    #: tells the branch state (the session history is this checkout's
+    #: own history — enforce every reachability claim) from the
+    #: squash-merged state (a squash merge to main leaves NONE of the
+    #: branch commits in a plain clone of main, so the citations are
+    #: historical prose about the PR and the proof cannot run there).
+    _SESSION_BRANCH_HEAD = "9bd1e38469141d5d8feaf2b3b945d5998d16b824"
+
     def test_pr_body_cites_a_reachable_head(self) -> None:
         text = self._read("NOW.md")
         # The PR-BODY section (between its header and the disposition
@@ -741,6 +749,28 @@ class TestDocsHonestyRound8:
             return
         git = shutil.which("git")
         assert git is not None
+        # Round-12 (Claude N1) decoupled this check from the squash
+        # merge: when the session-5 branch head is NOT part of this
+        # checkout's history (a clone of main after the squash merge),
+        # the citations are branch-history prose — the objects never
+        # exist there and the reachability proof cannot run (repro-
+        # duced literally: cat-file and merge-base both exit 128). The
+        # enforcement runs exactly where the history does: on the
+        # branch (and any clone of it), every cited head must exist
+        # AND be an ancestor of HEAD, unchanged from round-8.
+        marker = subprocess.run(  # noqa: S603
+            [git, "cat-file", "-e", self._SESSION_BRANCH_HEAD],
+            cwd=REPO_ROOT,
+            capture_output=True,
+        )
+        if marker.returncode != 0:
+            return
+        on_branch = subprocess.run(  # noqa: S603
+            [git, "merge-base", "--is-ancestor", self._SESSION_BRANCH_HEAD, "HEAD"],
+            cwd=REPO_ROOT,
+        )
+        if on_branch.returncode != 0:
+            return
         for head in heads:
             exists = subprocess.run(  # noqa: S603
                 [git, "cat-file", "-t", head], cwd=REPO_ROOT, capture_output=True

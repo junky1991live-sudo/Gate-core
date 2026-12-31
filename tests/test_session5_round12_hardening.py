@@ -847,7 +847,140 @@ class TestN4ReportLockTimeoutRound12:
         # a poll interval well under it (the acquire is responsive).
         # (getattr: the constants are private to the cli module; the
         # pin reads their values without widening the typed surface.)
-        timeout = getattr(cli, "_REPORT_LOCK_TIMEOUT_SECONDS")
-        poll = getattr(cli, "_REPORT_LOCK_POLL_SECONDS")
+        timeout = cli._REPORT_LOCK_TIMEOUT_SECONDS
+        poll = cli._REPORT_LOCK_POLL_SECONDS
         assert isinstance(timeout, float) and timeout > 0
         assert isinstance(poll, float) and 0 < poll <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# N1. The docs tests survive the squash merge to main
+# ---------------------------------------------------------------------------
+
+
+def _squash_merged_simulation(tmp_path: Path) -> Path:
+    """A clone shaped like main AFTER the session-5 squash merge.
+
+    Two commits only: main's tree (the merge parent), then ONE
+    single-parent commit carrying the branch's current tree — exactly
+    what a GitHub squash merge leaves in a plain clone of main: none
+    of the branch commits exist there, so every head NOW.md cites is
+    an unresolvable object and the byte figure's anchor is a bad
+    revision (the literal breakage the round-12 review named).
+    """
+    import io
+    import tarfile
+
+    sim = tmp_path / "squash-merged-main"
+    sim.mkdir()
+    git = shutil.which("git")
+    assert git is not None
+    main = "a16106c92f403f467d427321809b1a8a07cbde61"
+    for tree, message in ((main, "main"), (SESSION_BRANCH_HEAD, "session-5 squash merge (#8)")):
+        if message != "main":
+            # Clear the worktree (keep .git) so the second tree replaces
+            # the first instead of layering over it.
+            for entry in sim.iterdir():
+                if entry.name == ".git":
+                    continue
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+        archive = subprocess.run(  # noqa: S603 — read-only tree export, disclosed
+            [git, "archive", "--format=tar", tree],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        assert archive.returncode == 0, archive.stderr
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r") as tar:
+            tar.extractall(sim, filter="data")
+        if message == "main":
+            subprocess.run(  # noqa: S603 — scratch repo construction, disclosed
+                [git, "init", "-q"], cwd=str(sim), capture_output=True, check=False
+            )
+        subprocess.run(  # noqa: S603 — scratch repo construction, disclosed
+            [git, "add", "-A"], cwd=str(sim), capture_output=True, check=False
+        )
+        subprocess.run(  # noqa: S603 — scratch repo construction, disclosed
+            [git, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message],
+            cwd=str(sim),
+            capture_output=True,
+            check=False,
+        )
+    count = run_git("rev-list", "--count", "HEAD", cwd=sim)
+    assert count.stdout.strip() == "2", count.stdout  # main + the squash commit
+    return sim
+
+
+class TestN1SquashMergeDecouplingRound12:
+    """N1: the docs tests hold on the branch AND after the squash merge.
+
+    The review named what breaks main when this PR is squash-merged:
+    the reachability proof (the round-8 PR-body test) cites branch-only
+    heads that never exist in a plain clone of main, and the live
+    byte-figure check (the round-11 test) diffs against a branch-only
+    anchor that becomes a bad revision there — reproduced literally
+    below (both git queries exit 128 in the simulated merged clone).
+    The decoupling: both tests now gate their git-dependent half on
+    the session history being THIS checkout's own history (the
+    session-5 branch head present AND ancestral); in the merged state
+    the citations are historical prose and the checks hold as prose
+    assertions, never unresolvable git errors. On the branch — the
+    state the evidence discipline lives in — the enforcement is
+    unchanged and full.
+    """
+
+    def test_the_squash_merged_state_reproduces_the_breakage_pin(self, tmp_path: Path) -> None:
+        sim = _squash_merged_simulation(tmp_path)
+        # The pre-fix breakage, pinned: every cited 40-hex head is an
+        # unresolvable object in a plain clone of main after the
+        # squash merge, and the byte figure's anchor is a bad revision
+        # — the two queries the docs tests make both exit 128 there.
+        cited = "41d52ee9a150df68a813728ebbd938f20f5d5118"
+        assert run_git("cat-file", "-t", cited, cwd=sim).returncode != 0
+        assert (
+            run_git(
+                "diff",
+                "a74ab1df51a7d2dffd663bce993e81765dc6f1f6",
+                "HEAD",
+                "--",
+                "src",
+                "tests",
+                cwd=sim,
+            ).returncode
+            != 0
+        )
+
+    def test_the_decoupling_guard_distinguishes_both_states(self, tmp_path: Path) -> None:
+        sim = _squash_merged_simulation(tmp_path)
+        # The merged state: the session head is absent from the
+        # object store — the guard skips the git-dependent half.
+        assert run_git("cat-file", "-e", SESSION_BRANCH_HEAD, cwd=sim).returncode != 0
+        # The branch state (this checkout): the session head exists
+        # and is ancestral — the guard enforces everything.
+        assert run_git("cat-file", "-e", SESSION_BRANCH_HEAD, cwd=REPO_ROOT).returncode == 0
+        assert (
+            run_git(
+                "merge-base", "--is-ancestor", SESSION_BRANCH_HEAD, "HEAD", cwd=REPO_ROOT
+            ).returncode
+            == 0
+        )
+
+    def test_the_round12_figure_anchor_is_squash_stable_pin(self) -> None:
+        # The round-12 self-gate figure anchors at the merge base with
+        # main (a16106c…) — a commit on MAIN's own history, so it
+        # exists in the branch checkout AND in any clone of main
+        # after the squash merge (the merge keeps main's history; only
+        # the branch commits are dropped). The squash-fragile anchors
+        # are the branch-only ones (a74ab1d…, every cited review
+        # head); this pin holds the round-12 anchor to the stable
+        # kind, so the round-12 figure check stays live-checkable on
+        # both surfaces.
+        anchor = "a16106c92f403f467d427321809b1a8a07cbde61"
+        assert run_git("cat-file", "-e", anchor, cwd=REPO_ROOT).returncode == 0
+        assert run_git("merge-base", "--is-ancestor", anchor, "HEAD", cwd=REPO_ROOT).returncode == 0
+        on_main = run_git("merge-base", "--is-ancestor", anchor, "origin/main", cwd=REPO_ROOT)
+        assert on_main.returncode == 0, "the round-12 figure anchor must sit on main"
