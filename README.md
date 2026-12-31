@@ -15,12 +15,22 @@ blocks it from merging unless the evidence passes.
 M0 is in progress. Sessions 1-4.1 landed; Session 5 (CLI + report) is open in
 PR #8 and not yet merged. The branch carries the contracts, Diff Guard, the
 static analysis adapter, the verdict engine, and the CLI + report, hardened
-by the round-2 through round-11 consolidated cross-model reviews (1596 tests
-at the round-11 final state; every finding-to-fix mapping is a disposition
-table in NOW.md).
+by the round-2 through round-12 consolidated cross-model reviews (the
+round-11 delivery head was 1595-passing until its ci follow-up — the round-12
+L7 correction, replayed literally; every finding-to-fix mapping is a
+disposition table in NOW.md).
 
 Highlights of the review hardening, by round:
 
+- Round 12 — the rebind/del/class-redefinition test-removal evasions
+  fail closed; the dash/HTML-comment gitleaks suppressions are
+  visible; an oversized report target fails closed, never a silent
+  replace (the concurrency proof); a discovery pattern matching no
+  canonical test name narrows; the round-11 success claim and commit
+  structure corrected by literal replay; the bandit claims verified
+  literally and pinned; the docs tests survive the squash merge to
+  main; a same-named method in a different class no longer
+  false-blocks; the report lock times out instead of hanging.
 - Round 11 — a real-git pure rename in a spaced directory parses;
   distinct fingerprint collisions are named, never mislabelled
   duplicates; a refused same-second write still mirrors a BLOCK
@@ -58,7 +68,7 @@ Highlights of the review hardening, by round:
   round-6/7 digest and serialisation hardening (see NOW.md's disposition
   tables for every note).
 
-See NOW.md for the current state and the round-6 through round-11
+See NOW.md for the current state and the round-6 through round-12
 disposition tables, and AGENTS.md for the rules.
 
 ## Honest trust boundaries (documented in code, deferred to M1)

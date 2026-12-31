@@ -5,6 +5,61 @@ All notable changes to Gate are recorded here. The format follows
 session; the project remains at version 0.1.0 during M0 (no releases
 are published yet — the upstream owner decides when to tag).
 
+## [Session 5, round 12] — 2027-01-01 (M0: consolidated review hardening, Claude B1 B2 M1 I2 L7 I7 I8 N1 N2 N3 N4)
+
+The eleventh consolidated review round on Session 5, fixed
+tests-first per item in the review's order (reproduction RED against
+the round-12 review head
+`9bd1e38469141d5d8feaf2b3b945d5998d16b824`, the baseline replayed
+literally there: 1596 tests green, coverage 94.01%; literal RED/GREEN
+counts in NOW.md's round-12 disposition table). Every note the
+coordinator pasted was processed — none deferred, none dropped; M1 and
+N2 were treated as one design requirement with two dispositions.
+
+### Fixed
+
+- Test-removal evasions (B1): a rebind of a collected test name
+  (`= None`, `= stub`, `= lambda: None`), a `del` of the name, and a
+  later `class Test…: pass` redefinition all fail closed with
+  GATE-DG-009; a structured or call right-hand side stays clean (data
+  fixtures and test factories are not rebinds).
+- Dash/HTML-comment gitleaks suppressions (B2): the double-dash
+  comment prefix and the HTML comment opener carrying the allow
+  directive are visible GATE-DG-010 findings with soft events —
+  needs_human, never a silent pass.
+- Oversized report targets (M1+N2): an over-cap (>8 MiB) REGULAR
+  report target is refused at the write point
+  (`_OversizedReportTargetError`, needs_human, exit 2, the cap named,
+  the previous file byte-intact) — never a silent replace, proven
+  under concurrency; a large report itself lands and reloads
+  correctly; any over-cap regular target is refused (fail-closed
+  over-coverage, documented).
+- Discovery-pattern matching (I2): a pytest discovery pattern keeps
+  the standard naming only when the canonical probe actually MATCHES
+  it (fnmatchcase) — an exact name or a constrained glob collecting
+  nothing is a named narrowing, while the standard and widening
+  spellings stay clean; the probes are bound into the stage-config
+  digest.
+- The round-11 success claim (L7), the delivered commit structure
+  (I7) and the bandit claims (I8) corrected or verified by literal
+  replay on every surface, with a new automated bandit pin binding
+  the claim to the suite.
+- Squash-merge fragility (N1): the docs tests (the round-8
+  reachability proof, the round-11 byte figure) gate their
+  git-dependent half on the session history being the checkout's own
+  — on the branch the enforcement is unchanged; after the squash
+  merge to main the checks hold as prose assertions, never
+  unresolvable git errors; the round-12 figure anchors at the merge
+  base with main (squash-stable, live-checkable on both surfaces).
+- Class-scoped shadows (N3): a same-named method added to a DIFFERENT
+  class no longer false-blocks; a same-class redefinition, a
+  module-level shadow and a header-invisible shadow (fail closed)
+  signal exactly as before.
+- Report lock timeout (N4): the exclusive report-directory flock is
+  acquired under a bounded deadline (polling LOCK_NB, 10s default) —
+  a held lock refuses the write (needs_human, the directory and the
+  timeout named) instead of hanging forever.
+
 ## [Session 5, round 11] — 2026-12-31 (M0: consolidated review hardening, Claude L1-L9 + I1-I8)
 
 The tenth consolidated review round on Session 5, fixed tests-first

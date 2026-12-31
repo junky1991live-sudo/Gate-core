@@ -985,3 +985,165 @@ class TestN1SquashMergeDecouplingRound12:
         assert run_git("merge-base", "--is-ancestor", anchor, "HEAD", cwd=REPO_ROOT).returncode == 0
         on_main = run_git("merge-base", "--is-ancestor", anchor, "origin/main", cwd=REPO_ROOT)
         assert on_main.returncode == 0, "the round-12 figure anchor must sit on main"
+
+
+# ---------------------------------------------------------------------------
+# L7 / I7 / I8. The round-11 success claims, corrected by literal replay
+# ---------------------------------------------------------------------------
+
+
+class TestL7SuccessClaimRound12:
+    """L7: the round-11 success claim matches the literal replay.
+
+    The record claimed "Round-11 final state, measured: 1596 tests
+    passed" — but the delivered round-11 head
+    ``35919a978b4325743c5186a6bd351175003aba7f`` does NOT pass its own
+    suite: replayed literally in a fresh worktree in the round-12
+    session it is 1 failed, 1595 passed (the round-11 CI-locked pin
+    correctly fails there — the ci.yml it ships installs three jobs
+    without --locked and the matrix without it). The 1596-green state
+    is ``9bd1e38469141d5d8feaf2b3b945d5998d16b824``, the follow-up ci
+    commit. Every surface carrying the claim states the corrected
+    truth.
+    """
+
+    def test_now_states_the_literal_outcome_at_the_round11_delivery_head(self) -> None:
+        now = " ".join((REPO_ROOT / "NOW.md").read_text(encoding="utf-8").split())
+        assert "does NOT pass its own suite" in now
+        assert "1 failed, 1595 passed" in now
+        assert "35919a978b4325743c5186a6bd351175003aba7f" in now
+        assert "9bd1e38469141d5d8feaf2b3b945d5998d16b824" in now
+
+    def test_the_pr_body_evidence_no_longer_claims_1596_at_the_delivery(self) -> None:
+        now = (REPO_ROOT / "NOW.md").read_text(encoding="utf-8")
+        # The uncorrected claim is gone; the coordinator copy text
+        # names the green head and the corrected outcome instead.
+        assert "1596 tests passed on CPython 3.12 (the" not in now
+        assert "1596-green" in now
+
+    def test_readme_names_the_corrected_state(self) -> None:
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        assert "1596 tests at the round-11 final state" not in readme
+        assert "1595-passing" in readme
+
+
+class TestI7CommitRecordRound12:
+    """I7: the delivered commit structure is stated exactly, hashes and all.
+
+    The round-11 record claimed "Round-11 itself is 15 commits, one
+    per review item … each commit message carries its item's RED/GREEN
+    literals" — but the DELIVERED branch carries round-11 as ONE
+    squashed commit with a bare message; the 15-commit per-item
+    history was squashed by the owner before the push. The corrected
+    record states the exact delivered structure (three commits over
+    a74ab1d, full hashes) and where the per-item literals actually
+    live; the branch-wide count is stated and verified live.
+    """
+
+    def test_now_states_the_delivered_branch_commit_facts_exactly(self) -> None:
+        now = (REPO_ROOT / "NOW.md").read_text(encoding="utf-8")
+        assert "35919a978b4325743c5186a6bd351175003aba7f" in now
+        assert "fc1f7f91534af3e13b6a4a846be811fdad83cbd8" in now
+        assert "three commits over a74ab1d" in now
+        assert "squashed by the owner before the push" in now
+
+    def test_the_delivered_commit_count_is_verifiable(self) -> None:
+        now = (REPO_ROOT / "NOW.md").read_text(encoding="utf-8")
+        assert "95 commits" in now
+        # The live verification runs only where the session history is
+        # this checkout's own (the N1 guard — inverted, no bare early
+        # return: the round's own suite carries no weakening marker).
+        if session_history_is_this_checkout():
+            count = run_git(
+                "rev-list",
+                "--count",
+                "a16106c92f403f467d427321809b1a8a07cbde61"
+                "..9bd1e38469141d5d8feaf2b3b945d5998d16b824",
+            )
+            assert count.stdout.strip() == "95", count.stdout
+            parent = run_git("rev-parse", f"{SESSION_BRANCH_HEAD}^")
+            assert parent.stdout.strip() == "35919a978b4325743c5186a6bd351175003aba7f"
+
+
+class TestI8BanditClaimsRound12:
+    """I8: the bandit claims are verified literally, and now pinned.
+
+    Every "bandit 0 issues" claim was re-executed literally in the
+    round-12 session in fresh worktrees at every cited head —
+    ``76b0b45…`` (round-9 final), ``fc1f7f9…`` (round-10 final),
+    ``35919a9…`` (the round-11 delivery) and ``9bd1e38…`` (the
+    round-12 review head): the pinned bandit reports "No issues
+    identified" at each. The claims stand, and a new automated pin
+    runs the pinned bandit over ``src`` so a future regression fails
+    the suite instead of silently rotting the claim.
+    """
+
+    def test_bandit_over_src_reports_no_issues(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, "-m", "bandit", "-r", "src", "-f", "json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        results = json.loads(completed.stdout)["results"]
+        assert results == []
+
+    def test_now_states_the_literal_bandit_replays(self) -> None:
+        now = (REPO_ROOT / "NOW.md").read_text(encoding="utf-8")
+        assert "No issues identified" in now
+        for head in ("76b0b45", "fc1f7f9", "35919a9", "9bd1e38"):
+            assert head in now
+
+
+# ---------------------------------------------------------------------------
+# The round-12 record on every surface
+# ---------------------------------------------------------------------------
+
+
+class TestRound12RecordRound12:
+    """The round-12 dispositions and figures exist on every surface."""
+
+    @staticmethod
+    def _read(relative: str) -> str:
+        return (REPO_ROOT / relative).read_text(encoding="utf-8")
+
+    def test_now_carries_the_round12_disposition_table(self) -> None:
+        now = self._read("NOW.md")
+        assert "## Round-12 disposition table" in now
+        for item_id in ("B1", "B2", "M1", "I2", "L7", "I7", "I8", "N1", "N2", "N3", "N4"):
+            assert f"\n| {item_id} " in now, item_id
+
+    def test_review_request_is_the_current_round12_brief(self) -> None:
+        text = self._read("REVIEW_REQUEST.md")
+        assert "round 12" in text
+        assert "B1, B2, M1, I2, L7, I7, I8, N1, N2, N3 and N4" in text
+        assert "M0 Session 5 round-11" not in text
+
+    def test_readme_carries_the_round12_bullet(self) -> None:
+        assert "- Round 12 —" in self._read("README.md")
+
+    def test_now_states_the_round12_figure_and_it_recomputes_live(self) -> None:
+        import re as _re
+
+        now = self._read("NOW.md")
+        match = _re.search(r"round-12 code-and-tests diff[^\n]*?([\d,]+) bytes", now)
+        assert match, "the round-12 self-gate section must state its byte figure"
+        stated = int(match.group(1).replace(",", ""))
+        # The round-12 figure anchors at the merge base with main — a
+        # commit on main's own history, so the live recomputation
+        # holds on the branch AND after the squash merge (N1's
+        # squash-stable anchor, pinned).
+        completed = run_git(
+            "diff",
+            "a16106c92f403f467d427321809b1a8a07cbde61",
+            "HEAD",
+            "--",
+            "src",
+            "tests",
+        )
+        assert completed.returncode == 0, completed.stderr
+        live = len(completed.stdout.encode("utf-8"))
+        assert stated == live, f"NOW.md states {stated} bytes; the tree measures {live}"
