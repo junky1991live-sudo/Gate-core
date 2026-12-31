@@ -82,8 +82,10 @@ END: datetime = START + timedelta(minutes=1)
 # Round-12 (Claude B1) added the rebind/del weakening markers and the
 # class-shadow rule (with its definition pattern bound into the
 # payload), so the literal moves with it again.
+# Round-12 (Claude B2) added the dash/HTML-comment gitleaks suppression
+# prefix, so the literal moves with it again.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:2141ccf03f38af22676f8af937934dff8066a999e665a7523c416085f964d06e"
+    "sha256:34e776763a25405361eff794ff27607bc4bd3e4a4df28c18387075bb36d8cc71"
 )
 FILE_CLASSES: set[str] = {
     "policy",

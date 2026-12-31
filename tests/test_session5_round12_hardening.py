@@ -30,6 +30,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from gate_core import cli
 from gate_core.diff_guard import run_diff_guard
 
@@ -300,3 +302,76 @@ class TestB1ClassRedefinitionRound12:
         )
         result = run_diff_guard(added_file("tests/test_new.py", body))
         assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+
+# ---------------------------------------------------------------------------
+# B2. The dash/HTML-comment gitleaks suppressions are visible
+# ---------------------------------------------------------------------------
+
+_DASH_SUPPRESSIONS: tuple[tuple[str, str], ...] = (
+    ("sql-dash-comment", _spell("--", " gitleaks", ":allow")),
+    ("html-comment", _spell("<!--", " gitleaks", ":allow -->")),
+    ("dash-no-space", _spell("--gitleaks", ":allow")),
+)
+
+
+class TestB2DashGitleaksFormsRound12:
+    """B2: gitleaks honours its allow directive through dash comments.
+
+    Round-10 (Claude B2) established that gitleaks matches its allow
+    directive LINE-WISE — the comment marker is not part of its check
+    — and added the ``//`` and ``/*`` prefixes to GATE-DG-010. The
+    round-12 review reproduced the remaining spellings on the same
+    grounds: a SQL/HTML dash prefix (``-- gitleaks:allow``) and the
+    HTML comment form (``<!-- gitleaks:allow -->``) both suppress a
+    secret finding in this repository's own gitleaks CI while Gate's
+    marker table saw nothing — a silent pass where a human decision
+    point is required. The dash prefixes join the suppression table:
+    a visible medium DG-010 finding plus a SOFT event (needs_human,
+    never a hidden pass), exactly like the hash and slash forms.
+    """
+
+    @pytest.mark.parametrize(
+        ("label", "line"),
+        _DASH_SUPPRESSIONS,
+        ids=[scenario[0] for scenario in _DASH_SUPPRESSIONS],
+    )
+    def test_dash_gitleaks_suppressions_are_detected(self, label: str, line: str) -> None:
+        result = run_diff_guard(make_modified_diff("src/app.py", (line,)))
+        suppressed = [f for f in result.findings if f.rule_id == "GATE-DG-010"]
+        assert suppressed, label
+        events = [e for e in result.events if e.kind == "suppression_added"]
+        assert events, label
+        assert all(e.event_class == "soft" for e in events)
+
+    def test_dash_gitleaks_suppression_needs_a_human_verdict(self, tmp_path: Path) -> None:
+        # End-to-end: the dash-comment suppression must never PASS the
+        # gate — the run is needs_human (exit 2), like the hash form.
+        diff = make_modified_diff(
+            "src/app.py", ("key = 'x'  " + _spell("--", " gitleaks", ":allow"),)
+        )
+        code = cli.run_gate(
+            diff_path=write_file(tmp_path, "d.diff", diff),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+        )
+        assert code == 2
+        document = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert document["verdict"]["decision"] == "needs_human"
+
+    def test_hash_and_slash_forms_still_signal_control(self) -> None:
+        # Controls (regression): the round-9 hash form and the round-10
+        # slash forms still fire after the dash prefixes join the table.
+        for line in (
+            _spell("#", " gitleaks", ":allow"),
+            _spell("//", " gitleaks", ":allow"),
+            _spell("/*", " gitleaks", ":allow"),
+        ):
+            result = run_diff_guard(make_modified_diff("src/app.py", (line,)))
+            assert [f for f in result.findings if f.rule_id == "GATE-DG-010"], line
+
+    def test_an_ordinary_dash_comment_stays_clean(self) -> None:
+        # A dash comment that names the tool without carrying the
+        # directive is prose, not a suppression — no false positive.
+        result = run_diff_guard(make_modified_diff("src/app.py", ("-- see the gitleaks workflow",)))
+        assert not [f for f in result.findings if f.rule_id == "GATE-DG-010"]
