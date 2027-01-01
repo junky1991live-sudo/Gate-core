@@ -31,6 +31,14 @@ Highlights of the review hardening, by round:
   literally and pinned; the docs tests survive the squash merge to
   main; a same-named method in a different class no longer
   false-blocks; the report lock times out instead of hanging.
+- Round 13 — the squash proofs anchor at the official merge base
+  (green in a clone of official main after the squash and after a
+  later src change); the test-disabling rebind/del evasions are
+  tiered by visibility — ordinary test code is never false-blocked;
+  the gitleaks allow directive matches anywhere on an added line; an
+  undeterminable class scope needs a human; a refused over-cap write
+  mirrors the verdict; pytest's real prefix-or-glob discovery
+  semantics; skipped checks reported as skipped.
 - Round 11 — a real-git pure rename in a spaced directory parses;
   distinct fingerprint collisions are named, never mislabelled
   duplicates; a refused same-second write still mirrors a BLOCK

@@ -65,6 +65,47 @@ N2 were treated as one design requirement with two dispositions.
   a held lock refuses the write (needs_human, the directory and the
   timeout named) instead of hanging forever.
 
+## [Session 5, round 13] — 2027-01-01 (M0: consolidated review hardening, Claude N1 R1 B2 B1 N3 L3 R2 I2 R3 R4 DOCS)
+
+The Claude round-13 review at the head `5c23131…` (PR #8), every note
+reproduced RED-first and fixed, none deferred (the full disposition
+table with every RED/GREEN literal is in NOW.md):
+
+- Squash proof on the OFFICIAL repository (N1): the round-12 anchors
+  were the fork's own merge commit — an object official main never
+  had; every anchor is now the official merge base `1680004…`, the
+  branch-surface halves are gated, and the byte figures are
+  historical pairings verified between immutable objects. The suite
+  holds in a plain clone of the squash-merged official main (the
+  reproduced 4 failed/1643 is fixed) and after a later src change
+  (the reproduced live-tree figure break is fixed); both surfaces are
+  replayed inside the round-13 suite.
+- Tiered rebind/del detection (R1+B1): a disabling shape blocks
+  exactly when the disabled test's definition is visible in the hunk
+  at the same scope level; otherwise it fails closed as needs_human
+  (medium finding, soft event) — ordinary test-named code (the R1
+  six) is never false-blocked, and all fifteen B1 forms signal. The
+  right-hand side never decides the tier.
+- The gitleaks allow directive matches ANYWHERE on an added line
+  (B2) — after prose, behind any prefix, inside a string — needs_human.
+- Class-scope comparison (N3): every class header resolves the scope
+  (unittest classes not named `Test*` included); an undeterminable
+  scope needs a human rather than blocking; same-class comparisons
+  still block.
+- A refused over-cap report write mirrors the verdict (L3): block
+  exits 1, pass stays needs_human 2, the previous file byte-intact
+  and the stderr says so; the until-moved contract is documented
+  (R3).
+- Pytest's real discovery semantics (R2+I2): python_classes and
+  python_functions are prefix-or-glob (a bare `test_`/`Test` keeps
+  the suite collected — verified against the real pytest);
+  python_files keeps the glob-only rule and `test_nothing.py` still
+  triggers GATE-DG-009 itself on every configuration surface.
+- Skipped checks reported honestly (R4): gitleaks is not executed
+  locally (no binary, no token; it runs in official CI) — stated
+  explicitly, never claimed as passed. The docs sweep replaced the
+  stale brief and corrected every wrong squash claim (DOCS).
+
 ## [Session 5, round 11] — 2026-12-31 (M0: consolidated review hardening, Claude L1-L9 + I1-I8)
 
 The tenth consolidated review round on Session 5, fixed tests-first

@@ -1290,3 +1290,122 @@ class TestR3OverCapUntilMovedRound13:
         assert code == 0
         landed = json.loads(report_path.read_text(encoding="utf-8"))
         assert landed["run_id"] == "2026-12-31T13:00:00Z"
+
+
+# ---------------------------------------------------------------------------
+# R4 + the round-13 record. Skipped checks reported honestly; the docs
+# carry only true current facts.
+# ---------------------------------------------------------------------------
+
+
+class TestR4SkippedChecksHonestyRound13:
+    """R4: checks not executed locally are reported as skipped, never passed.
+
+    The round-12 delivery's CI paragraph grouped gitleaks into "the
+    local equivalents all pass above" although no local gitleaks run
+    happened (no binary in the environment, no token — the content
+    scanner of record runs in official CI via the gitleaks action).
+    The repo's record now states the skip explicitly: which gates ran
+    locally, which did not, and that no local gitleaks result is
+    claimed anywhere.
+    """
+
+    def test_now_states_that_gitleaks_was_not_executed_locally(self) -> None:
+        now = " ".join((REPO_ROOT / "NOW.md").read_text(encoding="utf-8").split())
+        assert "gitleaks" in now
+        assert "not executed locally" in now
+        assert "content scanner of record runs in official CI" in now
+
+    def test_no_surface_claims_the_local_equivalents_all_pass(self) -> None:
+        for relative in ("NOW.md", "README.md", "REVIEW_REQUEST.md"):
+            text = " ".join((REPO_ROOT / relative).read_text(encoding="utf-8").split())
+            assert "local equivalents all pass" not in text, relative
+            assert "local gitleaks pass" not in text.lower(), relative
+
+
+class TestRound13RecordRound13:
+    """The round-13 dispositions, figures and briefs exist on every surface."""
+
+    @staticmethod
+    def _read(relative: str) -> str:
+        return (REPO_ROOT / relative).read_text(encoding="utf-8")
+
+    def test_now_carries_the_round13_disposition_table(self) -> None:
+        now = self._read("NOW.md")
+        assert "## Round-13 disposition table" in now
+        for label in (
+            "N1",
+            "R1",
+            "B2",
+            "B1",
+            "N3",
+            "L3",
+            "R2",
+            "I2",
+            "R3",
+            "R4",
+            "DOCS",
+        ):
+            assert f"\n| {label} " in now, label
+
+    def test_now_states_the_round13_review_head(self) -> None:
+        now = self._read("NOW.md")
+        assert SESSION_BRANCH_HEAD in now, "the round-13 record names its review head"
+
+    def test_review_request_is_the_current_round13_brief(self) -> None:
+        text = self._read("REVIEW_REQUEST.md")
+        assert "round 13" in text
+        assert "5c231319fff2e8e42cda4ad2cc21813ca37600c1" in text
+        assert (
+            "round 12" not in text.replace("round-12", "ROUND12").replace("round 12", "ROUND12")
+            or "M0 Session 5 round-12" not in text
+        )
+
+    def test_readme_carries_the_round13_bullet(self) -> None:
+        assert "- Round 13 —" in self._read("README.md")
+
+    def test_changelog_carries_the_round13_section(self) -> None:
+        changelog = self._read("CHANGELOG.md")
+        assert "round 13" in changelog
+
+    def test_the_stated_round13_suite_size_matches_the_live_collection(self) -> None:
+        import subprocess as _sp
+
+        now = self._read("NOW.md")
+        import re as _re
+
+        match = _re.search(r"round-13 suite collects (\d+) tests", now)
+        assert match, "the round-13 record states its suite size"
+        stated = int(match.group(1))
+        completed = _sp.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "--collect-only",
+                "-q",
+                "tests/test_session5_round13_hardening.py",
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert f"{stated} tests collected" in completed.stdout, completed.stdout[-400:]
+
+    def test_the_round13_figure_is_stated_with_its_measured_head(self) -> None:
+        import re as _re
+
+        now = " ".join(self._read("NOW.md").split())
+        match = _re.search(r"round-13 code-and-tests diff.*?measured at `([0-9a-f]{40})`", now)
+        assert match, "the round-13 self-gate figure must state its measured head"
+        figure = _re.search(r"round-13 code-and-tests diff.*?([\d,]+) bytes", now)
+        assert figure, "the round-13 self-gate figure must state its byte count"
+        measured_head = match.group(1)
+        if run_git("cat-file", "-e", measured_head).returncode == 0:
+            completed = run_git("diff", OFFICIAL_MERGE_BASE, measured_head, "--", "src", "tests")
+            assert completed.returncode == 0, completed.stderr
+            live = len(completed.stdout.encode("utf-8"))
+            stated = int(figure.group(1).replace(",", ""))
+            assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"

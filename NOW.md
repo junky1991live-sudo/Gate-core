@@ -1,13 +1,13 @@
 # NOW.md — current state of Gate
 
-Last updated: 2027-01-01, M0 Session 5 (CLI + report) — round-12
-consolidated review fixes applied (Claude B1, B2, M1, I2, L7, I7, I8,
-N1, N2, N3 and N4, tests-first per item, every disposition in the
-round-12 table below; the round-11 through round-6 tables precede it)
-plus the round-12 follow-up: the coordinator's exact-head
-verification at dbfc891 (the squash-stable pin failed in a plain
-bundle clone) fixed hermetically — the suite now runs green in any
-clone of the delivered history.
+Last updated: 2027-01-01, M0 Session 5 (CLI + report) — round-13
+consolidated review fixes applied (Claude N1, R1, B2, B1, N3, L3, R2,
+I2, R3, R4 and the docs sweep, tests-first per item, every
+disposition in the round-13 table below; the round-12 through round-6
+tables precede it). The round-12 N1 residual is closed: the suite
+and every docs figure now hold in a clone of OFFICIAL main after the
+squash merge and after a later src change — the round-12 anchors were
+the FORK's own merge commit, an object official main never had.
 The round-8 CI citation standard stands: every head cited below is
 reachable from the pushed branch refs, and fresh-clone verification
 remains the bar for any evidence claim.
@@ -1108,18 +1108,115 @@ for fresh-clone verification.
 The agent never writes the upstream PR; this text exists so the
 coordinator can copy it verbatim.
 
+## Round-13 disposition table (every Claude note: N1 R1 B2 B1 N3 L3 R2 I2 R3 R4 DOCS)
+
+The Claude round-13 review ran at the exact head
+`5c231319fff2e8e42cda4ad2cc21813ca37600c1` (PR #8, official CI run
+53047550232 green 5/5, coordinator 1647 passed, coverage 94.04%).
+Every note was reproduced RED-first against that head and fixed;
+none deferred, no scope creep. The baseline replay before any fix:
+1647 passed on CPython 3.12.
+
+| Note | Disposition | Where |
+| --- | --- | --- |
+| N1 the squash merge onto main breaks CI: a plain clone of the squash-merged official main ran 4 failed/1643; keeping the branch refs 2 failed; a merge 1647; a merge plus one src comment 2 failed — the tests and docs were bound to the fork's own merge commit `a16106c…` (wrongly called "on main's own history"; the merge base with official main is `1680004…`) and the byte figures were pinned against the live tree | Both dependencies removed: every simulation and anchor is the OFFICIAL merge base `1680004b7355d5fac283ec935fbdc30e2205da87` (official main's own head — an ancestor of this branch, so present in every clone of the delivered history, and present after the squash); the branch-surface halves are gated on the session head existing in the object store; the round-11/round-12 figures are HISTORICAL pairings (stated with their measured head, verified between the two immutable objects wherever they exist, prose everywhere else — never a live-tree comparison). The round-12 record's wrong claim is corrected on every surface with the correction disclosed. The round-13 suite replays the round-12 N1 tests against a simulated post-squash clone of official main (reproduced: `git archive a16106c…` exits 128 there — "fatal: not a tree object") and against a later-src-change worktree (reproduced: "NOW.md states 1076736 bytes; the tree measures 1077086"), so a regression of either dependency fails the suite on the branch itself. RED: 4 failed, 3 passed. GREEN: 1654 | round-13 suite, round-12 suite (re-pointed), round-11 suite (re-pointed), `b998d7b` |
+| R1 a REGRESSION at the review head: ordinary test code false-blocked — `test_value = 5`, `test_name = None`, `test_user = user`, `test_id = 123`, `test_flag: bool = True`, `del test_file` (all passed at 9bd1e38) — because the round-12 B1 marker spellings blocked every test-named assignment | One tiered detector with B1: block ONLY when the disabled test's definition is VISIBLE in the diff (context or added lines, same scope level); otherwise the ambiguous shape fails closed as needs_human (medium finding + soft event) — never a silent pass, never a false block. All six ordinary shapes verified in both directions: no visible def → needs_human exit 2; a visible def → block exit 1. The right-hand side never decides the tier. RED: 48 failed, 7 passed (with B1). GREEN: 1702 | `diff_guard.py`, round-13 suite, round-12 suite (the data-RHS pin re-pointed with the mandate named) |
+| B2 the gitleaks allow directive still passed in seven spellings — after prose (`// test fixture, gitleaks:allow`), in an HTML opener, behind a semicolon or a percent prefix, or inside a JSON string value | ANY added line containing the directive is a suppression — a visible medium GATE-DG-010 finding plus a soft event, needs_human, regardless of the marker or the string it sits in. Case-sensitive exactly like gitleaks itself; prose naming the tool without the directive stays clean (pinned). RED: 14 failed, 2 passed. GREEN: 1718 | `diff_guard.py`, round-13 suite |
+| B1 fifteen disabling forms still passed silently: the stub `def test_refund(): pass` and `class TestPay: pass` bodies with the original outside the hunk window, `test_refund.__test__ = False`, the `= []` / `= ""` / `= (None)` / `= None` and chained `_ = test_refund = None` rebinds, `import … as test_refund`, `del (test_refund)`, `del helper, test_refund`, `TestPay.test_refund = None`, `del TestPay.test_refund`, `TestPay = None`, `del TestPay` | All fifteen signal through the tiered detector: block where the disabled test (or, for the dotted forms, the class AND the method) is visible in the hunk; needs_human where the original sits outside the window (the diff cannot prove the disabling but must never pass it silently); an added/copied file — its own whole window — is clean only when no definition it could disable is visible in it. Undetectable-by-diff forms (variable aliasing, tuple-unpack partial shapes, runtime-constructed spellings) are the documented limit, disclosed below — no silent-pass claim is made. RED: 48 failed, 7 passed (with R1). GREEN: 1702 | `diff_guard.py`, round-13 suite |
+| N3 a same-named method in a new class passed only when the old header sat inside the three context lines; a unittest class not named `Test*` was blocked even with its header visible | The scope resolver accepts ANY class header (a unittest class not named `Test*` is collected by pytest exactly like a `Test*` class), and the comparison is tiered: both scopes determinable and equal blocks (pinned); either scope undeterminable is needs_human (medium + soft — never the round-12 false block, never a silent pass); determinably different classes stay clean, whatever their names. RED: 4 failed, 1 passed. GREEN: 1723 | `diff_guard.py`, round-13 suite |
+| L3 an over-cap PASS report then a BLOCK run exited 2 while the file still said pass | The refusal mirrors the verdict through `_refused_write_status` (the duplicate-run-id refusal's rule): a refused BLOCK exits 1 — CI never reads "retry" off a blocked change — a refused PASS stays needs_human 2; the stderr states the previous report stays byte-intact. RED: 2 failed (the literal `assert 2 == 1` over a real >8 MiB pass report built by the real CLI). GREEN: 1725 | `cli.py`, round-13 suite |
+| R2 `python_functions = test_` and `python_classes = Test` were flagged as narrowing although pytest collects all | The comparison is per-key with pytest's own semantics (9.2.0, this project's pin): `python_classes`/`python_functions` are PREFIX-OR-GLOB — a value without glob characters is a prefix, so `test_` and `Test` keep the whole suite collected (verified against the real pytest, live); `python_files` keeps the glob-only comparison. True narrowing still signals (pinned). RED: 2 failed, 14 passed. GREEN: 1741 | `diff_guard.py`, round-13 suite |
+| I2 `python_files = test_nothing.py` must trigger DG-009 itself | Pinned on every pytest configuration surface (added and modified — pytest.toml, .pytest.toml, pytest.ini, .pytest.ini, pyproject.toml, tox.ini, setup.cfg), plus the real CLI blocking through its own GATE-DG-009 finding and the real pytest collecting nothing under the exact name. Held through the R2 retune (the glob-only semantics stay for python_files). RED (round-12's residual scope, verified again): the pin is new this round. GREEN: 1741 | `diff_guard.py`, round-13 suite |
+| R3 an existing >8 MiB report blocks later writes to the path until moved — keep fail-closed, state it explicitly | The behaviour stayed fail-closed (the round-12 fix); the operator contract is now stated in README's report section (blocked until the file is moved aside or a different `--report` path is used, whatever the run id and verdict) and pinned: a different-id run is refused with the file byte-intact, and after the move the very same write proceeds. RED: 1 failed (the docs pin — the contract was stated nowhere). GREEN: 1744 | `README.md`, round-13 suite |
+| R4 skipped git checks were shown as passed — the round-12 delivery's CI paragraph grouped gitleaks into a claim that every local equivalent of the CI jobs had passed, although no local gitleaks run happened | The record states the skip explicitly: gitleaks (the content scanner of record) runs in official CI via the gitleaks action — this environment has no gitleaks binary and no token, so gitleaks is not executed locally and no local gitleaks result is claimed anywhere; the same honesty applies to official CI itself (not run from this environment — the coordinator runs it). No surface carries the local-equivalents-passed claim. RED: 1 failed. GREEN: with DOCS below | `NOW.md`, round-13 suite |
+| DOCS the in-repo docs must carry only true current facts; the wrong L9 squash claim (the fork merge commit called "on main's own history") | The wrong squash claim is corrected on every surface (the N1 row above, the self-gate section, the follow-up paragraph, CHANGELOG — each with the correction disclosed, the affirmative claim gone); the round-11 L8 figure row restated as a historical pairing; REVIEW_REQUEST.md replaced by the current round-13 brief; README's round-13 bullet; CHANGELOG's round-13 section; this table. RED: 7 failed, 2 passed (with R4). GREEN: the final count below | `NOW.md`, `REVIEW_REQUEST.md`, `README.md`, `CHANGELOG.md`, round-12 suite (the brief pin re-pointed) |
+
+## Self-gating at the round-13 state
+
+The round-13 suite collects 106 tests (verified live by the
+round-13 record pin). The round-13 code-and-tests diff (measured at
+`6ccc30271e7f190e6c6828aa6b89a031689e17d0` — the round-13 code-final
+head, the commit before this record; this record commit adds tests
+and docs only): 1139905 bytes over the official merge base
+`1680004b7355d5fac283ec935fbdc30e2205da87` — over the 512 KiB Diff
+Guard cap, so the REAL CLI runs over the round-13 changes diff
+instead (`git diff 5c23131… 6ccc302… -- src tests`, 119551 bytes,
+under the cap):
+
+- The REAL CLI (`uv run gate --diff <the changes diff> --stdout`)
+  exits 1 — decision=block, 7 findings (high=4, medium=3), ending
+  with the bound `evidence_digest` line.
+- GATE-DG-009 (high) x3 — the review-mandated pin updates in three
+  existing test files, each named in its commit and re-pointed with
+  the justification in its test body: `tests/test_diff_guard.py` (the
+  digest-literal move — three times this round, the same-commit
+  convention), `tests/test_session5_round11_hardening.py` (the N1
+  re-point of the byte-figure check), `tests/test_session5_round12_hardening.py`
+  (the R1+B1 re-point of the data-RHS pin).
+- GATE-DG-006 (high) x1 — the round-13 suite itself: one new test
+  file over the per-file change budget (the round-11/round-12
+  record's own precedent).
+- GATE-DG-010 (medium) x3 — the disclosed scoped S603 noqa spellings
+  for the git/pytest-spawning checks (1 in `diff_guard.py`, 1 in the
+  round-11 suite, 8 in the round-13 suite).
+- The round-13 suite itself carries NO GATE-DG-009 weakening marker
+  (its rebind/suppression fixtures are fragment-spelled, the standing
+  discipline).
+
+## PR-body evidence for the coordinator (round-13)
+
+The upstream PR body is owned by the coordinator account — the agent
+never edits it. The exact current replacement evidence text:
+
+```text
+M0 Sessions 1-5 + round-2..13 consolidated review hardening on
+feat/session-5-cli-report (fork mememamaly-oss/Gate-core).
+
+Round-13 fixes (Claude N1 R1 B2 B1 N3 L3 R2 I2 R3 R4 DOCS, each
+reproduced RED first at the review head 5c23131 — the baseline
+replayed literally there: 1647 passed): the squash-merge proofs anchor
+at the OFFICIAL merge base 1680004… (the fork's own merge commit never
+sat on official main's history — a plain clone of the squash-merged
+official main ran 4 failed/1643 there; both surfaces now hold, and the
+byte figures are historical pairings that survive any later src
+change); the rebind/del test-disabling evasions are tiered by
+visibility (block when the disabled test is visible in the diff,
+needs_human otherwise — ordinary test-named code is never
+false-blocked); any added line carrying the gitleaks allow directive
+needs a human; an undeterminable class scope needs a human, not a
+block, and every class header resolves the scope whatever its name;
+a refused over-cap write mirrors the verdict; the discovery comparison
+uses pytest's own prefix-or-glob semantics while python_files keeps
+the glob-only rule (test_nothing.py narrows); the over-cap target
+contract is documented; skipped checks (gitleaks) are reported as
+skipped, never as passed.
+
+Evidence (executed locally on the pins in pyproject.toml): the full
+suite on CPython 3.12 and the 3.11 floor (the counts in NOW.md's
+round-13 record); ruff check clean; ruff format --check clean; pyright
+strict 0 errors; bandit "No issues identified"; uv lock --check clean;
+coverage above the enforced 90 threshold (the measured level in the
+record). NOT executed locally: gitleaks (the content scanner of record runs in
+official CI via the gitleaks action; this environment has no binary
+and no token — not executed locally, never claimed) and official CI
+itself (the coordinator runs it) — neither is claimed.
+```
+
 ## Next step
 
-The Session 5 round-12 consolidated review fixes have landed (this
-branch; the round-11 fixes and every earlier round remain below in
-the history), followed by the round-12 follow-up: the coordinator's
-exact-head verification at dbfc891 (1 failed, 1645 passed — the
-squash-stable figure-anchor pin's remote-tracking-ref query failed in
-a plain clone of the delivery bundle) is fixed hermetically, with a
-suite-wide regression scan; the suite now runs green in any clone of
-the delivered history. Round 12 closed every note the coordinator
-pasted — B1, B2, M1, I2, L7, I7, I8, N1, N2, N3 and N4, none
-deferred; the next review of this head starts a new round. The honestly-deferred trust
+The Session 5 round-13 consolidated review fixes have landed (this
+branch; the round-12 fixes and every earlier round remain below in
+the history), closing the round-12 N1 residual the coordinator
+reproduced in a clone of official main after the squash merge: every
+anchor is the official merge base 1680004…, the branch-surface halves
+are gated, and the byte figures are historical pairings — the suite
+and every docs check hold on the branch, in a plain clone of the
+delivery bundle, in a plain clone of the squash-merged OFFICIAL main,
+and after a later src change (all four replayed in the round-13
+suite and in this delivery's verification). Round 13 closed every
+note the coordinator pasted — N1, R1, B2, B1, N3, L3, R2, I2, R3, R4
+and the docs sweep, none deferred; the next review of this head
+starts a new round. The honestly-deferred trust
 gaps
 remain for M1, unchanged: genuine execution attestation (Gate
 executes no tools, so `--require-static` enforces PRESENCE — absence
