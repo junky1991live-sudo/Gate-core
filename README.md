@@ -15,7 +15,7 @@ blocks it from merging unless the evidence passes.
 M0 is in progress. Sessions 1-4.1 landed; Session 5 (CLI + report) is open in
 PR #8 and not yet merged. The branch carries the contracts, Diff Guard, the
 static analysis adapter, the verdict engine, and the CLI + report, hardened
-by the round-2 through round-12 consolidated cross-model reviews (the
+by the round-2 through round-14 consolidated cross-model reviews (the
 round-11 delivery head was 1595-passing until its ci follow-up — the round-12
 L7 correction, replayed literally; every finding-to-fix mapping is a
 disposition table in NOW.md).
