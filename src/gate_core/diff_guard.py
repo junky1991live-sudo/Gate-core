@@ -2131,7 +2131,7 @@ def _first_added_line_number(change: FileChange, patterns: tuple[re.Pattern[str]
     return 1
 
 
-def _value_keeps_standard_naming(value: str, probe: str) -> bool:
+def _value_keeps_standard_naming(value: str, probe: str, *, prefix_semantics: bool = False) -> bool:
     """True when a discovery-pattern value still MATCHES the canonical naming.
 
     Round-11 (Claude I2): ``python_files = ["test_*.py"]`` keeps the
@@ -2149,9 +2149,23 @@ def _value_keeps_standard_naming(value: str, probe: str) -> bool:
     values); the standard and the WIDENING spellings stay clean.
     Fail-closed over-coverage, documented: an odd value whose pattern
     happens to match the probe still fires nothing.
+    Round-13 (Claude R2): pytest (9.2.0, this project's own pin)
+    matches ``python_classes`` and ``python_functions`` values as
+    PREFIX-OR-GLOB — a value without glob characters is a PREFIX, so
+    ``test_`` collects every ``test_*`` function and ``Test`` every
+    ``Test*`` class (the whole suite still runs — the glob-only
+    comparison false-flagged those spellings as narrowing).
+    ``python_files`` really is glob-matched (an exact name matches no
+    file), so it keeps the glob-only comparison above.
     """
     entries = [entry for entry in _CONFIG_VALUE_TOKEN.split(value) if entry]
-    return any(fnmatchcase(probe, entry) for entry in entries)
+    for entry in entries:
+        if prefix_semantics and not any(character in entry for character in "*?["):
+            if probe.startswith(entry):
+                return True
+        elif fnmatchcase(probe, entry):
+            return True
+    return False
 
 
 def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | None:
@@ -2211,12 +2225,12 @@ def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | 
             return ("python_files", "collection_narrowed=python_files", line_number)
         match = _PYTHON_CLASSES_ASSIGNMENT.match(line)
         if match is not None and not _value_keeps_standard_naming(
-            match.group(1), _DISCOVERY_PROBE_CLASS
+            match.group(1), _DISCOVERY_PROBE_CLASS, prefix_semantics=True
         ):
             return ("python_classes", "collection_narrowed=python_classes", line_number)
         match = _PYTHON_FUNCTIONS_ASSIGNMENT.match(line)
         if match is not None and not _value_keeps_standard_naming(
-            match.group(1), _DISCOVERY_PROBE_FUNCTION
+            match.group(1), _DISCOVERY_PROBE_FUNCTION, prefix_semantics=True
         ):
             return ("python_functions", "collection_narrowed=python_functions", line_number)
     return None

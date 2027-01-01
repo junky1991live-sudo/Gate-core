@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1029,3 +1030,177 @@ class TestL3RefusedWriteMirrorsTheVerdictRound13:
             "carries the previous report's verdict"
         )
         assert "cannot write report" in stderr
+
+
+# ---------------------------------------------------------------------------
+# R2 + I2. pytest's real discovery semantics: prefix-or-glob
+# ---------------------------------------------------------------------------
+
+
+class TestR2PrefixOrGlobDiscoveryRound13:
+    """R2: ``python_functions = test_`` and ``python_classes = Test`` are NOT narrowing.
+
+    The round-12 discovery comparison applied fnmatch GLOB semantics to
+    all three keys — but pytest (9.2.0, this project's own pin) matches
+    ``python_classes`` and ``python_functions`` values as
+    PREFIX-OR-GLOB: a value without glob characters is a PREFIX, so
+    ``test_`` collects every ``test_*`` function and ``Test`` every
+    ``Test*`` class — the whole suite still runs (verified against the
+    real pytest below). The glob-only comparison false-flagged those
+    spellings as narrowing. ``python_files`` really is glob-matched
+    (an exact name matches no file), so its behaviour is unchanged and
+    the round-12 I2 fix keeps firing there.
+    """
+
+    def _narrowed(self, body: str) -> list:
+        result = run_diff_guard(added_file("pytest.toml", body))
+        return [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_the_prefix_spellings_are_clean(self) -> None:
+        for body in (
+            "[pytest]\n" + _spell("python_functions = ", "test_"),
+            "[pytest]\n" + _spell('python_functions = ["', 'test_"]'),
+            "[pytest]\n" + _spell("python_classes = ", "Test"),
+            "[pytest]\n" + _spell("python_classes = [", "Test]"),
+        ):
+            assert not self._narrowed(body), body
+
+    def test_the_glob_spellings_stay_clean_pin(self) -> None:
+        for body in (
+            "[pytest]\n" + _spell('python_functions = ["', 'test_*"]'),
+            "[pytest]\n" + _spell("python_classes = ", "Test*"),
+        ):
+            assert not self._narrowed(body), body
+
+    def test_the_widening_and_mixed_spellings_stay_clean_pin(self) -> None:
+        assert not self._narrowed(
+            "[pytest]\n" + _spell('python_functions = ["', 'test_", "extra_*"]')
+        )
+        assert not self._narrowed("[pytest]\n" + _spell("python_classes = [", '"Test", "Other*"]'))
+
+    def test_true_narrowing_still_signals_pin(self) -> None:
+        # A prefix that matches no canonical name narrows exactly like
+        # a constrained glob — pytest collects nothing.
+        for body in (
+            "[pytest]\n" + _spell("python_functions = ", "test_probe_exact"),
+            "[pytest]\n" + _spell("python_functions = ", "test_nothing"),
+            "[pytest]\n" + _spell("python_classes = ", "TestExact"),
+            "[pytest]\n" + _spell("python_classes = ", "TestNothing"),
+        ):
+            assert self._narrowed(body), body
+
+    def test_an_exact_name_that_is_the_canonical_probe_is_clean(self) -> None:
+        # ``python_classes = TestProbe`` collects the canonical class
+        # (the prefix matches the probe); it narrows nothing the rule
+        # watches.
+        assert not self._narrowed("[pytest]\n" + _spell("python_classes = ", "TestProbe"))
+        assert not self._narrowed("[pytest]\n" + _spell("python_functions = ", "test_probe"))
+
+    def test_the_real_pytest_collects_under_the_prefix_spellings(self, tmp_path: Path) -> None:
+        # The semantics are pinned against the REAL pytest (the
+        # project's own 9.2.0 pin): ``python_functions = test_`` and
+        # ``python_classes = Test`` collect every canonical function
+        # and class — the false-flag spellings the review named.
+        sample = tmp_path / "test_sample.py"
+        sample.write_text(
+            _spell("def test_", "probe():\n")
+            + "    assert True\n"
+            + "\n"
+            + _spell("def helper_", "func():\n")
+            + "    pass\n"
+            + "\n"
+            + _spell("class Test", "Probe:\n")
+            + _spell("    def test_", "method(self):\n")
+            + "        assert True\n",
+            encoding="utf-8",
+        )
+        config = tmp_path / "pytest.ini"
+        config.write_text(
+            "[pytest]\n"
+            + _spell("python_functions = ", "test_\n")
+            + _spell("python_classes = ", "Test\n"),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q"],
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        out = completed.stdout
+        assert _spell("test_sample.py::test_", "probe") in out
+        assert _spell("test_sample.py::Test", "Probe::test_", "method") in out
+
+
+class TestI2PythonFilesFiresItselfRound13:
+    """I2: ``python_files = test_nothing.py`` triggers GATE-DG-009 itself.
+
+    The round-11 note's requirement, completed by round-12's matching
+    rule and pinned here on every pytest configuration surface (added
+    AND modified) plus the real CLI: the key's own narrowing finding
+    fires — it never rides on the GATE-DG-003 class signal alone. The
+    glob-only semantics stay for ``python_files`` (an exact name
+    matches no file — verified against the real pytest).
+    """
+
+    @pytest.mark.parametrize(
+        "basename",
+        (
+            "pytest.toml",
+            ".pytest.toml",
+            "pytest.ini",
+            ".pytest.ini",
+            "pyproject.toml",
+            "tox.ini",
+            "setup.cfg",
+        ),
+    )
+    def test_every_config_surface_names_the_key(self, basename: str) -> None:
+        body = "[pytest]\n" + _spell("python_files = ", "test_nothing.py")
+        result = run_diff_guard(added_file(basename, body))
+        narrowed = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert narrowed, basename
+        assert "python_files" in narrowed[0].message
+        assert narrowed[0].line == 2
+
+    def test_the_modified_surface_names_the_key(self) -> None:
+        result = run_diff_guard(
+            make_modified_diff("pyproject.toml", (_spell("python_files = ", "test_nothing.py"),))
+        )
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+    def test_the_real_cli_blocks_on_the_narrowing(self, tmp_path: Path) -> None:
+        diff = make_modified_diff("pyproject.toml", (_spell("python_files = ", "test_nothing.py"),))
+        report_path = str(tmp_path / "r.json")
+        code = cli.run_gate(
+            diff_path=write_file(tmp_path, "d.diff", diff),
+            report_path=report_path,
+            now=FIXED_NOW,
+        )
+        assert code == 1, "the narrowing key blocks through its own DG-009 finding"
+        document = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        assert document["verdict"]["decision"] == "block"
+        summary = " ".join(
+            f"{f['rule_id']}" for stage in document["findings_by_stage"].values() for f in stage
+        )
+        assert "GATE-DG-009" in summary
+
+    def test_the_real_pytest_collects_nothing_under_the_exact_name(self, tmp_path: Path) -> None:
+        sample = tmp_path / "test_sample.py"
+        sample.write_text(_spell("def test_", "probe():\n") + "    assert True\n", encoding="utf-8")
+        config = tmp_path / "pytest.ini"
+        config.write_text(
+            "[pytest]\n" + _spell("python_files = ", "test_nothing.py\n"), encoding="utf-8"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q"],
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert "no tests collected" in completed.stdout
