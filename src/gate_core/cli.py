@@ -1378,7 +1378,10 @@ def run_gate(
     (Claude M1/N2): an over-cap regular target is refused the same
     way — Gate cannot read it, so it cannot prove it is not a
     previously landed report under this run id, and the write is
-    refused (exit 2) with the cap named, the previous file intact.
+    refused with the cap named, the previous file intact. Round-13
+    (Claude L3): both refusals mirror the verdict through
+    ``_refused_write_status`` — a refused BLOCK exits 1 (never a
+    misleading retry signal), a refused PASS stays needs_human (2).
     Raises ``GateArgumentError`` (a ``ValueError``) for malformed ``--static``
     specs, a naive ``now`` or a blank ``repo_root``; it never raises
     ``SystemExit`` and never prints for spec errors itself.
@@ -1586,13 +1589,27 @@ def run_gate(
     except _OversizedReportTargetError as exc:
         # Round-12 (Claude M1/N2): an over-cap regular target cannot be
         # reloaded, so a same-target/same-run rerun cannot be told from
-        # a first write — the write is refused (needs_human, exit 2)
-        # and the previous file stays byte-intact. NEVER a silent
-        # replace: the refusal applies to ANY over-cap regular target,
-        # whatever its content (fail-closed over-coverage, documented
-        # in the error's docstring).
+        # a first write — the write is refused and the previous file
+        # stays byte-intact. NEVER a silent replace: the refusal
+        # applies to ANY over-cap regular target, whatever its content
+        # (fail-closed over-coverage, documented in the error's
+        # docstring).
+        # Round-13 (Claude L3): the refusal is CONSISTENT with the
+        # duplicate-run-id refusal — the exit code mirrors the verdict
+        # the run already rendered and printed: a BLOCK still exits 1
+        # (a CI must never read "retry" off a blocked change — the
+        # on-disk file still carries the PREVIOUS report's verdict,
+        # and the second stderr line says so), while a refused PASS
+        # stays needs_human (2). The pre-fix unconditional exit 2 let
+        # a refused BLOCK over an intact PASS report read as a tool
+        # problem while the file still said pass.
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
-        return 2
+        print(
+            f"gate: the previous report at {report_path} stays byte-intact — "
+            "verify its verdict before acting on this exit code",
+            file=sys.stderr,
+        )
+        return _refused_write_status(verdict.decision)
     except (OSError, ValueError, TypeError) as exc:
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
         return 2

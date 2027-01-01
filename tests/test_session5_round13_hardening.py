@@ -898,3 +898,134 @@ class TestN3UndeterminedScopeRound13:
         ]
         assert blocking, "a same-class redefinition with both headers visible must block"
         assert result.stage_result.outcome == "failed"
+
+
+# ---------------------------------------------------------------------------
+# L3. A refused over-cap write mirrors the verdict (consistent fail-closed)
+# ---------------------------------------------------------------------------
+
+
+class TestL3RefusedWriteMirrorsTheVerdictRound13:
+    """L3: the over-cap refusal keeps one consistent fail-closed state.
+
+    The coordinator's reproduction: a >8 MiB PASS report lands at the
+    target, a later BLOCK run writing to the same target is refused
+    with exit 2 — while the file on disk still says PASS. The
+    inconsistent state is the EXIT CODE: the run rendered and printed
+    BLOCK, but CI read "needs_human" off it, and nothing on the
+    command's surface said what the intact file carries. The refusal
+    is now consistent with the duplicate-run-id refusal (round-11 L3):
+    the exit code mirrors the verdict — BLOCK exits 1, a refused PASS
+    stays 2 — and the stderr states that the previous report stays
+    byte-intact (never a silent replace, never a misleading retry
+    signal).
+    """
+
+    ENTRY_COUNT: int = 6_000
+    MESSAGE_PADDING: int = 1_030
+
+    @classmethod
+    def _low_severity_bandit_evidence(cls) -> dict[str, object]:
+        """~6,000 LOW findings — info severity, so the run PASSES.
+
+        A pass report this size is exactly the reproduced shape: the
+        landed file says pass, and the later refused BLOCK run must
+        not paper over that with a needs_human exit.
+        """
+        entries: list[dict[str, object]] = []
+        for index in range(cls.ENTRY_COUNT):
+            entries.append(
+                {
+                    "test_id": "B105",
+                    "filename": f"src/big/mod_{index % 50:02d}.py",
+                    "line_number": index + 1,
+                    "issue_text": (f"padding sentence number {index} " + "x" * cls.MESSAGE_PADDING),
+                    "issue_severity": "LOW",
+                }
+            )
+        return {
+            "results": entries,
+            "errors": [],
+            "metrics": {
+                "_totals": {
+                    "SEVERITY.UNDEFINED": 0,
+                    "SEVERITY.LOW": len(entries),
+                    "SEVERITY.MEDIUM": 0,
+                    "SEVERITY.HIGH": 0,
+                }
+            },
+        }
+
+    @staticmethod
+    def _blocking_diff() -> str:
+        return (
+            "diff --git a/tests/test_gate.py b/tests/test_gate.py\n"
+            "deleted file mode 100644\n"
+            "index 1111111..0000000\n"
+            "--- a/tests/test_gate.py\n"
+            "+++ /dev/null\n"
+            "@@ -1,2 +0,0 @@\n"
+            "-def test_case():\n"
+            "-    assert calc() == 2\n"
+        )
+
+    def test_an_over_cap_pass_report_then_a_block_run_mirrors_block(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        static = tmp_path / "bandit.json"
+        static.write_text(json.dumps(self._low_severity_bandit_evidence()), encoding="utf-8")
+        clean_diff = write_file(tmp_path, "clean.diff", make_modified_diff("src/a.py", ("y = 2",)))
+        report_path = tmp_path / "big-report.json"
+        landing = cli.run_gate(
+            diff_path=clean_diff,
+            static_paths=(f"bandit={static}",),
+            report_path=str(report_path),
+            now=FIXED_NOW,
+        )
+        assert landing == 0, "the LOW-severity evidence passes and lands a big PASS report"
+        assert report_path.stat().st_size > cli._MAX_REPORT_TARGET_READ_BYTES
+        landed = json.loads(report_path.read_text(encoding="utf-8"))
+        assert landed["verdict"]["decision"] == "pass"
+        before = report_path.read_bytes()
+
+        blocking_diff = write_file(tmp_path, "block.diff", self._blocking_diff())
+        refused = cli.run_gate(
+            diff_path=blocking_diff,
+            report_path=str(report_path),
+            now=FIXED_NOW,
+        )
+        assert refused == 1, (
+            "a refused write must not mask a BLOCK decision — CI must never read "
+            "'retry' off a blocked change (the pre-fix exit 2 was the inconsistency)"
+        )
+        assert report_path.read_bytes() == before, "never a silent replace: the file is byte-intact"
+
+    def test_the_refusal_names_the_intact_previous_report(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        static = tmp_path / "bandit.json"
+        static.write_text(json.dumps(self._low_severity_bandit_evidence()), encoding="utf-8")
+        clean_diff = write_file(tmp_path, "clean.diff", make_modified_diff("src/a.py", ("y = 2",)))
+        report_path = tmp_path / "big-report.json"
+        assert (
+            cli.run_gate(
+                diff_path=clean_diff,
+                static_paths=(f"bandit={static}",),
+                report_path=str(report_path),
+                now=FIXED_NOW,
+            )
+            == 0
+        )
+        blocking_diff = write_file(tmp_path, "block.diff", self._blocking_diff())
+        code = cli.run_gate(
+            diff_path=blocking_diff,
+            report_path=str(report_path),
+            now=FIXED_NOW,
+        )
+        stderr = capsys.readouterr().err
+        assert code == 1
+        assert "byte-intact" in stderr, (
+            "the refusal must say what the on-disk state is — the file still "
+            "carries the previous report's verdict"
+        )
+        assert "cannot write report" in stderr
