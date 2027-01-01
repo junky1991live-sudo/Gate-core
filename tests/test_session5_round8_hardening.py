@@ -743,10 +743,15 @@ class TestDocsHonestyRound8:
         heads = re.findall(r"\b[0-9a-f]{40}\b", text)
         assert heads, "the PR-body evidence must cite an exact 40-hex head"
         if not (REPO_ROOT / ".git").exists():
-            # A checkout without history (an exported tree, a wheel
+            # Round-15 (Claude R4): the stand-down is an explicit SKIP
+            # — a checkout without history (an exported tree, a wheel
             # build) cannot run the reachability proof; the cited
-            # heads must still be exact 40-hex literals.
-            return
+            # heads stay exact 40-hex literals, and the check reports
+            # SKIPPED, never a PASSED that verified nothing.
+            pytest.skip(
+                "this checkout carries no .git directory (an exported tree, a "
+                "wheel build) — the reachability proof stands down"
+            )
         git = shutil.which("git")
         assert git is not None
         # Round-12 (Claude N1) decoupled this check from the squash
@@ -767,16 +772,26 @@ class TestDocsHonestyRound8:
             [git, "merge-base", "--is-ancestor", self._SESSION_BRANCH_HEAD, "HEAD"],
             cwd=REPO_ROOT,
         )
-        if marker.returncode == 0 and on_branch.returncode == 0:
-            for head in heads:
-                exists = subprocess.run(  # noqa: S603
-                    [git, "cat-file", "-t", head], cwd=REPO_ROOT, capture_output=True
-                )
-                assert exists.returncode == 0, f"cited head does not exist: {head}"
-                ancestor = subprocess.run(  # noqa: S603
-                    [git, "merge-base", "--is-ancestor", head, "HEAD"], cwd=REPO_ROOT
-                )
-                assert ancestor.returncode == 0, f"cited head is not reachable from HEAD: {head}"
+        # Round-15 (Claude R4): the stand-down is an explicit SKIP —
+        # after the squash merge the cited heads are branch-history
+        # prose, and the proof reports SKIPPED where it cannot run,
+        # never a PASSED that verified nothing.
+        if marker.returncode != 0 or on_branch.returncode != 0:
+            pytest.skip(
+                "the session-5 branch head is not part of this checkout's "
+                "history (a clone of main after the squash merge) — the "
+                "citations are branch-history prose and the reachability "
+                "proof stands down"
+            )
+        for head in heads:
+            exists = subprocess.run(  # noqa: S603
+                [git, "cat-file", "-t", head], cwd=REPO_ROOT, capture_output=True
+            )
+            assert exists.returncode == 0, f"cited head does not exist: {head}"
+            ancestor = subprocess.run(  # noqa: S603
+                [git, "merge-base", "--is-ancestor", head, "HEAD"], cwd=REPO_ROOT
+            )
+            assert ancestor.returncode == 0, f"cited head is not reachable from HEAD: {head}"
 
     def test_now_md_claims_the_real_python_floor(self) -> None:
         text = self._read("NOW.md")

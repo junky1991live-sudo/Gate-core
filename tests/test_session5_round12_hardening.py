@@ -1371,15 +1371,24 @@ class TestRound12RecordRound12:
         # reproduction — and its anchor was the fork's own merge
         # commit, unresolvable in a clone of official main.
         measured_head = head_match.group(1)
-        if run_git("cat-file", "-e", measured_head).returncode == 0:
-            completed = run_git(
-                "diff",
-                OFFICIAL_MERGE_BASE,
-                measured_head,
-                "--",
-                "src",
-                "tests",
+        # Round-15 (Claude R4): the stand-down is an explicit SKIP —
+        # where the measured head is not a local object (a shallow or
+        # post-squash clone) the pairing is prose here, and the check
+        # reports SKIPPED, never a PASSED that verified nothing.
+        if run_git("cat-file", "-e", measured_head).returncode != 0:
+            pytest.skip(
+                "the measured head is not a local object here (a shallow or "
+                "post-squash clone) — the round-12 byte-figure pairing stands "
+                "down, reported skipped, not verified in this clone"
             )
-            assert completed.returncode == 0, completed.stderr
-            live = len(completed.stdout.encode("utf-8"))
-            assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"
+        completed = run_git(
+            "diff",
+            OFFICIAL_MERGE_BASE,
+            measured_head,
+            "--",
+            "src",
+            "tests",
+        )
+        assert completed.returncode == 0, completed.stderr
+        live = len(completed.stdout.encode("utf-8"))
+        assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"

@@ -1521,11 +1521,22 @@ def _enclosing_scope_at(window: Sequence[tuple[int, str]], index: int, indent: i
         if previous != current - 1:
             return _UNDETERMINED_SCOPE  # a hunk gap: the header may sit inside it
         current = previous
-        class_match = _ANY_CLASS_DEFINITION.match(text)
-        if class_match is None:
+        code = _strip_inline_comment(text)
+        class_match = _ANY_CLASS_DEFINITION.match(code)
+        if class_match is not None:
+            if _leading_indent(code) < indent:
+                return class_match.group(1)
             continue
-        if len(text) - len(text.lstrip(" ")) < indent:
-            return class_match.group(1)
+        # Round-15 (Claude R1): the class scope ENDS at the
+        # unindented def — a module function (any lower-indent
+        # def) after the class opens a scope that is not the
+        # class's. The round-14 walk skipped def headers, so a
+        # local test-named rebind inside that function was
+        # attributed to the class above and hard-blocked against
+        # the same-name method; the walk stops here instead:
+        # no enclosing class.
+        if _ANY_DEF_HEADER.match(code) is not None and _leading_indent(code) < indent:
+            return None
     return _UNDETERMINED_SCOPE
 
 
@@ -1859,7 +1870,7 @@ _DOTTED_ATTRIBUTE_TARGET: re.Pattern[str] = re.compile(
 #: matched ``test_``/``Test`` receivers only and passed those
 #: silently.
 _DOTTED_TEST_SWITCH: re.Pattern[str] = re.compile(
-    r"(?:^|[\s,(\[{=])(?P<receiver>\w+)\s*\.\s*__test__\s*"
+    r"(?:^|[\s,(\[{=])(?P<receiver>\w+(?:\s*\.\s*\w+)*)\s*\.\s*__test__\s*"
     r"(?::[^=\n]+)?\s*=\s*(?:False|0|None|''|\"\")\s*(?:#.*)?$"
 )
 #: The setattr spellings — ``setattr(target, "name", <falsy>)``. An
@@ -1873,19 +1884,50 @@ _SETATTR_TEST_REBIND: re.Pattern[str] = re.compile(
 #: The one-line stub spellings (kept from round-13; the two-line and
 #: docstring-plus-pass forms are detected by the window walker).
 _STUB_TEST_DEFINITION: re.Pattern[str] = re.compile(
-    r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)\s*\([^)\n]*\)\s*:\s*"
+    r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)\s*\("
+    r"(?P<params>(?:[^()\n]|\([^()\n]*\))*)\)\s*"
+    r"(?:->\s*(?P<annotation>[^:\n]+))?\s*:\s*"
     r"(?:pass|\.\.\.)\s*(?:#.*)?$"
 )
+#: Round-15 (Claude B1): the class spelling widens to ANY name with an
+#: optional base list — the candidacy (a test-like name, or a
+#: unittest base) is decided in code; the one-line class RefundTests
+#: (TestCase) form a non-Test* unittest class hides behind was
+#: invisible to the Test-prefix-only pattern.
 _STUB_TEST_CLASS: re.Pattern[str] = re.compile(
-    r"^\s*class\s+(?P<name>Test\w+)\s*[^:\n]*:\s*(?:pass|\.\.\.)\s*(?:#.*)?$"
+    r"^\s*class\s+(?P<name>\w+)\s*(?:\((?P<bases>[^:\n]*)\))?\s*:\s*"
+    r"(?:pass|\.\.\.)\s*(?:#.*)?$"
 )
 #: A def/class header ALONE on its line — the two-line stub opener.
+#: Round-15 (Claude B1): the parameter list may carry one nesting
+#: level of parentheses (a tuple or call default) and the header may
+#: carry the repo-style return annotation (-> None, -> ...) — the
+#: round-14 patterns stopped at the bare close-paren colon and the
+#: annotated repo-style stubs were invisible to them.
 _TEST_DEF_HEADER: re.Pattern[str] = re.compile(
-    r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)\s*\([^)\n]*\)\s*:\s*(?:#.*)?$"
+    r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)\s*\("
+    r"(?P<params>(?:[^()\n]|\([^()\n]*\))*)\)\s*"
+    r"(?:->\s*(?P<annotation>[^:\n]+))?\s*:\s*(?:#.*)?$"
 )
 _ANY_CLASS_HEADER: re.Pattern[str] = re.compile(
-    r"^\s*class\s+(?P<name>\w+)\s*(?:\([^)\n]*\))?\s*:\s*(?:#.*)?$"
+    r"^\s*class\s+(?P<name>\w+)\s*(?:\((?P<bases>[^)\n]*)\))?\s*:\s*(?:#.*)?$"
 )
+#: Round-15 (Claude B1): a def header whose parameter list OPENS but
+#: does not close on its line — the multi-line signature start the
+#: repo's own formatter produces from a long signature; the header
+#: is complete only at the closing line, and the stub-body walker
+#: starts there.
+_DEF_SIGNATURE_OPEN: re.Pattern[str] = re.compile(
+    r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)\s*\((?P<rest>[^)\n]*)$"
+)
+#: The suffix that closes a multi-line signature — an optional
+#: annotation, then the colon (a trailing comment may follow).
+_SIGNATURE_CLOSE_COLON: re.Pattern[str] = re.compile(r"\)\s*(?:->\s*[^:\n]+)?\s*:\s*(?:#.*)?$")
+#: Round-15 (Claude R1): ANY def header — the other stop mark of the
+#: enclosing-class walk. An unindented def after the class ends the
+#: class's scope: what follows it is a module function's local
+#: world, never the class body.
+_ANY_DEF_HEADER: re.Pattern[str] = re.compile(r"^\s*(?:async\s+)?def\s+\w+")
 #: A unittest-style class header — pytest collects a
 #: ``unittest.TestCase`` subclass whatever its name, so the class
 #: itself is a test surface whose rebind, delete or stub redefinition
@@ -2139,6 +2181,35 @@ def _stub_body_statements(window: Sequence[tuple[int, str]], index: int) -> list
     return statements
 
 
+def _def_signature_closer(window: Sequence[tuple[int, str]], index: int) -> int | None:
+    """The position of the line closing the def signature at ``index``.
+
+    Round-15 (Claude B1): the repo-style formatter splits a long
+    signature across lines; the header is complete only at the
+    line where the bracket depth returns to zero, so the
+    two-line stub walker starts there. A hunk gap inside the
+    signature (or the window ending before the close) leaves it
+    unresolvable - None - and the other rules still see the def
+    line itself.
+    """
+    depth = _paren_depth_at_end(window[index][1], 0)
+    if depth == 0:
+        return index
+    position = index + 1
+    while position < len(window):
+        number, text = window[position]
+        if number != window[position - 1][0] + 1:
+            return None  # a hunk gap inside the signature
+        depth = _paren_depth_at_end(text, depth)
+        if depth == 0:
+            closer = _strip_inline_comment(text).rstrip()
+            if _SIGNATURE_CLOSE_COLON.search(closer) is not None:
+                return position
+            return None  # the parens closed but the header is malformed
+        position += 1
+    return None
+
+
 def _statements_form_a_stub(statements: Sequence[str]) -> bool:
     """True when a collected body is exactly [docstring] + pass/ellipsis.
 
@@ -2153,7 +2224,9 @@ def _statements_form_a_stub(statements: Sequence[str]) -> bool:
         return False
     rest = list(statements)
     first = rest[0]
-    if first.startswith(('"""', " ' ' '")):
+    had_docstring = False
+    if first.startswith(('"""', "'''")):
+        had_docstring = True
         quote = first[:3]
         if quote in first[3:]:
             rest = rest[1:]  # a single-line docstring
@@ -2165,7 +2238,15 @@ def _statements_form_a_stub(statements: Sequence[str]) -> bool:
                 rest = rest[1:]  # the closing-quote line
             else:
                 return False  # unterminated docstring in the window
-    return bool(rest) and all(statement in ("pass", "...") for statement in rest)
+    if not rest:
+        # Round-15 (Claude B1): the docstring-only body is a stub -
+        # the real pytest collects the redefinition and runs
+        # NOTHING under it, so the failing original is gone
+        # exactly like the pass/ellipsis spellings. The round-14
+        # boundary (docstring-only stays clean) was the defect's
+        # cover, reversed here.
+        return had_docstring
+    return all(statement in ("pass", "...") for statement in rest)
 
 
 def _import_bound_names(code: str, pending: bool) -> tuple[list[str], bool]:
@@ -2285,17 +2366,26 @@ def _rebinding_evasion_findings(
     whole_file_visible = change.change_type in ("added", "copied")
 
     # The visible definitions and classes, with their class scopes.
+    # Round-15: the unittest headers carry their LINE NUMBERS (a
+    # stub's own header must not prove the stub — the
+    # self-inflation the one-line unittest class stub produced),
+    # and every class header is tracked by name (the
+    # same-name-class-visible checks).
     def_counts: dict[tuple[str, int, str | None], int] = {}
     class_counts: dict[tuple[str, int, str | None], int] = {}
     unittest_class_names: set[str] = set()
-    unittest_header_counts: dict[tuple[str, int], int] = {}
+    unittest_header_numbers: dict[tuple[str, int], set[int]] = {}
+    class_header_numbers: dict[str, set[int]] = {}
     for position, (_number, text) in enumerate(window):
         header = _UNITTEST_CLASS_HEADER.match(_strip_inline_comment(text))
         if header is not None and _UNITTEST_BASE_MARKER.search(header.group("bases")):
             name = header.group("name")
             unittest_class_names.add(name)
             key = (name, _leading_indent(text))
-            unittest_header_counts[key] = unittest_header_counts.get(key, 0) + 1
+            unittest_header_numbers.setdefault(key, set()).add(_number)
+        any_class = _ANY_CLASS_DEFINITION.match(_strip_inline_comment(text))
+        if any_class is not None:
+            class_header_numbers.setdefault(any_class.group(1), set()).add(_number)
         match = _TEST_FUNCTION_DEFINITION.match(text)
         if match is not None:
             indent = _leading_indent(text)
@@ -2326,6 +2416,55 @@ def _rebinding_evasion_findings(
             method_scopes.add((name, scope))
 
     # The import pre-pass (multiline-aware) and the paren-depth map.
+
+    def _class_name_in_diff(name: str) -> bool:
+        """A visible class with this name, whatever its spelling."""
+        return name in unittest_class_names or name in class_header_numbers
+
+    def _same_name_class_visible_elsewhere(name: str, number: int) -> bool:
+        """A class header with this name in the window other than ``number``."""
+        for (cls_name, _indent), lines in unittest_header_numbers.items():
+            if cls_name == name and any(line != number for line in lines):
+                return True
+        return any(line != number for line in class_header_numbers.get(name, ()))
+
+    def _import_candidate(name: str) -> bool:
+        """Round-15 (Claude IMPORTS): an imported ``Test*``-prefixed name
+        is class-shaped - the frameworks use the same spellings
+        (``TestCase``, ``TestClient``), so an import alone proves
+        nothing; it signals only when the same-name class is in
+        the diff. The ``test_``-prefixed function names and the
+        test-like suffix names keep the round-14 tier.
+        """
+        if not _candidate_evasion_name(name, unittest_class_names):
+            return False
+        if name.startswith("Test"):
+            return _class_name_in_diff(name)
+        return True
+
+    def _consider_class_stub(name: str, bases: str, number: int, indent: int) -> None:
+        """The class-stub candidacy decision (round-15).
+
+        A unittest base or a test-like name is a test surface; a
+        class whose bases are explicit and NOT unittest-like (an
+        Exception) is an ordinary class definition - it signals
+        only as a redefinition of a same-name class visible
+        elsewhere in the diff (round-15, Claude IMPORTS: the
+        one-line Exception-based class stub was a false
+        needs_human warning).
+        """
+        unittest_base = _UNITTEST_BASE_MARKER.search(bases) is not None
+        has_explicit_bases = bool(bases.strip())
+        if not unittest_base and not _testlike_receiver(name):
+            return
+        if (
+            has_explicit_bases
+            and not unittest_base
+            and not _same_name_class_visible_elsewhere(name, number)
+        ):
+            return  # an ordinary class definition, not a test surface
+        stub_candidates.append(("stub_class", name, number, indent))
+
     import_candidates: list[tuple[int, str]] = []
     depth_before: dict[int, int] = {}
     depth = 0
@@ -2339,19 +2478,20 @@ def _rebinding_evasion_findings(
         if not pending_import:
             names, opened = _import_bound_names(code, False)
             for name in names:
-                if _candidate_evasion_name(name, unittest_class_names):
+                if _import_candidate(name):
                     import_candidates.append((number, name))
             pending_import = opened
         else:
             names, still = _import_bound_names(code, True)
             for name in names:
-                if _candidate_evasion_name(name, unittest_class_names):
+                if _import_candidate(name):
                     import_candidates.append((number, name))
             pending_import = still
         depth = _paren_depth_at_end(code, depth)
 
     # The stub pre-pass: two-line stub defs/classes over the window.
     stub_candidates: list[tuple[str, str, int, int]] = []
+
     for position, (number, text) in enumerate(window):
         if number not in added_numbers:
             continue
@@ -2364,8 +2504,11 @@ def _rebinding_evasion_findings(
             continue
         one_line_class = _STUB_TEST_CLASS.match(code)
         if one_line_class is not None:
-            stub_candidates.append(
-                ("stub_class", one_line_class.group("name"), number, _leading_indent(code))
+            _consider_class_stub(
+                one_line_class.group("name"),
+                one_line_class.group("bases") or "",
+                number,
+                _leading_indent(code),
             )
             continue
         def_header = _TEST_DEF_HEADER.match(code)
@@ -2375,13 +2518,29 @@ def _rebinding_evasion_findings(
                     ("stub_def", def_header.group("name"), number, _leading_indent(code))
                 )
             continue
-        class_header = _ANY_CLASS_HEADER.match(code)
-        if class_header is not None:
-            name = class_header.group("name")
-            if _testlike_receiver(name) and _statements_form_a_stub(
-                _stub_body_statements(window, position)
+        def_open = _DEF_SIGNATURE_OPEN.match(code)
+        if def_open is not None:
+            # Round-15 (Claude B1): the multi-line signature — the
+            # header completes at the closing line, and the stub
+            # walker reads the body from there.
+            closer = _def_signature_closer(window, position)
+            if closer is not None and _statements_form_a_stub(
+                _stub_body_statements(window, closer)
             ):
-                stub_candidates.append(("stub_class", name, number, _leading_indent(code)))
+                stub_candidates.append(
+                    ("stub_def", def_open.group("name"), number, _leading_indent(code))
+                )
+            continue
+        class_header = _ANY_CLASS_HEADER.match(code)
+        if class_header is not None and _statements_form_a_stub(
+            _stub_body_statements(window, position)
+        ):
+            _consider_class_stub(
+                class_header.group("name"),
+                class_header.group("bases") or "",
+                number,
+                _leading_indent(code),
+            )
 
     pairs: list[tuple[Finding, IntegrityEvent]] = []
     seen_fingerprints: set[str] = set()
@@ -2450,13 +2609,17 @@ def _rebinding_evasion_findings(
         receiver: str | None,
         indent: int,
         scope: str | None,
+        number: int = 0,
     ) -> bool:
         if scope == _UNDETERMINED_SCOPE:
             return False
-        if kind in ("dotted", "dotted_del", "setattr_rebind"):
+        if kind in ("dotted", "dotted_del", "setattr_rebind", "chain_switch"):
             # The class must be visible AND the method with it: a
             # (name, class) pair in method_scopes implies the class
             # header was in the window (the scope came from it).
+            # Round-15 (Claude B1): the Class.method __test__ switch
+            # is the same shape — provable exactly when the class
+            # and its method are both in the window.
             return receiver is not None and (name, receiver) in method_scopes
         if kind == "switch":
             if def_counts.get((name, indent, scope), 0) > 0:
@@ -2466,7 +2629,11 @@ def _rebinding_evasion_findings(
             return def_counts.get((name, indent, scope), 0) > 1
         if kind == "stub_class":
             if name in unittest_class_names:
-                return unittest_header_counts.get((name, indent), 0) >= 1
+                # Round-15: a header on ANOTHER line — the stub's
+                # own unittest header must not prove the stub.
+                return any(
+                    line != number for line in unittest_header_numbers.get((name, indent), ())
+                )
             return class_counts.get((name, indent, scope), 0) > 1
         if kind == "import":
             if def_counts.get((name, indent, scope), 0) > 0:
@@ -2513,8 +2680,21 @@ def _rebinding_evasion_findings(
         if dotted_rebind is not None and _testlike_receiver(dotted_rebind.group("cls")):
             candidates.append(("dotted", dotted_rebind.group("attr"), dotted_rebind.group("cls")))
         switch = _DOTTED_TEST_SWITCH.search(code)
-        if switch is not None and _testlike_receiver(switch.group("receiver")):
-            candidates.append(("switch", switch.group("receiver"), None))
+        if switch is not None:
+            parts = [part.strip() for part in switch.group("receiver").split(".")]
+            if any(_testlike_receiver(part) for part in parts):
+                # Round-15 (Claude B1): the receiver may be the
+                # Class.method chain — setting the switch on the
+                # class's method disables that one method. Two
+                # components carry (method, class); longer chains
+                # and single test-like receivers keep the switch
+                # spelling.
+                if len(parts) == 1:
+                    candidates.append(("switch", parts[0], None))
+                elif len(parts) == 2:
+                    candidates.append(("chain_switch", parts[1], parts[0]))
+                else:
+                    candidates.append(("switch", switch.group("receiver"), None))
         setattr_match = _SETATTR_TEST_REBIND.search(code)
         if setattr_match is not None:
             target_name = setattr_match.group("name")
@@ -2530,7 +2710,7 @@ def _rebinding_evasion_findings(
                 name,
                 number,
                 text,
-                _provable(kind, name, receiver, indent, scope),
+                _provable(kind, name, receiver, indent, scope, number),
             )
 
     for number, name in import_candidates:
@@ -2543,7 +2723,7 @@ def _rebinding_evasion_findings(
         code = _strip_inline_comment(text)
         indent = _leading_indent(code)
         scope = _enclosing_scope_at(window, position, indent)
-        _emit("import", name, number, text, _provable("import", name, None, indent, scope))
+        _emit("import", name, number, text, _provable("import", name, None, indent, scope, number))
 
     for kind, name, number, indent in stub_candidates:
         position = position_by_number.get(number)
@@ -2551,7 +2731,7 @@ def _rebinding_evasion_findings(
             continue
         scope = _enclosing_scope_at(window, position, indent)
         text = window[position][1]
-        _emit(kind, name, number, text, _provable(kind, name, None, indent, scope))
+        _emit(kind, name, number, text, _provable(kind, name, None, indent, scope, number))
 
     return pairs
 
