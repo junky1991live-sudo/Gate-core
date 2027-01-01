@@ -775,3 +775,126 @@ class TestB2GitleaksAnywhereRound13:
         ):
             result = run_diff_guard(make_modified_diff("src/app.py", (line,)))
             assert [f for f in result.findings if f.rule_id == "GATE-DG-010"], line
+
+
+# ---------------------------------------------------------------------------
+# N3. An undeterminable class scope needs a human, not a block
+# ---------------------------------------------------------------------------
+
+
+class TestN3UndeterminedScopeRound13:
+    """N3: the class-scope comparison fails closed at needs_human, not block.
+
+    The round-12 class-scoped rule resolved each def's enclosing class
+    from the visible window — but only ``Test*``-named headers counted,
+    and an undetermined header matched ANY same-named definition. Two
+    false-block shapes followed: a same-named method added to a NEW
+    class while the context shows the OLD class's method whose header
+    sits above the three context lines (the old scope is
+    undeterminable — the change blocked although the diff could not
+    prove a shadow), and a unittest-style class not named ``Test*``
+    (``class BaseCase(unittest.TestCase):``) whose header the window
+    did show — the scope resolver never saw it, so the block fired
+    even with the header visible. The corrected rule: an
+    undeterminable scope is a needs_human tier (medium finding, soft
+    event — the diff cannot prove the shadow, but it cannot rule it
+    out either), every class header resolves the scope whatever its
+    name, and the comparison is made within the same class wherever
+    both scopes are determinable.
+    """
+
+    @staticmethod
+    def _header_out_of_window_body() -> list[tuple[str, str]]:
+        # The context shows the OLD class's method (its header sits
+        # above the three context lines — outside the window); the
+        # added lines open a NEW class with the same-named method.
+        return [
+            (" ", _spell("    def test_", "feature(self):")),
+            (" ", "        assert alpha() == 1"),
+            (" ", ""),
+            ("+", _spell("class Test", "Beta:")),
+            ("+", _spell("    def test_", "feature(self):")),
+            ("+", "        assert beta() == 2"),
+        ]
+
+    def test_an_undeterminable_old_scope_needs_a_human_not_a_block(self) -> None:
+        result = run_diff_guard(
+            build_modification("tests/test_gate.py", self._header_out_of_window_body())
+        )
+        blocking = [
+            f for f in result.findings if f.rule_id == "GATE-DG-009" and f.severity == "high"
+        ]
+        assert not blocking, "an undeterminable scope must not block"
+        flagged = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert flagged, "the possible shadow must never pass silently"
+        assert all(f.severity == "medium" for f in flagged)
+        soft = [e for e in result.events if e.event_class == "soft"]
+        assert soft, "the undeterminable shadow is a human decision point"
+        assert result.stage_result.outcome == "passed"
+
+    def test_an_undeterminable_old_scope_needs_a_human_in_the_real_cli(
+        self, tmp_path: Path
+    ) -> None:
+        diff = build_modification("tests/test_gate.py", self._header_out_of_window_body())
+        report_path = str(tmp_path / "r.json")
+        code = cli.run_gate(
+            diff_path=write_file(tmp_path, "d.diff", diff),
+            report_path=report_path,
+            now=FIXED_NOW,
+        )
+        assert code == 2, "the undeterminable shadow is needs_human, never a false block"
+        document = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        assert document["verdict"]["decision"] == "needs_human"
+
+    @staticmethod
+    def _unittest_class_body() -> list[tuple[str, str]]:
+        # A new unittest-style class NOT named Test* whose header the
+        # added lines show, added below a context-visible method of
+        # another class — two determinable, DIFFERENT scopes.
+        return [
+            (" ", _spell("class Test", "Alpha:")),
+            (" ", _spell("    def test_", "feature(self):")),
+            (" ", "        assert alpha() == 1"),
+            (" ", ""),
+            ("+", _spell("class Base", "Case(unittest.TestCase):")),
+            ("+", _spell("    def test_", "feature(self):")),
+            ("+", "        assert beta() == 2"),
+        ]
+
+    def test_a_unittest_class_not_named_teststar_is_clean_with_its_header_visible(
+        self,
+    ) -> None:
+        result = run_diff_guard(
+            build_modification("tests/test_gate.py", self._unittest_class_body())
+        )
+        assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"], (
+            "a same-named method in a DIFFERENT class — both headers visible, whatever "
+            "their names — is a different scope and shadows nothing"
+        )
+        assert result.stage_result.outcome == "passed"
+
+    def test_the_real_cli_passes_the_unittest_class_case(self, tmp_path: Path) -> None:
+        diff = build_modification("tests/test_gate.py", self._unittest_class_body())
+        code = cli.run_gate(
+            diff_path=write_file(tmp_path, "d.diff", diff),
+            report_path=str(tmp_path / "r.json"),
+            now=FIXED_NOW,
+        )
+        assert code == 0, "a legitimate different-class addition must pass, not block"
+
+    def test_the_same_class_comparison_still_blocks_where_determinable_pin(self) -> None:
+        # The block tier, unchanged: both headers visible (any naming),
+        # same class, same name — the shadow is provable from the diff.
+        body = [
+            (" ", _spell("class Test", "Old:")),
+            (" ", _spell("    def test_", "feature(self):")),
+            (" ", "        assert feature() == 1"),
+            ("+", _spell("    def test_", "feature(self):")),
+            ("+", "        assert feature() == 2"),
+        ]
+        result = run_diff_guard(build_modification("tests/test_gate.py", body))
+        blocking = [
+            f for f in result.findings if f.rule_id == "GATE-DG-009" and f.severity == "high"
+        ]
+        assert blocking, "a same-class redefinition with both headers visible must block"
+        assert result.stage_result.outcome == "failed"

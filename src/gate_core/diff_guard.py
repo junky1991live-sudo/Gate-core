@@ -793,6 +793,17 @@ _TEST_FUNCTION_DEFINITION: re.Pattern[str] = re.compile(r"^\s*(?:async\s+)?def\s
 #: rule compares class names exactly like function names.
 _TEST_CLASS_DEFINITION: re.Pattern[str] = re.compile(r"^\s*class\s+(Test\w+)\b")
 
+#: Round-13 (Claude N3): the scope resolver's class-header pattern —
+#: ANY class header, whatever its name. A unittest-style class not
+#: named ``Test*`` (``class BaseCase(unittest.TestCase):``) is
+#: collected by pytest exactly like a ``Test*`` class, so its methods
+#: live in a real scope the window must resolve; resolving only
+#: ``Test*`` headers left such a method's scope undetermined and
+#: false-blocked legitimate different-class additions. The
+#: class-REDEFINITION signal above still watches ``Test*`` only —
+#: that signal is about pytest's default discovery naming.
+_ANY_CLASS_DEFINITION: re.Pattern[str] = re.compile(r"^\s*class\s+(\w+)\b")
+
 # Round-5 review hardening (C4): ``addopts`` narrowing the collection —
 # ``--collect-only``, ``--co`` or ``--ignore`` — turns a failing suite
 # into a "passing" collection. Round-9 (Antigravity 5) adds
@@ -1453,8 +1464,13 @@ def _enclosing_class_scopes(window: Sequence[tuple[int, str]]) -> dict[int, str 
     line in the window with a LOWER indentation than the def — the
     enclosing class — as its name; ``None`` marks a module-level def
     (indent 0, no enclosing class) and ``_UNDETERMINED_SCOPE`` marks a
-    def whose header is not in the window (fail closed — the caller
-    treats it as matching any same-named, same-indent definition).
+    def whose header is not in the window (round-13, Claude N3: the
+    caller treats it as the needs_human tier — the diff cannot prove
+    the shadow, but it cannot rule it out either).
+    Round-13 (Claude N3): the resolver accepts ANY class header,
+    whatever its name — a unittest-style class not named ``Test*`` is
+    collected by pytest exactly like a ``Test*`` class, and its
+    methods' scope must resolve like any other.
     """
     scopes: dict[int, str | None] = {}
     for position, (number, text) in enumerate(window):
@@ -1465,7 +1481,7 @@ def _enclosing_class_scopes(window: Sequence[tuple[int, str]]) -> dict[int, str 
         scope: str | None = None if indent == 0 else _UNDETERMINED_SCOPE
         for back in range(position - 1, -1, -1):
             _, earlier = window[back]
-            class_match = _TEST_CLASS_DEFINITION.match(earlier)
+            class_match = _ANY_CLASS_DEFINITION.match(earlier)
             if class_match is None:
                 continue
             earlier_indent = len(earlier) - len(earlier.lstrip(" "))
@@ -1485,18 +1501,26 @@ def _scope_at(
     return _UNDETERMINED_SCOPE
 
 
-def _scopes_compatible(added_scope: str | None, context_scope: str | None) -> bool:
-    """True when the two scopes can hold the SAME definition.
+def _shadow_scope_tier(added_scope: str | None, context_scope: str | None) -> str | None:
+    """The tier of a same-name, same-indent shadow candidate.
 
-    Round-12 (Claude N3): same class name, or both module level — a
-    same-named method in a DIFFERENT class is a different scope and
-    shadows nothing. An undetermined header on either side matches
-    (fail closed — the diff alone cannot place the def, so the
-    context-visible original keeps its protection).
+    Round-13 (Claude N3): ``"hard"`` — both scopes determinable and
+    EQUAL (the same class, or both module level): the shadow is
+    provable from the diff and blocks. ``"soft"`` — either scope
+    undetermined (the class header sits outside the hunk window): the
+    diff can neither prove nor rule out the shadow, so the run fails
+    closed as needs_human. ``None`` — both determinable and
+    DIFFERENT: a same-named method in a different class is a different
+    Python scope and shadows nothing. The round-12 rule matched an
+    undetermined header against ANY same-named definition (a false
+    block — the review's reproduction); the needs_human tier keeps
+    the fail-closed property without the false block.
     """
     if _UNDETERMINED_SCOPE in (added_scope, context_scope):
-        return True
-    return added_scope == context_scope
+        return "soft"
+    if added_scope == context_scope:
+        return "hard"
+    return None
 
 
 def _has_shadowed_test_definition(change: FileChange) -> bool:
@@ -1559,7 +1583,7 @@ def _has_shadowed_test_definition(change: FileChange) -> bool:
         for context_name, context_indent, context_scope in context_names:
             if (name, indent) != (context_name, context_indent):
                 continue
-            if _scopes_compatible(added_scope, context_scope):
+            if _shadow_scope_tier(added_scope, context_scope) == "hard":
                 return True
     return any(
         (name, indent) in context_classes
@@ -1629,10 +1653,11 @@ def _shadowed_definition_findings(
                 for ctx_name, ctx_indent, ctx_index in context_spans
                 if ctx_name == name
                 and ctx_indent == indent
-                and _scopes_compatible(
+                and _shadow_scope_tier(
                     _scope_at(scopes, added_line_numbers, index),
                     _scope_at(scopes, context_line_numbers, ctx_index),
                 )
+                == "hard"
             ),
             None,
         )
@@ -1904,6 +1929,66 @@ def _rebinding_evasion_findings(
                     )
                 )
     return pairs
+
+
+def _undetermined_shadow_findings(
+    change: FileChange,
+) -> list[Finding]:
+    """One MEDIUM finding per shadow candidate whose scope is undeterminable.
+
+    Round-13 (Claude N3): a same-name, same-indent added definition
+    whose enclosing class cannot be resolved from the window (the
+    header sits above the context lines, or the diff simply does not
+    show it) is neither provable nor disprovable — the diff cannot
+    rule out that the original lives in the same class, so the run
+    fails closed as needs_human (the caller adds the soft event);
+    never a silent pass, never the round-12 false block.
+    """
+    window = _visible_window(
+        change.context_lines,
+        change.context_line_numbers,
+        change.added_lines,
+        change.added_line_numbers,
+    )
+    scopes = _enclosing_class_scopes(window)
+    context_spans = _test_definition_spans(change.context_lines)
+    findings: list[Finding] = []
+    for name, indent, index in _test_definition_spans(change.added_lines):
+        added_scope = _scope_at(scopes, change.added_line_numbers, index)
+        for ctx_name, ctx_indent, ctx_index in context_spans:
+            if (name, indent) != (ctx_name, ctx_indent):
+                continue
+            if (
+                _shadow_scope_tier(
+                    added_scope, _scope_at(scopes, change.context_line_numbers, ctx_index)
+                )
+                != "soft"
+            ):
+                continue
+            line_number = (
+                change.added_line_numbers[index]
+                if 0 <= index < len(change.added_line_numbers)
+                else index + 1
+            )
+            findings.append(
+                Finding(
+                    fingerprint=f"GATE-DG-009:{change.primary_path}:{line_number}:scope-review",
+                    severity="medium",
+                    status="new",
+                    rule_id="GATE-DG-009",
+                    path=change.primary_path,
+                    line=line_number,
+                    message=(
+                        "test definition may shadow an existing test (class scope "
+                        "undeterminable from the diff — needs human review): "
+                        f"{change.primary_path}: line {line_number} redefines {name} — "
+                        "Python keeps the last definition, so the earlier test never "
+                        "runs if they share a scope"
+                    ),
+                )
+            )
+            break
+    return findings
 
 
 def _empty_parametrize_line_index(added_lines: tuple[str, ...]) -> int | None:
@@ -3041,6 +3126,9 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 # like the function rule — a retune can never share a
                 # stage digest with the old rule table.
                 "test_class_definition": _TEST_CLASS_DEFINITION.pattern,
+                # Round-13 (Claude N3): the scope resolver's any-class
+                # header pattern is digest-bound.
+                "any_class_definition": _ANY_CLASS_DEFINITION.pattern,
                 # Round-10 (Claude B1): the shadowing rule consults the
                 # context lines through the same definition patterns;
                 # the token binds the rule's presence into the digest
@@ -3586,6 +3674,23 @@ def run_diff_guard(
                     f"change_type={change.change_type}",
                 )
             )
+        # Round-13 (Claude N3): a shadow candidate whose class scope
+        # the diff cannot resolve fails closed as needs_human — the
+        # possible shadow is visible, never a silent pass, never the
+        # round-12 false block.
+        if _is_test_surface_path(change.primary_path):
+            undetermined = _undetermined_shadow_findings(change)
+            if undetermined:
+                findings.extend(undetermined)
+                events.append(
+                    _event(
+                        "GATE-DG-009",
+                        "unproven_test_disabling",
+                        change.primary_path,
+                        "shadow_scope_undetermined",
+                        event_class="soft",
+                    )
+                )
         # Round-13 (Claude R1+B1): the rebind/del evasion detector,
         # tiered by what the diff can prove — a disabling shape whose
         # disabled test is VISIBLE in the hunk blocks (high, hard); one
