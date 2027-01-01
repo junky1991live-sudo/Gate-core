@@ -325,10 +325,12 @@ claim.
   post-read TOCTOU between the gate and the caller's own use of the
   same paths remains M1-deferred (the gate cannot hold descriptors
   for the caller).
-- Tests: 1878 tests across contracts, Diff Guard, static analysis,
+- Tests: 1966 tests across contracts, Diff Guard, static analysis,
   verdict, report, CLI, the format gate and the documentation-honesty
-  pins (the count is re-measured per round and verified against the
-  live collection by the round-14 docs pin) — each session's tests
+  pins (the count is re-measured per round and stated as the round's
+  record — the round-14 live-collection pin was removed in round 15:
+  a later PR adding or removing a test must stay green, proven by the
+  simulated-merge pin in the round-15 suite) — each session's tests
   written before its implementation
   (red -> green), including the 42 tests of the Session 5
   consolidated review round, the 56 tests of the Session 5 round-2
@@ -1228,6 +1230,97 @@ record). NOT executed locally: gitleaks (the content scanner of
 record runs in official CI via the gitleaks action; this environment
 has no binary and no token — not executed locally, never claimed) and
 official CI itself (the coordinator runs it) — neither is claimed.
+```
+
+## Round-15 disposition table (every Claude note: NEW B1 IMPORTS R1 DOCS R4)
+
+Review head `ca5a398f4bbda195144560b2688515f4d5bba6e6` (tree a49f7c6,
+official CI run 53153537309
+green, coordinator+Claude 1877 passed 1 skipped on both Pythons; Claude
+executed the suite, FAIL; DeepSeek PASS with a Low stale PR body). RED at
+the head: the round-15 suite — 87 tests — failed 66 / passed 21 (every
+class literal below), plus the in-commit reversals (the round-14
+docstring-only pin, the round-14 live-count pin and the round-12/13/14
+brief pins, 5 more failed); GREEN at the delivery: 1966 collected (1965 passed, 1 skipped — the
+standing-down round-13 pairing), the round-15 suite fully green (the
+counts in the self-gating section).
+
+| Note | Finding (reproduced RED at the review head) | Disposition (GREEN, tests-first) | Surfaces |
+| NEW High: `test_now_states_the_current_suite_size` pinned NOW.md's fixed 1878 against the LIVE pytest collection — green exactly once at the round-14 head, and any later PR adding or removing a test fails the squash merge, the branch and every successor (the round-15 additions themselves failed it at the RED commit) | The live-collection comparison is REMOVED: the test now asserts the count is stated, and the figure is the round's measured record; the proof a later PR stays green is itself a test — a scratch repo is built from this tree, a `later-pr` branch adds one test, the merge is executed (`git merge --no-ff`), and the re-pointed pin runs in the MERGED tree and is green. RED: 1 failed. GREEN: 1 | round-14 suite (the pin rewritten), round-15 suite (the simulated-merge proof) |
+| B1 the repo-style stub forms passed the gate silently — `def test_refund() -> None: pass` and its `...` body (one line, two lines, the `-> ...` annotation, the `self` spelling), the docstring-only bodies, the `'''` docstring-plus-pass bodies (the line-2156 string defect: the literal was spelled with spaces), the multi-line signatures and the parenthesised defaults, `TestPay.test_refund.__test__ = False`, and the one-line `class RefundTests(TestCase): pass` | The header patterns accept the return annotation and one nesting level of parentheses in the parameter list; the multi-line signature walker assembles the header to its closing line and reads the body from there; the stub-body reader accepts the docstring-only body (the round-14 "clean boundary" reversed — the real pytest collects the redefinition and runs NOTHING under it, pinned) and the real `'''` literal; the dotted `__test__` switch accepts the Class.method receiver chain (provable — block — exactly when the class AND the method are visible, needs_human otherwise); the one-line class stub accepts any name, with the candidacy decided in code (a unittest base or a test-like name) and the stub's OWN header no longer proving the stub (another line must). RED: 38+2 failed / 0+6 passed. GREEN: all 46 with the controls | `diff_guard.py`, round-15 suite, round-14 suite (the docstring-only pin reversed in-commit) |
+| IMPORTS the framework imports were false needs_human warnings — `from unittest import TestCase`, `from django.test import TestCase`, `from fastapi.testclient import TestClient`, `import TestClient`, and the ordinary `class TestError(Exception): pass` (one line, two lines, docstring-only body) all fired medium findings on code that cannot disable anything | An imported `Test*`-prefixed name signals only when the same-name class is in the diff — the framework's own class-shaped names are ordinary imports otherwise; a class stub whose bases are explicit and NOT unittest-like (an Exception) is an ordinary class definition, signaling only as a redefinition of a same-name class visible in the diff. The `test_`-prefixed imports and the test-like suffix names keep the round-14 tier; the same-name boundaries block from both sides (the import with the visible class, the Exception stub with the visible original). RED: 12 failed. GREEN: all 17 with the boundaries | `diff_guard.py`, round-15 suite |
+| R1 a local `test_result = 5` inside a MODULE FUNCTION placed after the class whose method carries the same name hard-blocked — the enclosing-class walk crossed the unindented `def` that ends the class's scope, so the function local was attributed to the class above | The walk stops at ANY lower-indent def header: the class scope ends at the unindented def, and the rebind is needs_human (medium, soft) — never a block; a method-local rebind is the same tier, and the same-class-body rebind still blocks (the control). RED: 1 failed. GREEN: all 3 with the controls | `diff_guard.py`, round-15 suite |
+| DOCS false current-tense statements — "every reproduced form signals" (false while the annotated stubs and docstring-only bodies passed silently), "the formatter two-line output is covered" (false while the `'''` spelling and the annotated headers were invisible), "the suite count is verified against the live collection" (the removed pin NOW.md still claimed) | The round-15 bullet states the tested form set (the annotation, docstring-only and multi-line signature spellings), the imported-`Test*` same-name-class rule, the def-bounded class scope, the simulated-merge guarantee and the every-stand-down-is-an-explicit-skip promise — each claim now the tested truth; NOW.md's current-state section states the count as a record (no live-collection claim anywhere); REVIEW_REQUEST is the round-15 brief (round-2 through round-15); CHANGELOG carries the round-15 section. RED: 9 failed. GREEN: all 12 | `README.md`, `NOW.md`, `REVIEW_REQUEST.md`, `CHANGELOG.md`, round-15 suite |
+| R4 the round-12 figure pairing (round-12:1374) and the round-8 PR-body reachability proof (round-8:770) PASSED silently where their history objects were absent — after the squash both reported green while verifying nothing | Every stand-down is an explicit `pytest.skip` with the reason named: the round-12 pairing skips where the measured head is not a local object, the round-8 proof skips where the `.git` directory is absent and where the session branch head is not in this checkout's history (the post-squash clone) — the suite output says SKIPPED, never a passed check that did not run (pinned: the scratch-repo replays raise the skips; the controls run where the history exists). RED: 3 failed. GREEN: all 4 | round-12/round-8 suites (the guards), round-15 suite (the replays and the control) |
+
+## Self-gating at the round-15 state
+
+The round-15 suite collects 88 tests. The round-15 code-and-tests diff
+(measured at `9715ed681e979de58067235a47dd1b34009b870d` — the round-15
+code head, the round-14 record's own convention): 1,303,342 bytes over
+the official merge base `1680004b7355d5fac283ec935fbdc30e2205da87` —
+over the 512 KiB Diff Guard cap, so the REAL CLI runs over the round-15
+changes diff instead (`git diff ca5a398… 9715ed6… -- src tests`,
+77,323 bytes, under the cap). The REAL CLI exits 1 — decision=block,
+12 findings (high=10, medium=2) — every one disclosed here, each
+intentional, none silenced:
+
+- GATE-DG-009 (high) x10 — the explicit `pytest.skip(...)` calls the
+  round-15 R4 item requires (five: three scratch-repo replays, the
+  no-git replay and the control's own honest stand-down — a diff adding
+  skip calls to test files is a weakening signal a reviewer must see),
+  the review-mandated pin updates (the round-14 docstring-only pin
+  REVERSED in-commit, the round-12/13/14 brief pins re-pointed, the
+  round-8 reachability proof's own skip guards) and the digest-literal
+  move in `tests/test_diff_guard.py` (the same-commit convention with
+  every rule retune). Intentional: each is an assertion edit or an
+  explicit skip the round-15 review items required, each named in its
+  commit.
+- GATE-DG-010 (medium) x2 — the disclosed `# noqa: S603` spellings
+  (the round-15 file's fourteen tool-spawning checks and the
+  round-8 file's two re-indented ones) — the standing disclosure since
+  round-5.
+
+Owner override basis (honest, documented, no code bypass): the
+coordinator reviews this exact enumerated diagnostic together with the
+real CLI outcome (block, exit 1) and decides; no DiffGuard rule,
+severity or class was weakened to make the self-gate pass, and no
+per-path allowlist exists in the code.
+
+## PR-body evidence for the coordinator (round-15)
+
+The upstream PR body is owned by the coordinator account — the agent
+never edits it. The exact current replacement evidence text:
+
+```text
+M0 Sessions 1-5 + round-2..15 consolidated review hardening on
+feat/session-5-cli-report (fork mememamaly-oss/Gate-core).
+
+Round-15 fixes (Claude NEW B1 IMPORTS R1 DOCS R4, each reproduced RED
+first at the review head ca5a398 — the baseline replayed literally
+there: 1877 passed 1 skipped on both Pythons): the NOW.md suite size
+stops comparing the live collection — a later PR adding a test stays
+green after the merge (the simulated-merge proof is itself a test);
+every reproduced stub form signals (the repo-style annotated
+one-liners and two-line stubs, the docstring-only bodies, the ''' doc
+spelling, the multi-line signatures, the parenthesised defaults, the
+Class.method __test__ switch and the one-line non-Test* unittest
+class stub) — block where the disabled test is visible, needs_human
+where undeterminable; the imported Test* names signal only with the
+same-name class in the diff (the framework TestCase/TestClient imports
+and the ordinary Exception-based classes stay clean); the class scope
+ends at the unindented def (a local test-named rebind inside a module
+function never blocks); the round-12 figure pairing and the round-8
+reachability proof report SKIPPED where their history is absent,
+never a silent pass.
+
+Evidence (executed locally on the pins in pyproject.toml): the full
+suite 1965 passed 1 skipped (1966 collected) on CPython 3.12; ruff
+check clean; ruff format --check clean; pyright strict 0 errors;
+bandit "No issues identified"; uv lock --check clean. The CPython 3.11
+floor, the depth-1 clone and official CI are the coordinator's runs —
+NOT claimed from this environment (see the delivery report's honest
+limits).
 ```
 
 ## Round-13 disposition table (every Claude note: N1 R1 B2 B1 N3 L3 R2 I2 R3 R4 DOCS)

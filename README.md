@@ -15,7 +15,7 @@ blocks it from merging unless the evidence passes.
 M0 is in progress. Sessions 1-4.1 landed; Session 5 (CLI + report) is open in
 PR #8 and not yet merged. The branch carries the contracts, Diff Guard, the
 static analysis adapter, the verdict engine, and the CLI + report, hardened
-by the round-2 through round-14 consolidated cross-model reviews (the
+by the round-2 through round-15 consolidated cross-model reviews (the
 round-11 delivery head was 1595-passing until its ci follow-up — the round-12
 L7 correction, replayed literally; every finding-to-fix mapping is a
 disposition table in NOW.md).
@@ -55,6 +55,26 @@ Highlights of the review hardening, by round:
   report SKIPPED, never passed, and a depth-1 clone runs green with
   the skips visible; the CLI's default report path is untracked
   (a local run never dirties tracked state).
+- Round 15 — every reproduced form signals: the repo-style annotated
+  stubs (`def test_refund() -> None: pass` and its two-line spelling,
+  the `-> ...` annotation), the docstring-only bodies (the round-14
+  "clean boundary" reversed — the real pytest runs nothing under them),
+  the `'''` docstring spelling, the multi-line signature and the
+  parenthesised defaults, the `Class.method.__test__ = False` switch
+  and the one-line non-`Test*` unittest class stub all join the
+  covered set (the formatter's two-line output covered with them);
+  an imported `Test*` name signals only when the same-name class is
+  in the diff — the framework imports (`from unittest import
+  TestCase`, `from django.test import TestCase`, `from
+  fastapi.testclient import TestClient`) and the ordinary
+  Exception-based classes stay clean; the class scope ends at the
+  unindented def, so a local test-named rebind inside a module
+  function never hard-blocks; the NOW.md suite size is a stated
+  record, never a live-collection pin — a later PR adding a test
+  stays green after the merge (proven by the simulated-merge pin);
+  every stand-down is an explicit skip (the round-12 figure pairing
+  and the round-8 reachability proof report SKIPPED where their
+  history is absent, never a passed that verified nothing).
 - Round 11 — a real-git pure rename in a spaced directory parses;
   distinct fingerprint collisions are named, never mislabelled
   duplicates; a refused same-second write still mirrors a BLOCK

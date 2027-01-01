@@ -5,6 +5,59 @@ All notable changes to Gate are recorded here. The format follows
 session; the project remains at version 0.1.0 during M0 (no releases
 are published yet — the upstream owner decides when to tag).
 
+## [Session 5, round 15] — 2027-01-02 (M0: consolidated review hardening, Claude NEW B1 IMPORTS R1 DOCS R4)
+
+The thirteenth consolidated review round on Session 5, fixed tests-first
+per item in the review's order (reproduction RED against the round-15
+review head `ca5a398f4bbda195144560b2688515f4d5bba6e6`, the baseline
+replayed literally there: 1877 passed 1 skipped on both Pythons; literal
+RED/GREEN counts in NOW.md's round-15 disposition table). Every note
+the coordinator pasted was processed — none deferred, none dropped.
+
+### Fixed
+
+- The NOW.md suite-size live pin (NEW): the round-14 docs pin compared
+  the stated count against the LIVE pytest collection — green exactly
+  once at the round-14 head, broken by the very next PR adding or
+  removing a test. The comparison is removed (the figure is the
+  round's measured record), and the guarantee a later PR stays green
+  is itself a test: a scratch repo built from this tree, a `later-pr`
+  branch adding one test, the merge executed, and the re-pointed pin
+  green in the MERGED tree.
+- The repo-style stub forms (B1): the header patterns accept the
+  return annotation (`-> None`, `-> ...`) and one nesting level of
+  parentheses in the parameter list; the multi-line signature walker
+  assembles the header to its closing line; the stub-body reader
+  accepts the docstring-only body (the round-14 "documented boundary"
+  reversed — the real pytest collects the redefinition and runs
+  nothing under it) and the real `'''` literal (the string defect);
+  the dotted `__test__` switch accepts the `Class.method` receiver
+  chain; and the one-line class stub accepts any name, with the
+  candidacy decided in code and the stub's own header no longer
+  proving the stub. Block where the disabled test (or the class and
+  the method) is visible, needs_human where undeterminable, ordinary
+  code never hard-blocked.
+- The framework imports (IMPORTS): an imported `Test*`-prefixed name
+  signals only when the same-name class is in the diff —
+  `from unittest import TestCase`, `from django.test import
+  TestCase` and `from fastapi.testclient import TestClient` are
+  ordinary imports, and a class stub whose bases are explicit and not
+  unittest-like (an Exception) is an ordinary class definition that
+  signals only as a same-name redefinition.
+- The module-function local (R1): the enclosing-class walk stops at
+  ANY lower-indent def header — the class scope ends at the
+  unindented def, so a local test-named rebind inside a module
+  function after the class is needs_human, never a hard block.
+- The silent stand-downs (R4): the round-12 figure pairing and the
+  round-8 reachability proof report SKIPPED with the reason named
+  where their history objects are absent — never a passed check that
+  verified nothing.
+- Docs (DOCS): the false current-tense statements corrected on every
+  surface; NOW.md states the suite count as a record (no
+  live-collection claim anywhere current-tense); REVIEW_REQUEST is
+  the round-15 brief; README and this changelog carry the round-15
+  record.
+
 ## [Session 5, round 14] — 2027-01-01 (M0: consolidated review hardening, Claude B1 B2 N3 R1 I2 R4 DOCS REPORT CLONE)
 
 The twelfth consolidated review round on Session 5, fixed tests-first

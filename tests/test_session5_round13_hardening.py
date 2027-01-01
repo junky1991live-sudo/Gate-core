@@ -352,7 +352,13 @@ class TestN1SquashProofRound13:
             private = tmp_path / f"replay-{index}"
             private.mkdir()
             replay(private)
-        round12.TestRound12RecordRound12().test_now_states_the_round12_figure_and_it_recomputes_live()
+        # Round-15 (Claude R4): the pairing replay HOLDS by standing
+        # down — in the post-squash clone the measured head is not a
+        # local object, and the honest behaviour is the explicit skip,
+        # never the round-14-era vacuous pass this replay used to
+        # swallow.
+        with pytest.raises(pytest.skip.Exception, match="stand"):
+            round12.TestRound12RecordRound12().test_now_states_the_round12_figure_and_it_recomputes_live()
 
     def test_the_round12_n1_suite_holds_after_a_later_src_change(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

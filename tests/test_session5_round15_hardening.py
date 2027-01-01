@@ -965,10 +965,13 @@ class TestDocsHonestyRound15:
         )
 
     def test_now_no_longer_claims_the_live_verified_count(self) -> None:
-        now = self._read("NOW.md")
-        assert "verified against the live collection" not in now, (
-            "the round-15 fix removed the live-collection comparison — NOW.md must not "
-            "keep claiming it"
+        # The CURRENT-state section carries no live-collection claim — the
+        # historical round records keep their own wording (history stays
+        # history; the round-11 L9 pattern).
+        current = self._read("NOW.md").split("## Round-10 disposition table")[0]
+        assert "verified against the live collection" not in current, (
+            "the round-15 fix removed the live-collection comparison — the current "
+            "state must not keep claiming it"
         )
 
     def test_now_states_the_current_suite_size_as_a_stated_figure(self) -> None:
@@ -990,10 +993,33 @@ class TestDocsHonestyRound15:
         assert "round 15" in self._read("CHANGELOG.md")
 
     def test_now_carries_the_round15_disposition_table(self) -> None:
-        now = self._read("NOW.md")
+        now = (REPO_ROOT / "NOW.md").read_text(encoding="utf-8")
         assert "## Round-15 disposition table" in now
         for label in ("NEW", "B1", "IMPORTS", "R1", "DOCS", "R4"):
             assert f"\n| {label} " in now, label
 
     def test_now_states_the_round15_review_head(self) -> None:
         assert SESSION_BRANCH_HEAD in self._read("NOW.md")
+
+    def test_the_round15_figure_is_stated_with_its_measured_head(self) -> None:
+        import re as _re
+
+        now = " ".join(self._read("NOW.md").split())
+        match = _re.search(r"round-15 code-and-tests diff.*?measured at `([0-9a-f]{40})`", now)
+        assert match, "the round-15 self-gate figure must state its measured head"
+        figure = _re.search(r"round-15 code-and-tests diff.*?([\d,]+) bytes", now)
+        assert figure, "the round-15 self-gate figure must state its byte count"
+        measured_head = match.group(1)
+        # The pairing is verified live where BOTH objects resolve, and
+        # the stand-down is an explicit SKIP — never a silent pass.
+        if run_git("cat-file", "-e", measured_head).returncode != 0:
+            pytest.skip(
+                "the measured head is not a local object here (a shallow or "
+                "post-squash clone) — the round-15 byte-figure pairing stands "
+                "down, reported skipped, not verified in this clone"
+            )
+        completed = run_git("diff", OFFICIAL_MERGE_BASE, measured_head, "--", "src", "tests")
+        assert completed.returncode == 0, completed.stderr
+        live = len(completed.stdout.encode("utf-8"))
+        stated = int(figure.group(1).replace(",", ""))
+        assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"
