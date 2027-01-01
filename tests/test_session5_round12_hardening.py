@@ -225,10 +225,18 @@ class TestB1RebindingEvasionsRound12:
         assert weakened[0].line == 12
 
     def test_data_assignments_with_a_rhs_are_not_markers_pin(self) -> None:
-        # Fail-closed has a floor: a module-level DATA name with a
-        # structured or call right-hand side (a dict, a list, a factory
-        # call) is not a test rebind — pytest never collected a
-        # non-function anyway, and the shapes are everyday fixtures.
+        # RE-POINTED in round-13 (Claude R1+B1), the review-mandated
+        # change named here: the round-12 floor ("a structured or call
+        # right-hand side is not a rebind") is GONE — the round-13
+        # review's disabling list includes the list and string
+        # right-hand sides, so the right-hand side no longer decides
+        # the tier; the VISIBILITY of the disabled test does. A
+        # test-named data assignment whose definition is not visible
+        # in the diff is now the needs_human tier (a medium finding
+        # plus a soft event, never a block, never a silent pass); the
+        # block tier is the same-name-with-a-visible-def shape the
+        # tests above pin. The round-13 suite pins the new floor
+        # (`test_the_data_rhs_floor_moves_to_needs_human_pin`).
         for rhs in ('{"slow": True}', "[1, 2]", "make_case()", _spell("pytest", ".mark.slow")):
             body = [
                 (" ", _spell("def ", "test_feature", "():")),
@@ -236,7 +244,10 @@ class TestB1RebindingEvasionsRound12:
                 ("+", _spell("test_", "data = ", rhs)),
             ]
             result = run_diff_guard(build_modification("tests/test_gate.py", body))
-            assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"], rhs
+            flagged = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+            assert flagged, rhs
+            assert all(f.severity == "medium" for f in flagged), rhs
+            assert result.stage_result.outcome == "passed", rhs
 
     def test_dunder_test_false_is_already_caught_pin(self) -> None:
         # Re-verified literally at the review head before the fix: the

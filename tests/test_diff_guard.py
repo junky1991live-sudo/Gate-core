@@ -88,8 +88,11 @@ END: datetime = START + timedelta(minutes=1)
 # so the literal moves with it again.
 # Round-12 (Claude N3) retuned the shadow rule token to the class-scoped
 # comparison, so the literal moves with it again.
+# Round-13 (Claude R1+B1) moved the literal: the four round-12
+# rebind/del marker-table spellings left the weakening table and the
+# tiered rebind-evasion detector joined the digest-bound rule set.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:c56b43c2893d808979d95114650f5c2056358d27241671b124eeaaa85ff918f6"
+    "sha256:d5fba724d19a1c12247d28f8cd1ad9143a7fc7ddf492cfdecd1ed2cda4032091"
 )
 FILE_CLASSES: set[str] = {
     "policy",

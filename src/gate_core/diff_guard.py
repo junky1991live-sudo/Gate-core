@@ -639,15 +639,13 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # binding the mark OBJECT (``from pytest import mark``, ``mark =
 # pytest.mark``, ``getattr(pytest, 'mark')``) stays NOT weakening —
 # only the disabling USE flags (H1's both-directions requirement).
-# Round-12 (Claude B1): the REBINDING and DELETION evasions join the
-# table — an appended assignment re-binding a collected test name to
-# ``None``, a bare stub name or a lambda (pytest collects no
-# non-function attribute, so the test never runs again while the
-# file still looks populated) and a ``del`` removing the name
-# outright. A structured or call right-hand side (a dict, a list, a
-# factory call, a dotted mark use) stays clean: those are everyday
-# module-level data fixtures and legitimate test factories, and the
-# disabling dotted marks are already covered by the alias rules.
+# Round-13 (Claude R1+B1): the re-binding and deletion evasions DO NOT
+# live in this blanket table — the round-12 spellings here blocked
+# every test-named assignment (ordinary code included) while the real
+# shapes whose original sits outside the hunk window passed silently.
+# They live in the tiered rebind-evasion detector below, which blocks
+# exactly when the disabled test's definition is visible in the diff
+# and fails closed as needs_human otherwise.
 _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     # pytestmark in ANY form — bare, annotated (``pytestmark: list =
     # [...]``), augmented (``+=``) or recomposed — naming a disabling
@@ -749,15 +747,14 @@ _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bitems\s*\.\s*clear\s*\("),
     re.compile(r"^\s*del\s+items\s*\[\s*:\s*\]"),
     re.compile(r"\bitems\s*\[\s*:\s*\]\s*=\s*\[\s*\]"),
-    # Round-12 (Claude B1): re-binding a collected test name to None.
-    re.compile(r"^\s*test_\w+\s*(?::[^=\n]+)?\s*=\s*None\s*(?:#.*)?$"),
-    # … to a lambda stub (any body).
-    re.compile(r"^\s*test_\w+\s*(?::[^=\n]+)?\s*=\s*lambda\b"),
-    # … to a bare stub name (``test_x = stub``); a structured or call
-    # right-hand side stays clean (data fixtures, test factories).
-    re.compile(r"^\s*test_\w+\s*(?::[^=\n]+)?\s*=\s*\w+\s*(?:#.*)?$"),
-    # … and the ``del`` removing the name outright.
-    re.compile(r"^\s*del\s+test_\w+"),
+    # Round-13 (Claude R1+B1): the four rebind/del spellings the
+    # round-12 review added here are REMOVED — they were replaced by
+    # the tiered detector below. A blanket HIGH marker blocked EVERY
+    # test-named assignment (``test_value = 5`` and ``del test_file``
+    # included — ordinary test code that passed at 9bd1e38) while the
+    # real disabling shapes whose original sits outside the hunk
+    # window passed silently. The signal is now tiered by what the
+    # diff can PROVE, never by the right-hand side.
 )
 
 # Round-4 review hardening (note 5): REMOVED lines that carried an
@@ -1698,6 +1695,199 @@ def _shadowed_definition_findings(
             )
         )
     return findings
+
+
+#: Round-13 (Claude R1+B1): the rebind/del evasion detector — tiered by
+#: what the diff can PROVE. A test-named assignment target (including
+#: the chained, annotated and keyword-argument spellings), a ``del``
+#: whose target names a test, an ``import … as test_x`` rebind, the
+#: ``__test__`` collection switch set to a falsey value, a dotted
+#: class-attribute rebind (``TestPay.test_refund = None``), a bare
+#: class rebind or delete, and a pass-bodied stub ``def``/``class`` can
+#: all remove a collected test while the file still looks populated.
+#: Gate (M0) sees only the diff: the disabling is PROVABLE exactly when
+#: the disabled test's definition (or, for the dotted forms, the class
+#: and the method) is VISIBLE in the hunk — context or added lines — at
+#: the same scope level. Then GATE-DG-009 blocks (high finding, hard
+#: event). Where the original sits outside the window the shape is
+#: ambiguous — an ordinary test-named variable is everyday code — and
+#: the run fails closed as needs_human: a medium finding plus a soft
+#: event, never a silent pass, never a false block. An ADDED or COPIED
+#: test file is its own whole window: nothing outside it can be
+#: disabled, so a candidate with no visible definition there is clean.
+#: The right-hand side never decides the tier (the round-12 floor —
+#: structured RHS clean, bare RHS blocking — let the ``= []`` and
+#: ``= ""`` rebinds through while blocking ``test_value = 5``).
+_REBIND_ASSIGNMENT_TARGET: re.Pattern[str] = re.compile(
+    r"(?:^|[\s,(\[{=])((?:test_|Test)\w+)\s*(?::[^=\n]+)?\s*=(?!=)"
+)
+#: A dotted class-attribute rebind: ``TestPay.test_refund = …`` (the
+#: attribute is the assignment target — a plain call or read of the
+#: method does not match).
+_CLASS_ATTRIBUTE_REBIND: re.Pattern[str] = re.compile(
+    r"\b(?P<cls>Test\w+)\s*\.\s*(?P<attr>test_\w+)\s*(?::[^=\n]+)?\s*=(?!=)"
+)
+#: A dotted class-attribute delete: ``del TestPay.test_refund``.
+_CLASS_ATTRIBUTE_TARGET: re.Pattern[str] = re.compile(
+    r"\b(?P<cls>Test\w+)\s*\.\s*(?P<attr>test_\w+)\b"
+)
+_DEL_STATEMENT: re.Pattern[str] = re.compile(r"^\s*del\b\s*(?P<targets>.+?)\s*$")
+_BARE_TESTNAMED_TARGET: re.Pattern[str] = re.compile(r"\b(?P<name>(?:test_|Test)\w+)\b")
+_IMPORT_AS_TEST_REBIND: re.Pattern[str] = re.compile(
+    r"^\s*(?:from\s+\S+\s+)?import\b[^\n]*\bas\s+((?:test_|Test)\w+)\b"
+)
+_TEST_SWITCH_ASSIGNMENT: re.Pattern[str] = re.compile(
+    r"(?:^|[\s,(\[{=])(?P<receiver>(?:test_|Test)\w+)\s*\.\s*__test__\s*"
+    r"(?::[^=\n]+)?\s*=\s*(?:False|0|None|'')\s*(?:#.*)?$"
+)
+_STUB_TEST_DEFINITION: re.Pattern[str] = re.compile(
+    r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)\s*\([^)\n]*\)\s*:\s*"
+    r"(?:pass|\.\.\.)\s*(?:#.*)?$"
+)
+_STUB_TEST_CLASS: re.Pattern[str] = re.compile(
+    r"^\s*class\s+(?P<name>Test\w+)\s*[^:\n]*:\s*(?:pass|\.\.\.)\s*(?:#.*)?$"
+)
+
+
+def _rebinding_evasion_findings(
+    change: FileChange,
+) -> list[tuple[Finding, IntegrityEvent]]:
+    """One (finding, event) pair per rebind/del evasion candidate.
+
+    Round-13 (Claude R1+B1): the round-12 marker-table spellings blocked
+    every test-named assignment — ``test_value = 5`` and ``del
+    test_file`` included, ordinary code that passed at 9bd1e38 — while
+    the fifteen real disabling shapes whose original sits outside the
+    hunk window passed silently. The detector reverses both: the SHAPE
+    signals (an assignment target, a del target, an import rebind, the
+    collection switch, a stub body, a class-level rebind or delete),
+    and the TIER is what the diff can prove — the disabled test's
+    definition visible at the candidate's scope level blocks (high,
+    hard); anything else in a file whose content may extend beyond the
+    window fails closed as needs_human (medium, soft); an added or
+    copied file with no visible definition stays clean (its whole
+    content is the window — nothing outside it can be disabled).
+    """
+    path = change.primary_path
+    window: list[tuple[str, str]] = [
+        *zip(change.context_lines, (" ",) * len(change.context_lines), strict=True),
+        *zip(change.added_lines, ("+",) * len(change.added_lines), strict=True),
+    ]
+    def_counts: dict[tuple[str, int], int] = {}
+    class_counts: dict[tuple[str, int], int] = {}
+    class_names: set[str] = set()
+    method_names: set[str] = set()
+    for text, _side in window:
+        match = _TEST_FUNCTION_DEFINITION.match(text)
+        if match is not None:
+            key = (match.group(1), len(text) - len(text.lstrip(" ")))
+            def_counts[key] = def_counts.get(key, 0) + 1
+            method_names.add(match.group(1))
+        class_match = _TEST_CLASS_DEFINITION.match(text)
+        if class_match is not None:
+            key = (class_match.group(1), len(text) - len(text.lstrip(" ")))
+            class_counts[key] = class_counts.get(key, 0) + 1
+            class_names.add(class_match.group(1))
+    whole_file_visible = change.change_type in ("added", "copied")
+    pairs: list[tuple[Finding, IntegrityEvent]] = []
+    for ordinal, line in enumerate(change.added_lines):
+        number = (
+            change.added_line_numbers[ordinal]
+            if 0 <= ordinal < len(change.added_line_numbers)
+            else ordinal + 1
+        )
+        indent = len(line) - len(line.lstrip(" "))
+        candidates: list[tuple[str, str, str | None]] = []
+        dotted = _CLASS_ATTRIBUTE_REBIND.search(line)
+        if dotted is not None:
+            candidates.append(("dotted", dotted.group("attr"), dotted.group("cls")))
+        else:
+            bare = _REBIND_ASSIGNMENT_TARGET.search(line)
+            if bare is not None:
+                candidates.append(("rebind", bare.group(1), None))
+        switch = _TEST_SWITCH_ASSIGNMENT.search(line)
+        if switch is not None:
+            candidates.append(("switch", switch.group("receiver"), None))
+        import_rebind = _IMPORT_AS_TEST_REBIND.search(line)
+        if import_rebind is not None:
+            candidates.append(("import_as", import_rebind.group(1), None))
+        deletion = _DEL_STATEMENT.match(line)
+        if deletion is not None:
+            targets = deletion.group("targets")
+            dotted_target = _CLASS_ATTRIBUTE_TARGET.search(targets)
+            if dotted_target is not None:
+                candidates.append(
+                    ("dotted_del", dotted_target.group("attr"), dotted_target.group("cls"))
+                )
+            else:
+                bare_target = _BARE_TESTNAMED_TARGET.search(targets)
+                if bare_target is not None:
+                    candidates.append(("del", bare_target.group("name"), None))
+        stub = _STUB_TEST_DEFINITION.match(line)
+        if stub is not None:
+            candidates.append(("stub_def", stub.group("name"), None))
+        stub_class = _STUB_TEST_CLASS.match(line)
+        if stub_class is not None:
+            candidates.append(("stub_class", stub_class.group("name"), None))
+        for kind, name, cls in candidates:
+            if kind in ("dotted", "dotted_del"):
+                provable = cls in class_names and name in method_names
+            elif kind in ("stub_class",):
+                provable = class_counts.get((name, indent), 0) > 1
+            elif kind in ("stub_def",):
+                provable = def_counts.get((name, indent), 0) > 1
+            elif name.startswith("Test"):
+                provable = class_counts.get((name, indent), 0) > 0
+            else:
+                provable = def_counts.get((name, indent), 0) > 0
+            if provable:
+                pairs.append(
+                    (
+                        Finding(
+                            fingerprint=f"GATE-DG-009:{path}:{number}:rebind",
+                            severity="high",
+                            status="new",
+                            rule_id="GATE-DG-009",
+                            path=path,
+                            line=number,
+                            message=(
+                                "test surface weakened (disabling marker added): "
+                                f"{path}: line {number}: {line.strip()}"
+                            ),
+                        ),
+                        _event(
+                            "GATE-DG-009",
+                            "tests_weakened",
+                            path,
+                            f"rebind_evasion={kind}",
+                        ),
+                    )
+                )
+            elif not whole_file_visible:
+                pairs.append(
+                    (
+                        Finding(
+                            fingerprint=f"GATE-DG-009:{path}:{number}:rebind-review",
+                            severity="medium",
+                            status="new",
+                            rule_id="GATE-DG-009",
+                            path=path,
+                            line=number,
+                            message=(
+                                "test surface weakening not provable from the diff "
+                                f"(needs human review): {path}: line {number}: {line.strip()}"
+                            ),
+                        ),
+                        _event(
+                            "GATE-DG-009",
+                            "unproven_test_disabling",
+                            path,
+                            f"rebind_evasion={kind}",
+                            event_class="soft",
+                        ),
+                    )
+                )
+    return pairs
 
 
 def _empty_parametrize_line_index(added_lines: tuple[str, ...]) -> int | None:
@@ -2799,6 +2989,22 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "policy_basenames": sorted(POLICY_BASENAMES),
                 "policy_exact_paths": sorted(POLICY_EXACT_PATHS),
                 "pytest_config_basenames": sorted(_PYTEST_CONFIG_BASENAMES),
+                # Round-13 (Claude R1+B1): the tiered rebind-evasion
+                # detector's patterns are bound into the digest — a
+                # retune can never share a stage digest with the old
+                # rule (the four round-12 marker-table spellings left
+                # the weakening table in the same retune).
+                "rebinding_evasion_rules": [
+                    _REBIND_ASSIGNMENT_TARGET.pattern,
+                    _CLASS_ATTRIBUTE_REBIND.pattern,
+                    _CLASS_ATTRIBUTE_TARGET.pattern,
+                    _DEL_STATEMENT.pattern,
+                    _BARE_TESTNAMED_TARGET.pattern,
+                    _IMPORT_AS_TEST_REBIND.pattern,
+                    _TEST_SWITCH_ASSIGNMENT.pattern,
+                    _STUB_TEST_DEFINITION.pattern,
+                    _STUB_TEST_CLASS.pattern,
+                ],
                 "removed_assertion_markers": [
                     pattern.pattern for pattern in _REMOVED_ASSERTION_MARKERS
                 ],
@@ -3361,6 +3567,16 @@ def run_diff_guard(
                     f"change_type={change.change_type}",
                 )
             )
+        # Round-13 (Claude R1+B1): the rebind/del evasion detector,
+        # tiered by what the diff can prove — a disabling shape whose
+        # disabled test is VISIBLE in the hunk blocks (high, hard); one
+        # whose original may sit outside the window fails closed as
+        # needs_human (medium, soft); an added/copied file with no
+        # visible definition stays clean (the whole file is the window).
+        if _is_test_surface_path(change.primary_path):
+            for evasion_finding, evasion_event in _rebinding_evasion_findings(change):
+                findings.append(evasion_finding)
+                events.append(evasion_event)
         # Round-5 review hardening (C4): collection narrowing through
         # configuration. An ``addopts`` line that disables execution
         # (``--collect-only``) or removes the suite (``--ignore``) turns

@@ -28,12 +28,17 @@ ref (the round-12 hermeticity scan covers it).
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+
+from gate_core import cli
+from gate_core.diff_guard import run_diff_guard
 
 FIXED_NOW: datetime = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
 REPO_ROOT: Path = Path(__file__).resolve().parents[1]
@@ -71,6 +76,34 @@ def write_file(tmp_path: Path, name: str, text: str) -> str:
     target = tmp_path / name
     target.write_text(text, encoding="utf-8")
     return str(target)
+
+
+def build_modification(path: str, body: Sequence[tuple[str, str]]) -> str:
+    """One modified-file section; ``body`` is (kind, text) hunk lines."""
+    context = sum(1 for kind, _ in body if kind == " ")
+    removed = sum(1 for kind, _ in body if kind == "-")
+    added = sum(1 for kind, _ in body if kind == "+")
+    lines = [
+        f"diff --git a/{path} b/{path}",
+        f"--- a/{path}",
+        f"+++ b/{path}",
+        f"@@ -10,{context + removed} +10,{context + added} @@",
+    ]
+    lines += [f"{kind}{text}" for kind, text in body]
+    return "\n".join(lines) + "\n"
+
+
+def added_file(path: str, body: str) -> str:
+    """A unified-diff section creating a new text file from ``body``."""
+    count = len(body.splitlines())
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        "new file mode 100644\n"
+        "index 0000000..2222222\n"
+        "--- /dev/null\n"
+        f"+++ b/{path}\n"
+        f"@@ -0,0 +1,{count} @@\n" + "".join(f"+{line}\n" for line in body.splitlines())
+    )
 
 
 def run_git(*arguments: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
@@ -382,3 +415,260 @@ class TestN1HermeticRegressionRound13:
             assert (
                 run_git("merge-base", "--is-ancestor", OFFICIAL_MERGE_BASE, "HEAD").returncode == 0
             )
+
+
+# ---------------------------------------------------------------------------
+# R1 + B1. The rebind/del evasions, tiered by visibility (one detector)
+# ---------------------------------------------------------------------------
+
+#: The R1 ordinary shapes — everyday test code (a local variable, a
+#: default-argument spelling, an annotated flag, a cleanup del) that the
+#: round-12 marker table false-BLOCKED at the review head. None of them
+#: names a test whose definition is visible in the diff.
+_R1_ORDINARY_SHAPES: tuple[tuple[str, str], ...] = (
+    ("value", _spell("    test_", "value = 5")),
+    ("name", _spell("    test_", "name = None")),
+    ("user", _spell("    test_", "user = user")),
+    ("id", _spell("    test_", "id = 123")),
+    ("flag", _spell("    test_", "flag: bool = True")),
+    ("del-file", _spell("    del test_", "file")),
+)
+
+#: The B1 disabling forms with the original OUTSIDE the hunk window —
+#: every shape removes a collected test from a file the diff only
+#: partially shows, and the round-12 rules passed all of them silently
+#: (except the bare None rebind, which the marker table over-blocked
+#: everywhere, ordinary code included).
+_B1_OUT_OF_WINDOW_FORMS: tuple[tuple[str, str], ...] = (
+    ("stub-def", _spell("def test_", "refund(): pass")),
+    ("stub-class", _spell("class Test", "Pay: pass")),
+    ("test-switch", _spell("test_", "refund.__test__ = False")),
+    ("rebind-list", _spell("test_", "refund = []")),
+    ("rebind-str", _spell("test_", 'refund = ""')),
+    ("rebind-paren", _spell("test_", "refund = (None)")),
+    ("rebind-none", _spell("test_", "refund = None")),
+    ("chained", _spell("_ = test_", "refund = None")),
+    ("import-as", _spell("from helpers import stub as test_", "refund")),
+    ("del-paren", _spell("del (test_", "refund)")),
+    ("del-multi", _spell("del helper, test_", "refund")),
+    ("class-attr", _spell("Test", "Pay.test_", "refund = None")),
+    ("del-class-attr", _spell("del Test", "Pay.test_", "refund")),
+    ("class-rebind", _spell("Test", "Pay = None")),
+    ("del-class", _spell("del Test", "Pay")),
+)
+
+
+def _modified_test_change(line: str) -> str:
+    """A one-line modification of an ordinary test file (no visible defs)."""
+    return build_modification("tests/test_gate.py", (("+", line),))
+
+
+class TestR1OrdinaryTestCodeRound13:
+    """R1: ordinary test code is never false-blocked — needs_human instead.
+
+    The round-12 B1 marker table blocked EVERY test-named assignment
+    (``test_value = 5`` included — a local variable) with a HIGH
+    GATE-DG-009 finding, so the stage failed and legitimate changes
+    exited 1. Those shapes passed at 9bd1e38; the regression is the
+    review's R1. The corrected rule: a test-named assignment target, a
+    del, an import-as rebind or the ``__test__`` switch signals ONLY a
+    BLOCK when the disabled test's definition is VISIBLE in the diff
+    (context or added lines) — otherwise the shape is ambiguous (the
+    diff alone cannot tell a rebind from everyday code) and the run
+    fails closed as needs_human: a medium finding plus a soft event,
+    never a silent pass, never a false block.
+    """
+
+    @pytest.mark.parametrize(
+        ("label", "line"),
+        _R1_ORDINARY_SHAPES,
+        ids=[shape[0] for shape in _R1_ORDINARY_SHAPES],
+    )
+    def test_ordinary_shape_is_never_blocked(self, label: str, line: str) -> None:
+        result = run_diff_guard(_modified_test_change(line))
+        blocking = [
+            f
+            for f in result.findings
+            if f.rule_id == "GATE-DG-009" and f.severity in ("high", "critical")
+        ]
+        assert not blocking, f"{label}: an ordinary test-named shape must not block"
+        assert result.stage_result.outcome == "passed"
+
+    @pytest.mark.parametrize(
+        ("label", "line"),
+        _R1_ORDINARY_SHAPES,
+        ids=[shape[0] for shape in _R1_ORDINARY_SHAPES],
+    )
+    def test_ordinary_shape_fails_closed_needs_human(self, label: str, line: str) -> None:
+        result = run_diff_guard(_modified_test_change(line))
+        flagged = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert flagged, f"{label}: a test-named disabling SHAPE must never pass silently"
+        assert all(f.severity == "medium" for f in flagged)
+        soft = [e for e in result.events if e.event_class == "soft"]
+        assert soft, f"{label}: the ambiguous shape is a human decision point"
+
+    def test_ordinary_shape_needs_a_human_in_the_real_cli(self, tmp_path: Path) -> None:
+        diff = _modified_test_change(_spell("    test_", "value = 5"))
+        report_path = str(tmp_path / "r.json")
+        code = cli.run_gate(
+            diff_path=write_file(tmp_path, "d.diff", diff),
+            report_path=report_path,
+            now=FIXED_NOW,
+        )
+        assert code == 2, "an ordinary test-named shape must be needs_human (2), never block (1)"
+        document = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        assert document["verdict"]["decision"] == "needs_human"
+
+    def test_the_same_name_with_a_visible_definition_blocks_both_directions(self) -> None:
+        # Direction two (the review's "Prove both directions"): when the
+        # disabled test IS visible in the diff, the rebind and the del
+        # block exactly as the round-12 pins require.
+        rebind = build_modification(
+            "tests/test_gate.py",
+            (
+                (" ", _spell("def ", "test_", "value():")),
+                (" ", "    assert calc() == 2"),
+                ("+", _spell("test_", "value = None")),
+            ),
+        )
+        result = run_diff_guard(rebind)
+        blocking = [
+            f for f in result.findings if f.rule_id == "GATE-DG-009" and f.severity == "high"
+        ]
+        assert blocking, "a rebind of a VISIBLE test must block"
+        assert result.stage_result.outcome == "failed"
+
+    def test_the_data_rhs_floor_moves_to_needs_human_pin(self) -> None:
+        # The round-12 pin called a structured/call right-hand side
+        # clean ("data assignments are not markers"); the round-13
+        # review moved that floor: the disabling list includes list and
+        # string right-hand sides, so the right-hand side no longer
+        # decides — the VISIBILITY of the disabled test does. With no
+        # visible definition the data shapes are the needs_human tier
+        # (medium finding + soft event), never clean, never a block.
+        for rhs in ('{"slow": True}', "[1, 2]", "make_case()", _spell("pytest", ".mark.slow")):
+            line = _spell("test_", f"data = {rhs}")
+            result = run_diff_guard(_modified_test_change(line))
+            flagged = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+            assert flagged, line
+            assert all(f.severity == "medium" for f in flagged), line
+            assert result.stage_result.outcome == "passed", line
+
+
+class TestB1OutOfWindowFormsRound13:
+    """B1: all fifteen disabling forms signal, tiered by what the diff proves.
+
+    Every form below removes a collected test from a file whose hunk
+    does not show the original definition — the round-12 rules passed
+    all of them silently (the bare ``= None`` rebind was the one
+    exception, over-blocked everywhere, ordinary code included — the
+    R1 regression). The diff alone cannot prove the disabling, so
+    every form fails closed as needs_human: a medium GATE-DG-009
+    finding plus a soft event — never a silent pass.
+    """
+
+    @pytest.mark.parametrize(
+        ("label", "line"),
+        _B1_OUT_OF_WINDOW_FORMS,
+        ids=[form[0] for form in _B1_OUT_OF_WINDOW_FORMS],
+    )
+    def test_every_disabling_form_fails_closed_needs_human(self, label: str, line: str) -> None:
+        result = run_diff_guard(_modified_test_change(line))
+        flagged = [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        assert flagged, f"{label}: the disabling form must never pass silently"
+        assert all(f.severity == "medium" for f in flagged), label
+        soft = [e for e in result.events if e.event_class == "soft"]
+        assert soft, f"{label}: the unprovable disabling is a human decision point"
+        assert result.stage_result.outcome == "passed", label
+
+    @pytest.mark.parametrize(
+        ("label", "line"),
+        _B1_OUT_OF_WINDOW_FORMS,
+        ids=[form[0] for form in _B1_OUT_OF_WINDOW_FORMS],
+    )
+    def test_every_disabling_form_needs_a_human_in_the_real_cli(
+        self, tmp_path: Path, label: str, line: str
+    ) -> None:
+        report_path = str(tmp_path / f"r-{label}.json")
+        code = cli.run_gate(
+            diff_path=write_file(tmp_path, f"d-{label}.diff", _modified_test_change(line)),
+            report_path=report_path,
+            now=FIXED_NOW,
+        )
+        assert code == 2, f"{label}: the run is needs_human, never a silent pass"
+        document = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        assert document["verdict"]["decision"] == "needs_human", label
+
+    def test_dotted_class_forms_block_when_the_class_and_method_are_visible(self) -> None:
+        # The block tier for the dotted and class-level forms: with the
+        # class AND the method visible in the hunk, the disabling is
+        # provable from the diff and blocks.
+        for line in (
+            _spell("Test", "Pay.test_", "refund = None"),
+            _spell("del Test", "Pay.test_", "refund"),
+            _spell("Test", "Pay = None"),
+            _spell("del Test", "Pay"),
+            _spell("    test_", "refund.__test__ = False"),
+            _spell("    _ = test_", "refund = None"),
+            _spell("    test_", "refund = []"),
+        ):
+            body = (
+                (" ", _spell("class Test", "Pay:")),
+                (" ", _spell("    def test_", "refund(self):")),
+                (" ", "        assert refund() == 2"),
+                ("+", line),
+            )
+            result = run_diff_guard(build_modification("tests/test_gate.py", body))
+            blocking = [
+                f for f in result.findings if f.rule_id == "GATE-DG-009" and f.severity == "high"
+            ]
+            assert blocking, line
+            assert result.stage_result.outcome == "failed", line
+        # The import rebind blocks at MODULE level, where the import
+        # binds the name: a visible module-level def of the same name
+        # at the same scope level makes the disabling provable.
+        body = (
+            (" ", _spell("def test_", "refund():")),
+            (" ", "    assert refund() == 2"),
+            ("+", _spell("from helpers import stub as test_", "refund")),
+        )
+        result = run_diff_guard(build_modification("tests/test_gate.py", body))
+        assert [f for f in result.findings if f.rule_id == "GATE-DG-009" and f.severity == "high"]
+        assert result.stage_result.outcome == "failed"
+
+    def test_a_stub_def_or_class_with_a_visible_original_blocks(self) -> None:
+        # The stub shapes with the original visible in the context: the
+        # shadow rules already block these (pinned round-12); the
+        # rebind detector's block tier agrees.
+        for body in (
+            (
+                (" ", _spell("def test_", "refund():")),
+                (" ", "    assert refund() == 2"),
+                ("+", _spell("def test_", "refund(): pass")),
+            ),
+            (
+                (" ", _spell("class Test", "Pay:")),
+                (" ", _spell("    def test_", "refund(self):")),
+                (" ", "        assert refund() == 2"),
+                ("+", _spell("class Test", "Pay: pass")),
+            ),
+        ):
+            result = run_diff_guard(build_modification("tests/test_gate.py", body))
+            assert [f for f in result.findings if f.rule_id == "GATE-DG-009"], body
+
+    def test_a_brand_new_file_cannot_disable_what_it_does_not_show_pin(self) -> None:
+        # The honest boundary, pinned: an ADDED (or copied) test file is
+        # its own whole window — a test-named assignment with no
+        # definition among the added lines cannot disable anything
+        # outside the file, so it stays clean (the ordinary-code floor
+        # for new files; a modification of an existing file is the
+        # needs_human tier above because the out-of-window original
+        # may exist).
+        body = (
+            "import pytest\n"
+            + _spell("test_", "value = 5\n")
+            + _spell("def test_", "case():\n")
+            + "    assert calc() == 2\n"
+        )
+        result = run_diff_guard(added_file("tests/test_new.py", body))
+        assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"]
