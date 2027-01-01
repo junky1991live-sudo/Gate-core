@@ -465,21 +465,24 @@ pass, and no per-path allowlist exists in the code.
 
 ## Self-gating at the round-11 state (re-measured, Claude L8)
 
-The round-11 code-and-tests diff (`git diff a74ab1d… HEAD -- src
-tests`, 11 files, 242968 bytes — re-measured through the round-12
-follow-up, under the 512 KiB cap, so the REAL
-CLI runs over it directly, no raised-limit workaround) currently
-measures 11 findings (GATE-DG-009 x5, GATE-DG-010 x4, GATE-DG-006
-x2 — block, exit 1): the four DG-009 pin updates the round-11-state
+The round-11 code-and-tests diff (measured at
+`5c231319fff2e8e42cda4ad2cc21813ca37600c1`: 242968 bytes over the
+round-11 base `a74ab1d…` — `git diff a74ab1d… 5c23131… -- src
+tests`, 11 files, under the 512 KiB cap, so the REAL CLI runs over
+it directly, no raised-limit workaround) measured 11 findings
+(GATE-DG-009 x5, GATE-DG-010 x4, GATE-DG-006 x2 — block, exit 1) at
+that head: the four DG-009 pin updates the round-11-state
 enumeration below names, plus the round-12-era additions — the N1
 re-point in the round-8 suite, the two suite files over their own
 change budgets and the suppression findings of the round-8,
 round-10, round-11 and round-12 suites; the byte figure is pinned by
-a live anti-staleness
-check that recomputes the diff, so a future round touching src/tests
-without re-measuring fails the suite (the round-8 lesson, automated —
-it caught this section's own first draft, which measured before the
-L7/L8 tests landed):
+the anti-staleness check that verifies the HISTORICAL pairing
+(measured head ↔ stated bytes) wherever the objects exist, so a
+future round that restates it wrongly fails the suite (the round-8
+lesson, automated — it caught this section's own first draft, which
+measured before the
+L7/L8 tests landed; round-13, Claude N1: the pairing no longer
+tracks the live tree, so a later src change cannot break it):
 
 - The REAL CLI (`uv run gate --diff self11.diff --stdout`) exits 1 —
   `decision=block`, the trace citing the findings below, ending with
@@ -876,7 +879,7 @@ pin named in the L1 commit).
 | L5 the README status/usage walls read as garble | Both walls restructured into readable sections — Status paragraphs + round bullets + a bulleted trust-boundary section; usage split into Exit codes / The run report / Bounded reads-atomic writes. Every fact preserved in meaning; structure tests pin non-badge prose under 150 chars and the bulleted history. RED (stashed rewrite): 2 failed; GREEN: 2 passed, suite 1589 | `README.md`, round-11 suite, `5beca2f` |
 | L6 NOW.md carried editing-script remnants (a spliced line, a stray fence, a duplicated paragraph) | Removed verbatim between the round-9 and round-8 records; structure tests pin the absence (fences pair up, the round-8 correction record appears once, the spliced word is gone). RED: 2 failed 1 passed | `NOW.md`, round-11 suite, `cfc48c0` |
 | L7 the RED/pass counts must literally match a replay | Every replayable claim replayed in fresh worktrees this round: 1542 passed (coverage 94.08%) at `fc1f7f9` (tree-identical to the round-10 final head), 1518 passed (coverage 94.28%) at `76b0b45` (tree-identical to the round-9 final head), the round-9 suite collects 45 and the round-10 suite 24 — all matching the recorded literals, arithmetic included (17+7=24, 36+9=45). Automated checks pin the suite sizes against live collections and the identities in NOW.md. RED: the record test 1 failed | round-11 suite, the replay record here |
-| L8 the self-gate size figure was stale | Re-measured at the round-11 state: the round-11 code-and-tests diff (`git diff a74ab1d… HEAD -- src tests`, 11 files, 242968 bytes re-measured through the round-12 follow-up, under the 512 KiB cap) — the REAL CLI exits 1 (decision=block), at the round-11 state with DG-009 x4 + DG-010 x2 + DG-006 x1 (the enumeration below; through the round-12 follow-up the same diff measures DG-009 x5 + DG-010 x4 + DG-006 x2, stated in the self-gate section below); a live anti-staleness check recomputes the diff and compares it with the stated figure, so a future round that forgets to re-measure fails the suite (it caught this row's own first draft). RED: the figure test 1 failed | round-11 suite, the self-gate section below |
+| L8 the self-gate size figure was stale | Re-measured at the round-11 state: the round-11 code-and-tests diff (`git diff a74ab1d… 5c23131… -- src tests`, 11 files, 242968 bytes, measured at `5c23131…` — restated as a HISTORICAL pairing by round-13, Claude N1, after the live-tree comparison broke on a later src change; under the 512 KiB cap) — the REAL CLI exits 1 (decision=block), at the round-11 state with DG-009 x4 + DG-010 x2 + DG-006 x1 (the enumeration below; through the round-12 follow-up the same diff measured DG-009 x5 + DG-010 x4 + DG-006 x2, stated in the self-gate section below); the anti-staleness check verifies the stated pairing, so a future round that restates it wrongly fails the suite (it caught this row's own first draft). RED: the figure test 1 failed | round-11 suite, the self-gate section below |
 | L9 REVIEW_REQUEST.md still carried the round-8 brief | Replaced by the current round-11 review brief (scope: the round-11 fixes; the reproduction commands; the fresh-clone standard; the L/I checklist; the verdict format) | `REVIEW_REQUEST.md`, this commit |
 | I1 the CLI never exposed the bound evidence digest | `--stdout` ends with `gate: evidence_digest=sha256:…` — the report's own binding: byte-equal to the written report's field, identical across clocks (pinned), printed before the write so a refused write cannot suppress it (pinned). RED: 3 failed; the exact-stdout pin updated with the change named in the test | `cli.py`, round-11 suite, `test_deepseek_review_fixes.py`, `9fca776` |
 | I2 DG-003's class signal fired where DG-009 named no narrowing (the discovery-pattern keys) | python_files/python_classes/python_functions join the DG-009 config-surface rule, value-side and fail-closed: a value naming no pattern with the standard prefix (test_/Test) narrows; standard and WIDENING spellings stay clean (pinned). The narrowing KEY patterns — the pre-existing three included — are bound into the stage-config digest (the literal moves in the same commit). RED: 4 failed 2 passed | `diff_guard.py`, round-11 suite, `test_diff_guard.py` (digest literal), `6221dfb` |
@@ -949,9 +952,9 @@ evidence below.
 | N2 a >8 MiB BLOCK report was silently replaced by a PASS | The over-cap read of a REGULAR target now raises `_OversizedReportTargetError` and the write point refuses (needs_human, exit 2): Gate cannot read the target, so it cannot prove it is not a previously landed report under this run id — never a silent replace. ANY over-cap regular target is refused (fail-closed over-coverage, documented); the different-id small-report overwrite stays normal (pinned); the round-10 bounded-read pin is re-pointed with the review-mandated change named in its body. RED: the padded-BLOCK PASS rerun exited 0 and replaced; the over-cap garbage target was silently overwritten (2 failed). GREEN: both refused, targets intact | `cli.py`, round-12 suite, round-10 suite (re-pointed pin), `1db80ae` |
 | I2 `python_files = ["test_nothing.py"]` carries the standard `test_` prefix yet collects NOTHING — round-11's prefix comparison passed it clean | The comparison is now MATCHING, not prefixing: a pattern keeps the standard naming only when the canonical probe (`test_probe.py` / `TestProbe` / `test_probe`) actually matches it (fnmatchcase — pytest's own matching semantics); exact names and constrained globs narrow, the standard and widening spellings stay clean (pinned). The probe constants are bound into the stage-config digest. RED: 5 failed, 24 passed. GREEN: 29 passed (the round-11 I2 suite green alongside) | `diff_guard.py`, round-12 suite, `44dc238` |
 | L7 the round-11 success claim was wrong: "1596 tests at the round-11 final state" — the delivered round-11 head does not pass its own suite | Corrected by literal replay on every surface: `35919a9…` is 1 failed, 1595 passed (its own CI-locked pin correctly catches the unlocked ci.yml it ships); the 1596-green state is `9bd1e38…`, the follow-up ci commit (replayed in fresh worktrees: 1596 passed, coverage 94.01%, ruff/format/pyright clean, bandit "No issues identified"). The round-10/round-9 claims re-verified TRUE by replay: 1542 passed (94.08%) at `fc1f7f9`, 1518 passed (94.28%) at `76b0b45`. RED: 3 doc tests failed (NOW.md's record and PR-body text, README). GREEN: all three corrected | NOW.md (record + PR-body text), README.md, round-12 suite, this commit |
-| I7 the round-11 commit-count claim lacked the delivered hashes: "Round-11 itself is 15 commits" is not what the branch carries | Corrected to the exact delivered structure: round-11 is ONE squashed commit `35919a9…` on `fc1f7f9…` (itself the one-commit squashed round-10 delivery on `a74ab1d…`), plus the ci follow-up `9bd1e38…` — three commits over a74ab1d; the 15-commit per-item history was squashed by the owner before the push, so the per-item RED/GREEN literals live in the disposition table and the round-11 final report, not in the branch's commit messages. The branch-wide count is stated (95 commits over the merge base `a16106c…`) and verified live. RED: 2 doc tests failed. GREEN: both corrected, the count checkable | NOW.md, round-12 suite, this commit |
+| I7 the round-11 commit-count claim lacked the delivered hashes: "Round-11 itself is 15 commits" is not what the branch carries | Corrected to the exact delivered structure: round-11 is ONE squashed commit `35919a9…` on `fc1f7f9…` (itself the one-commit squashed round-10 delivery on `a74ab1d…`), plus the ci follow-up `9bd1e38…` — three commits over a74ab1d; the 15-commit per-item history was squashed by the owner before the push, so the per-item RED/GREEN literals live in the disposition table and the round-11 final report, not in the branch's commit messages. The branch-wide count is stated (95 commits over the fork's merge commit `a16106c…`) and verified live. RED: 2 doc tests failed. GREEN: both corrected, the count checkable | NOW.md, round-12 suite, this commit |
 | I8 the bandit claims were unverified — verify literally or correct them | Verified literally in fresh worktrees at every cited head: the pinned bandit reports "No issues identified" at `76b0b45…` (round-9 final), `fc1f7f9…` (round-10 final), `35919a9…` (the round-11 delivery) and `9bd1e38…` (the round-12 review head); the claims stand. A new automated pin runs the pinned bandit over `src` in the suite (zero findings), so a future regression fails the tests instead of rotting the claim. RED: the record test 1 failed (the live pin verified by design). GREEN: both | round-12 suite, NOW.md, this commit |
-| N1 the squash merge to main breaks main: the tests (the round-8 reachability proof), the PR-body citations and the byte figure all resolve branch-only objects | Decoupled: both git-dependent docs tests gate their enforcement on the session history being THIS checkout's own history (the session-5 branch head present and ancestral); on the branch the enforcement is unchanged and full, in the merged state the citations are historical prose and the checks hold as prose assertions — never unresolvable git errors. The breakage was reproduced literally in a simulated squash-merged clone (cat-file and the anchored diff both exit 128, pinned); the new round-12 figure anchors at the merge base `a16106c…` — on main's own history, live-checkable on both surfaces (pinned). RED captured literally before the fix (the session-local capture, disclosed): both tests' queries exit 128 in the merged state. GREEN: 1635 passed with the re-pointed tests. Follow-up (the coordinator's exact-head verification at dbfc891): the squash-stable pin's own first draft named a remote-tracking ref and failed in a plain clone of the delivery bundle (1 failed, 1645 passed there); the pin is now hermetic — object-graph verification plus a faithful post-squash simulation with fragile-anchor negative controls — and a suite-wide remote-tracking-ref scan (the regression test that fails on dbfc891) holds the whole delivered suite hermetic | round-8 suite, round-11 suite (both re-pointed), round-12 suite, `518f2e0`, the follow-up commit |
+| N1 the squash merge to main breaks main: the tests (the round-8 reachability proof), the PR-body citations and the byte figure all resolve branch-only objects | Decoupled: both git-dependent docs tests gate their enforcement on the session history being THIS checkout's own history (the session-5 branch head present and ancestral); on the branch the enforcement is unchanged and full, in the merged state the citations are historical prose and the checks hold as prose assertions — never unresolvable git errors. The breakage was reproduced literally in a simulated squash-merged clone (cat-file and the anchored diff both exit 128, pinned). ROUND-13 CORRECTION, disclosed: the round-12 figure anchored at the merge base `a16106c…` and the record called that "on main's own history" — WRONG; that commit is the FORK's own merge commit, official main never had it, and a plain clone of the squash-merged OFFICIAL main ran the suite with four failures (squash onto main 4 failed/1643; squash keeping the branch 2 failed; merge 1647; merge plus one src comment 2 failed — the byte figure was also pinned against the live tree). The round-13 fix anchors everything at the official merge base `1680004…` and restates the figures as HISTORICAL pairings (measured head ↔ stated bytes, verified between immutable objects, prose after any later change); the round-13 suite replays the round-12 N1 tests against a simulated post-squash official-main clone and a later-src-change worktree. RED captured literally before the fix (the session-local capture, disclosed): both tests' queries exit 128 in the merged state. GREEN: 1635 passed with the re-pointed tests. Follow-up (the coordinator's exact-head verification at dbfc891): the squash-stable pin's own first draft named a remote-tracking ref and failed in a plain clone of the delivery bundle (1 failed, 1645 passed there); the pin is now hermetic — object-graph verification plus a faithful post-squash simulation with fragile-anchor negative controls — and a suite-wide remote-tracking-ref scan (the regression test that fails on dbfc891) holds the whole delivered suite hermetic | round-8 suite, round-11 suite (both re-pointed), round-12 suite, `518f2e0`, the follow-up commit, the round-13 suite |
 | N3 a same-named method in a DIFFERENT class false-blocked the change (round-10's shadow rule compared (name, indent) only) | The comparison is CLASS-SCOPED: the enclosing class is resolved from the merged context+added window in new-file line order; a same-named method in a different class is clean (the real CLI passes it, exit 0), while a same-class redefinition, a module-level shadow and a header-invisible shadow (fail closed, documented boundary, pinned) signal exactly as before. RED: 2 failed, 32 passed. GREEN: 37 passed | `diff_guard.py`, round-12 suite, `97c5114` |
 | N4 the report-directory lock hung forever when a holder never released | The acquire polls LOCK_NB under a bounded deadline (10s default, module constants): on timeout the write is REFUSED (needs_human, exit 2, the directory and timeout named) — never a hang, never a silent replace; once the holder releases the very same run writes normally (pinned); the round-10 race pins stay green. RED: 2 failed, 34 passed (the held lock outlived a 3-second join deadline; the constants did not exist). GREEN: 36 passed | `cli.py`, round-12 suite, `e10a4f8` |
 
@@ -984,7 +987,7 @@ equalled the anchor itself, so the assertion was an
 ancestor-of-itself no-op that never discriminated stable from
 fragile anchors. The fix keeps the test and makes its verification
 hermetic — object-graph facts only, plus a FAITHFUL post-squash
-simulation (main's real nine-commit history plus exactly one squash
+simulation (main's real history plus exactly one squash
 commit carrying the branch tree, built from objects only) in which
 the anchor resolves and the anchored diff runs while the fragile
 branch-only heads `a74ab1d…` and `41d52ee…` do not, proving the
@@ -996,18 +999,40 @@ re-verified literally — 1647 passed in a plain bundle clone with
 zero refs. The pre-fix RED, the diagnosis and both surfaces'
 evidence are in the round-12 final report's follow-up section.
 
+Round-13 (Claude N1) correction, disclosed: the follow-up's own
+anchor was still wrong. `a16106c…` is the FORK's own merge commit —
+`Merge pull request #3 from junky1991live-sudo/main` in the fork
+`mememamaly-oss/Gate-core` — and was never an object on OFFICIAL
+main's history (`junky1991live-sudo/Gate-core`); the true merge base
+with official main is `1680004b7355d5fac283ec935fbdc30e2205da87`
+(official main's own head, an ancestor of this branch). A plain
+clone of the squash-merged official main could not resolve the
+fork commit at all, and the round-12 suite ran there with FOUR
+failures (the coordinator's reproduction: squash onto main 4
+failed/1643; squash keeping the branch 2 failed; merge 1647;
+merge plus one src comment 2 failed — the historical byte figure was
+pinned against the live tree, so it broke after any src change).
+The round-13 record states the removed dependencies and the squash
+proof in official clones.
+
 ## Self-gating at the round-12 state
 
-The round-12 code-and-tests diff from the squash-stable anchor measures 1076736 bytes
-(`git diff a16106c… HEAD -- src tests` — over the 512 KiB Diff Guard
-cap, so the REAL CLI runs over the round-12 changes diff instead:
-`git diff 9bd1e38… HEAD -- src tests`, 108171 bytes, under the
-cap). The a16106c anchor sits on main's own history, so the figure —
-and the live anti-staleness pin that recomputes it — hold on the
-branch AND after the squash merge (N1's decoupling, pinned). The
-pin itself was made hermetic by the follow-up below: the
-coordinator's exact-head verification caught its first draft naming
-a remote-tracking ref — clone layout, not delivered history.
+The round-12 code-and-tests diff (measured at
+`5c231319fff2e8e42cda4ad2cc21813ca37600c1`: 1054172 bytes over the
+official merge base `1680004b7355d5fac283ec935fbdc30e2205da87`,
+`git diff 1680004… 5c23131… -- src tests` — over the 512 KiB Diff
+Guard cap, so the REAL CLI runs over the round-12 changes diff
+instead: `git diff 9bd1e38… 5c23131… -- src tests`, 108171 bytes,
+under the cap). Round-13 (Claude N1) corrected the anchor and the
+kind of figure: `1680004…` is the TRUE merge base with official
+main — the fork's own merge commit `a16106c…` the round-12 record
+anchored at never sat "on main's own history"; official main never
+had that object, and a plain clone of the squash-merged official
+main ran the suite with four failures. The figure is now a
+HISTORICAL pairing — stated with the head it was measured at and
+verified between the two immutable objects wherever they exist —
+never a live-tree comparison, so a later src change (or the squash
+merge itself) holds it as prose instead of failing the suite.
 
 - The REAL CLI (`uv run gate --diff <the changes diff> --stdout`)
   exits 1 — `decision=block`, the trace citing the findings below,

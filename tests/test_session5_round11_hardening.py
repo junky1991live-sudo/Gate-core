@@ -1186,22 +1186,27 @@ class TestSelfGateFigureRound11:
         import shutil
         import subprocess
 
-        now = (REPO_ROOT / "NOW.md").read_text(encoding="utf-8")
-        match = _re.search(r"round-11 code-and-tests diff[^\n]*?([\d,]+) bytes", now)
+        now = " ".join((REPO_ROOT / "NOW.md").read_text(encoding="utf-8").split())
+        head_match = _re.search(r"round-11 code-and-tests diff.*?measured at `([0-9a-f]{40})`", now)
+        assert head_match, "the round-11 self-gate section must state its measured head"
+        match = _re.search(r"round-11 code-and-tests diff.*?([\d,]+) bytes", now)
         assert match, "the round-11 self-gate section must state its byte figure"
         stated = int(match.group(1).replace(",", ""))
         git = shutil.which("git")
         assert git is not None
-        # Round-12 (Claude N1) decoupled this live anti-staleness check
-        # from the squash merge: its anchor (a74ab1d…) is a branch-only
-        # commit, so after the squash merge to main a plain clone has
-        # no such object and the diff itself fails ("bad revision",
-        # exit 128 — reproduced literally in the round-12 suite's
-        # simulated squash-merged clone). The LIVE recomputation runs
-        # exactly where the anchor exists — on the branch (and any
-        # clone of it), the state where the re-measure discipline
-        # applies; in the merged state the figure stays as stated prose
-        # (checked below), never an unresolvable git error.
+        # Round-12 (Claude N1) decoupled this anti-staleness check
+        # from the squash merge; round-13 (Claude N1) decoupled it
+        # from the LIVE TREE as well: the figure is a HISTORICAL
+        # pairing — the byte count at the head it was measured at —
+        # and the pairing is verified between the two immutable
+        # objects exactly where both exist (on the branch and any clone
+        # of it; the anchor a74ab1d… is a branch-only commit, so a
+        # plain clone of main after the squash merge holds the figure
+        # as stated prose). The pre-round-13 check recomputed
+        # ``git diff a74ab1d… HEAD`` at ANY head where the anchor
+        # resolved, so one later src comment failed this test (the
+        # coordinator's merge-plus-src-comment reproduction).
+        measured_head = head_match.group(1)
         anchored = subprocess.run(  # noqa: S603 — read-only history query, disclosed
             [git, "cat-file", "-e", "a74ab1df51a7d2dffd663bce993e81765dc6f1f6"],
             cwd=REPO_ROOT,
@@ -1209,13 +1214,20 @@ class TestSelfGateFigureRound11:
             timeout=120,
             check=False,
         )
-        if anchored.returncode == 0:
+        head_resolves = subprocess.run(  # noqa: S603 — read-only history query, disclosed
+            [git, "cat-file", "-e", measured_head],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        if anchored.returncode == 0 and head_resolves.returncode == 0:
             completed = subprocess.run(  # noqa: S603 — read-only history query, disclosed
                 [
                     git,
                     "diff",
                     "a74ab1df51a7d2dffd663bce993e81765dc6f1f6",
-                    "HEAD",
+                    measured_head,
                     "--",
                     "src",
                     "tests",
@@ -1228,4 +1240,4 @@ class TestSelfGateFigureRound11:
             )
             assert completed.returncode == 0, completed.stderr
             live = len(completed.stdout.encode("utf-8"))
-            assert stated == live, f"NOW.md states {stated} bytes; the tree measures {live}"
+            assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"

@@ -51,6 +51,11 @@ N2 were treated as one design requirement with two dispositions.
   merge to main the checks hold as prose assertions, never
   unresolvable git errors; the round-12 figure anchors at the merge
   base with main (squash-stable, live-checkable on both surfaces).
+  Round-13 correction, disclosed: that anchor (`a16106c…`) was the
+  FORK's own merge commit — official main never had it; the true
+  merge base with official main is `1680004…`, and the figures are
+  restated as historical pairings (measured head ↔ stated bytes),
+  never live-tree comparisons.
 - Class-scoped shadows (N3): a same-named method added to a DIFFERENT
   class no longer false-blocks; a same-class redefinition, a
   module-level shadow and a header-invisible shadow (fail closed)
