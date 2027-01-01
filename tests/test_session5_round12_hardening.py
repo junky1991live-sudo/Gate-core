@@ -1082,11 +1082,14 @@ class TestN1SquashMergeDecouplingRound12:
         assert run_git("cat-file", "-e", SESSION_BRANCH_HEAD, cwd=sim).returncode != 0
         # The branch state (this checkout): the session head exists
         # and is ancestral — the guard enforces everything. Round-13
-        # (Claude N1): the branch half is GATED — a plain clone of
-        # official main after the squash merge carries no session
-        # head at all, and the unguarded assertions were two of the
-        # four reproduced CI failures there.
-        if run_git("cat-file", "-e", SESSION_BRANCH_HEAD, cwd=REPO_ROOT).returncode == 0:
+        # (Claude N1): the branch half is GATED on the full
+        # session-history check — a plain clone of official main
+        # after the squash merge carries no session head at all, and
+        # a clone that merely FETCHED the branch objects still has
+        # them unreachable from HEAD (existence alone is not the
+        # branch state; the unguarded assertions were two of the four
+        # reproduced CI failures).
+        if session_history_is_this_checkout():
             assert (
                 run_git(
                     "merge-base", "--is-ancestor", SESSION_BRANCH_HEAD, "HEAD", cwd=REPO_ROOT
