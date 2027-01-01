@@ -774,16 +774,20 @@ class TestB1OrdinaryControlsRound14:
         assert not _dg009(result)
         assert not _blocking(result)
 
-    def test_a_docstring_only_placeholder_is_clean(self) -> None:
-        # The documented boundary: the cited forms carry a pass or an
-        # ellipsis body; a docstring-only placeholder is NOT one of
-        # them (the body's only statement is a string literal, and
-        # whether that is an intentional no-op or a placeholder is a
-        # human's call on the review, not a diff-provable disabling).
+    def test_a_docstring_only_placeholder_needs_a_human(self) -> None:
+        # REVERSED in round-15 (Claude B1): the docstring-only body is
+        # a confirmed disabling form — the real pytest collects the
+        # redefinition and runs NOTHING under it, so the failing
+        # original is gone. The round-14 "documented boundary" (the
+        # form stays clean) was the defect's cover; the body now
+        # signals like the other stub spellings.
         lines = (_spell("def test_", "placeholder():"), '    """described later"""')
         result = run_diff_guard(_modified_added_lines(lines))
-        assert not _dg009(result)
+        flagged = _dg009(result)
+        assert flagged, "the docstring-only stub body must signal"
+        assert all(f.severity == "medium" for f in flagged)
         assert not _blocking(result)
+        assert _soft_events(result)
 
     def test_a_brand_new_file_stub_with_no_original_is_clean_pin(self) -> None:
         # The added-file floor (pinned round-13): a new file whose
@@ -1248,11 +1252,15 @@ class TestDocsHonestyRound14:
         current = tail.split("## What exists right now")[-1]
         assert "tuple-unpack partial shapes" not in " ".join(current.split())
 
-    def test_review_request_is_the_current_round14_brief(self) -> None:
+    def test_review_request_is_the_current_brief(self) -> None:
+        # Re-pointed each round (the round-11 L9 pattern): the review
+        # brief always carries the CURRENT round; the round-15 docs
+        # sweep replaced it with the round-15 brief (the round-15
+        # suite pins its own current content in its record test).
         text = self._read("REVIEW_REQUEST.md")
-        assert "round 14" in text
-        assert SESSION_BRANCH_HEAD in text
-        assert "round-2 through round-14" in text
+        assert "round 15" in text
+        assert "ca5a398f4bbda195144560b2688515f4d5bba6e6" in text
+        assert "round-2 through round-14" not in text
 
     def test_readme_and_changelog_carry_the_round14_record(self) -> None:
         assert "- Round 14 —" in self._read("README.md")

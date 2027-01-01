@@ -1334,16 +1334,16 @@ class TestRound12RecordRound12:
             assert f"\n| {item_id} " in now, item_id
 
     def test_review_request_is_the_current_round12_brief(self) -> None:
-        # RE-POINTED in round-13 (Claude DOCS — the round-11 L9
-        # pattern), re-pointed again in round-14: the review brief
-        # always carries the CURRENT round; the round-14 docs sweep
-        # replaced it with the round-14 brief, and this pin follows
-        # (the round-14 suite pins the brief's current content in its
-        # own record test).
+        # RE-POINTED in round-13 (Claude DOCS - the round-11 L9
+        # pattern), re-pointed again in round-14 and round-15: the
+        # review brief always carries the CURRENT round; the round-15
+        # docs sweep replaced it with the round-15 brief, and this pin
+        # follows (the round-15 suite pins the brief's current content
+        # in its own record test).
         text = self._read("REVIEW_REQUEST.md")
-        assert "round 14" in text
-        assert "8062dae4a321e74de9bd948411b7c499ccd89a36" in text
-        assert "round-13 brief" not in text
+        assert "round 15" in text
+        assert "ca5a398f4bbda195144560b2688515f4d5bba6e6" in text
+        assert "round-14 brief" not in text
 
     def test_readme_carries_the_round12_bullet(self) -> None:
         assert "- Round 12 —" in self._read("README.md")
