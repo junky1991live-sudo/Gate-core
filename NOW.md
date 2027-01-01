@@ -1135,13 +1135,15 @@ none deferred, no scope creep. The baseline replay before any fix:
 
 The round-13 suite collects 106 tests (verified live by the
 round-13 record pin). The round-13 code-and-tests diff (measured at
-`6ccc30271e7f190e6c6828aa6b89a031689e17d0` — the round-13 code-final
-head, the commit before this record; this record commit adds tests
-and docs only): 1139905 bytes over the official merge base
+`028b933e9541d633137f623196b468e5a51b22e2` — the round-13 record
+head, this follow-up's re-measure there, the round-12 follow-up's
+own precedent): 1145220 bytes over the official merge base
 `1680004b7355d5fac283ec935fbdc30e2205da87` — over the 512 KiB Diff
 Guard cap, so the REAL CLI runs over the round-13 changes diff
-instead (`git diff 5c23131… 6ccc302… -- src tests`, 119551 bytes,
-under the cap):
+instead (`git diff 5c23131… 028b933… -- src tests`, 125542 bytes,
+under the cap). The code-final pairing at
+`6ccc30271e7f190e6c6828aa6b89a031689e17d0` measured 1139905 bytes,
+and the same changes diff there measured 119551 bytes:
 
 - The REAL CLI (`uv run gate --diff <the changes diff> --stdout`)
   exits 1 — decision=block, 7 findings (high=4, medium=3), ending
