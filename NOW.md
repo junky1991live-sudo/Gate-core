@@ -1255,7 +1255,9 @@ counts in the self-gating section).
 
 ## Self-gating at the round-15 state
 
-The round-15 suite collects 88 tests. The round-15 code-and-tests diff
+The round-15 suite collects 88 tests. Coverage at the delivery head:
+94% measured (3,329 statements, 201 missed — the enforced threshold
+is 90, `uv run pytest --cov=src/gate_core`). The round-15 code-and-tests diff
 (measured at `9715ed681e979de58067235a47dd1b34009b870d` — the round-15
 code head, the round-14 record's own convention): 1,303,342 bytes over
 the official merge base `1680004b7355d5fac283ec935fbdc30e2205da87` —

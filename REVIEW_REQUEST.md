@@ -80,8 +80,9 @@ at 1,966 collected (1,965 passed, 1 skipped — the standing-down
 round-13 pairing; the count is stated in NOW.md's current-state
 section as the round's record, and a later PR adding a test must stay
 green — the simulated-merge pin proves it),
-coverage above the enforced threshold (90) at the measured level
-recorded in NOW.md, ruff check clean, ruff format clean, pyright
+coverage above the enforced threshold (90 — measured at 94% for
+this delivery, the round-15 record in NOW.md states it), ruff check
+clean, ruff format clean, pyright
 strict **0 errors**, bandit **No issues identified**, `uv lock
 --check` clean. If you get anything else, the verdict is FAIL.
 Reviewers who cannot execute the suite should say so explicitly (an
