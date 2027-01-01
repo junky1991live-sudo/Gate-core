@@ -1052,6 +1052,15 @@ class TestN1SquashMergeDecouplingRound12:
     """
 
     def test_the_squash_merged_state_reproduces_the_breakage_pin(self, tmp_path: Path) -> None:
+        # Round-14 (Claude Info): a depth-1 clone carries no history
+        # objects — the proof stands down with an explicit skip
+        # instead of failing on the missing object (CI is a full
+        # fetch and unaffected).
+        if run_git("cat-file", "-e", OFFICIAL_MERGE_BASE).returncode != 0:
+            pytest.skip(
+                "the official merge base is not a local object here (a shallow "
+                "clone) — the squash proofs stand down, not verified in this clone"
+            )
         sim = _squash_merged_simulation(tmp_path)
         # The pre-fix breakage, pinned: every cited 40-hex head is an
         # unresolvable object in a plain clone of official main after
@@ -1076,6 +1085,15 @@ class TestN1SquashMergeDecouplingRound12:
         )
 
     def test_the_decoupling_guard_distinguishes_both_states(self, tmp_path: Path) -> None:
+        # Round-14 (Claude Info): a depth-1 clone carries no history
+        # objects — the proof stands down with an explicit skip
+        # instead of failing on the missing object (CI is a full
+        # fetch and unaffected).
+        if run_git("cat-file", "-e", OFFICIAL_MERGE_BASE).returncode != 0:
+            pytest.skip(
+                "the official merge base is not a local object here (a shallow "
+                "clone) — the squash proofs stand down, not verified in this clone"
+            )
         sim = _squash_merged_simulation(tmp_path)
         # The merged state: the session head is absent from the
         # object store — the guard skips the git-dependent half.
@@ -1098,6 +1116,15 @@ class TestN1SquashMergeDecouplingRound12:
             )
 
     def test_the_round12_figure_anchor_is_squash_stable_pin(self, tmp_path: Path) -> None:
+        # Round-14 (Claude Info): a depth-1 clone carries no history
+        # objects — the proof stands down with an explicit skip
+        # instead of failing on the missing object (CI is a full
+        # fetch and unaffected).
+        if run_git("cat-file", "-e", OFFICIAL_MERGE_BASE).returncode != 0:
+            pytest.skip(
+                "the official merge base is not a local object here (a shallow "
+                "clone) — the squash proofs stand down, not verified in this clone"
+            )
         # The round-12 self-gate figure anchors at the TRUE merge base
         # with official main (1680004…) — a commit on OFFICIAL main's
         # own history and an ancestor of this branch, so it exists in

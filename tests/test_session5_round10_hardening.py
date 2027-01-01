@@ -162,12 +162,24 @@ class TestShadowedTestRound10:
         # A differently-indented def lives in a DIFFERENT scope — Python
         # does not shadow the original, so it is not a shadowing change
         # (a nested helper named like a test is legitimate).
+        # Round-14 (Claude B1) alignment: the added lines form a
+        # two-line stub def, and the stub SHAPE is now a needs_human
+        # signal wherever the disabled original is not visible — a
+        # medium finding plus a soft event, never a silent pass, never
+        # a block. The SHADOW comparison itself stays silent exactly
+        # as this pin demands (no high finding, the run passes).
         diff = self.make_shadow_diff(
             context_defs=("    def test_existing(self):",),
             added=("", "def test_existing():", "    pass"),
         )
         result = run_diff_guard(diff)
-        assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        blocking = [
+            f
+            for f in result.findings
+            if f.rule_id == "GATE-DG-009" and f.severity in ("high", "critical")
+        ]
+        assert not blocking, "a differently-indented def is not a shadow"
+        assert result.stage_result.outcome == "passed"
 
     def test_shadow_outside_the_hunk_context_stays_invisible_boundary(self) -> None:
         # Honest boundary, pinned: Gate (M0) sees ONLY the diff — an
@@ -185,7 +197,17 @@ class TestShadowedTestRound10:
             "+" + "    pass",
         ]
         result = run_diff_guard("\n".join(lines) + "\n")
-        assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+        # Round-14 (Claude B1) alignment: the added two-line stub def is
+        # the needs_human tier (an out-of-window original may exist),
+        # so the medium signal stands — but no shadow BLOCKS, exactly
+        # as the boundary pin demands.
+        blocking = [
+            f
+            for f in result.findings
+            if f.rule_id == "GATE-DG-009" and f.severity in ("high", "critical")
+        ]
+        assert not blocking, "an out-of-context original never blocks"
+        assert result.stage_result.outcome == "passed"
 
     def test_disabling_marker_on_existing_test_still_signals_control(self) -> None:
         # Control: the round-5/9 marker rules still fire for an

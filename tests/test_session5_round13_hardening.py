@@ -291,6 +291,15 @@ class TestN1SquashProofRound13:
     """
 
     def test_the_official_merge_base_survives_the_squash_pin(self, tmp_path: Path) -> None:
+        # Round-14 (Claude Info): a depth-1 clone carries no history
+        # objects — the proof stands down with an explicit skip
+        # instead of failing on the missing object (CI is a full
+        # fetch and unaffected).
+        if run_git("cat-file", "-e", OFFICIAL_MERGE_BASE).returncode != 0:
+            pytest.skip(
+                "the official merge base is not a local object here (a shallow "
+                "clone) — the squash proof stands down, not verified in this clone"
+            )
         sim = _post_squash_official_main(tmp_path)
         # Official main's own history is the squash commit's parent:
         # the merge base resolves, is ancestral, and the anchored diff
@@ -314,6 +323,14 @@ class TestN1SquashProofRound13:
     def test_the_round12_n1_suite_holds_in_a_clone_of_official_main_after_the_squash(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Round-14 (Claude Info): the same depth-1 guard — the replay
+        # constructs its simulation from history objects and stands
+        # down where they are absent.
+        if run_git("cat-file", "-e", OFFICIAL_MERGE_BASE).returncode != 0:
+            pytest.skip(
+                "the official merge base is not a local object here (a shallow "
+                "clone) — the replay stands down, not verified in this clone"
+            )
         # The replay: the round-12 file's own N1 tests, run against a
         # simulated post-squash clone of official main. At the review
         # head they fail there (the four CI failures the coordinator
@@ -379,15 +396,28 @@ class TestN1SquashProofRound13:
         # the stated head, recomputed live only while this checkout IS
         # that head (the delivered state); at any other head it is
         # historical prose.
-        if run_git("cat-file", "-e", stated_head).returncode == 0:
-            head = run_git("rev-parse", "HEAD")
-            assert head.returncode == 0
-            if head.stdout.strip() == stated_head:
-                completed = run_git("diff", OFFICIAL_MERGE_BASE, "HEAD", "--", "src", "tests")
-                assert completed.returncode == 0, completed.stderr
-                live = len(completed.stdout.encode("utf-8"))
-                stated = int(figure.group(1).replace(",", ""))
-                assert stated == live, f"NOW.md states {stated} bytes; the tree measures {live}"
+        # Round-14 (Claude R4): standing down is an explicit SKIP — the
+        # pairing is verified live only where BOTH objects resolve, and
+        # the stand-down is visible in the suite output as skipped,
+        # never reported as a passed check that did not run.
+        if run_git("cat-file", "-e", stated_head).returncode != 0:
+            pytest.skip(
+                "the measured head is not a local object here (a shallow or "
+                "post-squash clone) — the round-12 byte-figure pairing stands "
+                "down, not verified in this clone"
+            )
+        head = run_git("rev-parse", "HEAD")
+        assert head.returncode == 0
+        if head.stdout.strip() != stated_head:
+            pytest.skip(
+                "this checkout is not the measured head — the figure is "
+                "historical prose here and the pairing stands down"
+            )
+        completed = run_git("diff", OFFICIAL_MERGE_BASE, "HEAD", "--", "src", "tests")
+        assert completed.returncode == 0, completed.stderr
+        live = len(completed.stdout.encode("utf-8"))
+        stated = int(figure.group(1).replace(",", ""))
+        assert stated == live, f"NOW.md states {stated} bytes; the tree measures {live}"
 
 
 class TestN1HermeticRegressionRound13:
@@ -413,10 +443,14 @@ class TestN1HermeticRegressionRound13:
         # The official merge base is an ancestor of the branch (this
         # checkout's own history, where the session history is
         # present) — the premise every helper rests on.
-        if session_history_is_this_checkout():
-            assert (
-                run_git("merge-base", "--is-ancestor", OFFICIAL_MERGE_BASE, "HEAD").returncode == 0
+        # Round-14 (Claude R4): the stand-down is an explicit SKIP —
+        # the premise check never reports passed without running.
+        if not session_history_is_this_checkout():
+            pytest.skip(
+                "this checkout does not carry the session-5 history — the "
+                "ancestry premise stands down, not verified in this clone"
             )
+        assert run_git("merge-base", "--is-ancestor", OFFICIAL_MERGE_BASE, "HEAD").returncode == 0
 
 
 # ---------------------------------------------------------------------------
@@ -1100,12 +1134,21 @@ class TestR2PrefixOrGlobDiscoveryRound13:
         ):
             assert self._narrowed(body), body
 
-    def test_an_exact_name_that_is_the_canonical_probe_is_clean(self) -> None:
-        # ``python_classes = TestProbe`` collects the canonical class
-        # (the prefix matches the probe); it narrows nothing the rule
-        # watches.
-        assert not self._narrowed("[pytest]\n" + _spell("python_classes = ", "TestProbe"))
-        assert not self._narrowed("[pytest]\n" + _spell("python_functions = ", "test_probe"))
+    def test_an_exact_name_that_is_the_canonical_probe_fires_round14_pin(self) -> None:
+        # Round-14 (Claude I2) REVERSED this pin: the probe-exact
+        # spellings (``python_classes = TestProbe``,
+        # ``python_functions = test_probe``) were clean here because
+        # the comparison asked whether the PROBE name started with
+        # the value — but the real suite has no such name, the real
+        # pytest collects NOTHING under the value and the suite
+        # quietly goes green. The corrected comparison asks whether
+        # the value is a prefix of the canonical CONVENTION
+        # (``test_``/``Test``); the probe-exact spellings are longer
+        # and narrow, so they FIRE (verified against the real pytest
+        # in the round-14 suite; the round-13 file's copy of the
+        # clean assertion is gone with the retune).
+        assert self._narrowed("[pytest]\n" + _spell("python_classes = ", "TestProbe"))
+        assert self._narrowed("[pytest]\n" + _spell("python_functions = ", "test_probe"))
 
     def test_the_real_pytest_collects_under_the_prefix_spellings(self, tmp_path: Path) -> None:
         # The semantics are pinned against the REAL pytest (the
@@ -1414,9 +1457,17 @@ class TestRound13RecordRound13:
         figure = _re.search(r"round-13 code-and-tests diff.*?([\d,]+) bytes", now)
         assert figure, "the round-13 self-gate figure must state its byte count"
         measured_head = match.group(1)
-        if run_git("cat-file", "-e", measured_head).returncode == 0:
-            completed = run_git("diff", OFFICIAL_MERGE_BASE, measured_head, "--", "src", "tests")
-            assert completed.returncode == 0, completed.stderr
-            live = len(completed.stdout.encode("utf-8"))
-            stated = int(figure.group(1).replace(",", ""))
-            assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"
+        # Round-14 (Claude R4): the same honest-skip discipline — a
+        # pairing that cannot be verified here reports SKIPPED, never
+        # passed.
+        if run_git("cat-file", "-e", measured_head).returncode != 0:
+            pytest.skip(
+                "the measured head is not a local object here (a shallow or "
+                "post-squash clone) — the round-13 byte-figure pairing stands "
+                "down, not verified in this clone"
+            )
+        completed = run_git("diff", OFFICIAL_MERGE_BASE, measured_head, "--", "src", "tests")
+        assert completed.returncode == 0, completed.stderr
+        live = len(completed.stdout.encode("utf-8"))
+        stated = int(figure.group(1).replace(",", ""))
+        assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"

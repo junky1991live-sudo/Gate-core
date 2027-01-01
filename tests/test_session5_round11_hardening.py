@@ -1221,23 +1221,30 @@ class TestSelfGateFigureRound11:
             timeout=120,
             check=False,
         )
-        if anchored.returncode == 0 and head_resolves.returncode == 0:
-            completed = subprocess.run(  # noqa: S603 — read-only history query, disclosed
-                [
-                    git,
-                    "diff",
-                    "a74ab1df51a7d2dffd663bce993e81765dc6f1f6",
-                    measured_head,
-                    "--",
-                    "src",
-                    "tests",
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
+        # Round-14 (Claude R4): standing down is an explicit SKIP — the
+        # suite output must say NOT VERIFIED HERE, never a silent pass.
+        if anchored.returncode != 0 or head_resolves.returncode != 0:
+            pytest.skip(
+                "the round-11 figure anchor is not a local object here (a shallow "
+                "or post-squash clone) — the byte-figure pairing stands down, "
+                "not verified in this clone"
             )
-            assert completed.returncode == 0, completed.stderr
-            live = len(completed.stdout.encode("utf-8"))
-            assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"
+        completed = subprocess.run(  # noqa: S603 — read-only history query, disclosed
+            [
+                git,
+                "diff",
+                "a74ab1df51a7d2dffd663bce993e81765dc6f1f6",
+                measured_head,
+                "--",
+                "src",
+                "tests",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        live = len(completed.stdout.encode("utf-8"))
+        assert stated == live, f"NOW.md states {stated} bytes; the pairing measures {live}"

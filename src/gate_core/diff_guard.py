@@ -418,7 +418,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatchcase
@@ -862,9 +862,37 @@ _PYTHON_FUNCTIONS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_function
 #: the platform case-folding of ``fnmatch`` itself). Fail-closed
 #: over-coverage, documented: an odd pattern that happens to match
 #: the probe still passes.
+#: Round-14 (Claude I2): the probe names are no longer the prefix
+#: comparison for ``python_classes``/``python_functions`` — asking
+#: whether the probe name starts with the value let the probe-exact
+#: spelling itself (``python_functions = test_probe``) pass clean
+#: although the real suite has no ``test_probe*`` function, the real
+#: pytest collects NOTHING under it and the suite quietly goes green.
+#: The prefix keys now compare against the canonical CONVENTION
+#: prefixes (``test_`` for functions, ``Test`` for classes — see
+#: ``_value_keeps_standard_naming``), and the probe names remain the
+#: glob comparison for ``python_files`` and the digest binding.
 _DISCOVERY_PROBE_FILENAME: str = "test_probe.py"
 _DISCOVERY_PROBE_CLASS: str = "TestProbe"
 _DISCOVERY_PROBE_FUNCTION: str = "test_probe"
+
+#: Round-14 (Claude I2): the canonical CONVENTION prefixes of the
+#: default discovery — every conventional function name starts with
+#: ``test_`` and every conventional class name with ``Test``. A
+#: ``python_functions``/``python_classes`` value (a plain prefix, or a
+#: glob) keeps the standard naming only when it still matches EVERY
+#: conventional name; a value longer than the convention narrows the
+#: suite (it drops at least one conventional name) and fires.
+_DISCOVERY_CONVENTION_FUNCTION: str = "test_"
+_DISCOVERY_CONVENTION_CLASS: str = "Test"
+
+#: Round-14 (Claude I2): the glob probe set — the identifier-char
+#: samples a glob entry must still match on TOP of the convention
+#: prefix to count as keeping the naming (a pattern that misses any
+#: conventional name narrows). Underscore included: conventional
+#: names are identifiers, so every sample is a name pytest could
+#: collect under the defaults.
+_DISCOVERY_GLOB_PROBE_SUFFIXES: tuple[str, ...] = ("a", "A", "z", "Z", "0", "9", "_")
 
 #: Round-3 review hardening (Perplexity major): inline suppressions must
 # never be invisible. Round-5 review hardening (C1) completes the
@@ -944,7 +972,18 @@ _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
 #: differently-cased spelling suppresses nothing in the real tool and
 #: must not raise); prose naming the tool without the directive stays
 #: clean.
-_GITLEAKS_ALLOW_ANYWHERE: re.Pattern[str] = re.compile(r"gitleaks\s*:\s*allow\b")
+#: Round-14 (Claude B2): the trailing word boundary is GONE — the real
+#: tool's own directive check is an unanchored pattern, so the
+#: SUBSTRING silences a real finding inside ``gitleaks:allowed``,
+#: ``gitleaks:allowlist``, ``gitleaks:allow_test`` and
+#: ``gitleaks:allow2`` exactly like the bare directive while the
+#: bounded pattern passed all four silently (the coordinator's
+#: reproduced forms). Any added line containing the directive
+#: SUBSTRING (case-sensitive) is a suppression — fail-closed
+#: over-coverage, documented: any longer word merely STARTING with
+#: the directive (``gitleaks:allowance``) also signals, because the
+#: diff cannot tell it from a real suppression.
+_GITLEAKS_ALLOW_ANYWHERE: re.Pattern[str] = re.compile(r"gitleaks\s*:\s*allow")
 
 #: Round-5 review hardening (C3): the test-evidence surfaces — snapshot
 #: and golden files the suite compares against. Editing one is exactly
@@ -1457,6 +1496,39 @@ def _visible_window(
     return window
 
 
+def _enclosing_scope_at(window: Sequence[tuple[int, str]], index: int, indent: int) -> str | None:
+    """The enclosing class scope of the window line at ``index``.
+
+    ``None`` marks a module-level line (indent 0, no enclosing class);
+    ``_UNDETERMINED_SCOPE`` marks a line whose enclosing class header
+    is not in the window.
+    Round-14 (Claude N3): the walk-back may NOT cross a hunk gap. The
+    merged window collapses the lines the diff does not show, so a
+    class header can sit INSIDE the gap — invisible — between two
+    hunks; the nearest preceding VISIBLE header then belongs to a
+    different region of the file, and resolving through it
+    false-blocked a same-named method added to the invisible class
+    (the coordinator's reproduction). The walk stops at the first
+    line-number gap: the scope of a line whose header is not
+    contiguously visible is undetermined, and the comparison tier the
+    caller assigns it never hard-blocks.
+    """
+    if indent == 0:
+        return None
+    current = window[index][0]
+    for back in range(index - 1, -1, -1):
+        previous, text = window[back]
+        if previous != current - 1:
+            return _UNDETERMINED_SCOPE  # a hunk gap: the header may sit inside it
+        current = previous
+        class_match = _ANY_CLASS_DEFINITION.match(text)
+        if class_match is None:
+            continue
+        if len(text) - len(text.lstrip(" ")) < indent:
+            return class_match.group(1)
+    return _UNDETERMINED_SCOPE
+
+
 def _enclosing_class_scopes(window: Sequence[tuple[int, str]]) -> dict[int, str | None]:
     """Each visible ``def test_*`` line number -> its enclosing class scope.
 
@@ -1471,24 +1543,17 @@ def _enclosing_class_scopes(window: Sequence[tuple[int, str]]) -> dict[int, str 
     whatever its name — a unittest-style class not named ``Test*`` is
     collected by pytest exactly like a ``Test*`` class, and its
     methods' scope must resolve like any other.
+    Round-14 (Claude N3): the walk-back stops at a hunk gap (see
+    ``_enclosing_scope_at``) — a header that would only resolve
+    through a gap is not evidence, so the scope stays undetermined
+    and the comparison fails closed at needs_human.
     """
     scopes: dict[int, str | None] = {}
     for position, (number, text) in enumerate(window):
-        match = _TEST_FUNCTION_DEFINITION.match(text)
-        if match is None:
+        if _TEST_FUNCTION_DEFINITION.match(text) is None:
             continue
         indent = len(text) - len(text.lstrip(" "))
-        scope: str | None = None if indent == 0 else _UNDETERMINED_SCOPE
-        for back in range(position - 1, -1, -1):
-            _, earlier = window[back]
-            class_match = _ANY_CLASS_DEFINITION.match(earlier)
-            if class_match is None:
-                continue
-            earlier_indent = len(earlier) - len(earlier.lstrip(" "))
-            if earlier_indent < indent:
-                scope = class_match.group(1)
-                break
-        scopes[number] = scope
+        scopes[number] = _enclosing_scope_at(window, position, indent)
     return scopes
 
 
@@ -1738,7 +1803,7 @@ def _shadowed_definition_findings(
     return findings
 
 
-#: Round-13 (Claude R1+B1): the rebind/del evasion detector — tiered by
+#: Round-13 (Claude R1+B1) — the rebind/del evasion detector, tiered by
 #: what the diff can PROVE. A test-named assignment target (including
 #: the chained, annotated and keyword-argument spellings), a ``del``
 #: whose target names a test, an ``import … as test_x`` rebind, the
@@ -1759,28 +1824,54 @@ def _shadowed_definition_findings(
 #: The right-hand side never decides the tier (the round-12 floor —
 #: structured RHS clean, bare RHS blocking — let the ``= []`` and
 #: ``= ""`` rebinds through while blocking ``test_value = 5``).
-_REBIND_ASSIGNMENT_TARGET: re.Pattern[str] = re.compile(
-    r"(?:^|[\s,(\[{=])((?:test_|Test)\w+)\s*(?::[^=\n]+)?\s*=(?!=)"
-)
-#: A dotted class-attribute rebind: ``TestPay.test_refund = …`` (the
-#: attribute is the assignment target — a plain call or read of the
-#: method does not match).
-_CLASS_ATTRIBUTE_REBIND: re.Pattern[str] = re.compile(
-    r"\b(?P<cls>Test\w+)\s*\.\s*(?P<attr>test_\w+)\s*(?::[^=\n]+)?\s*=(?!=)"
-)
-#: A dotted class-attribute delete: ``del TestPay.test_refund``.
-_CLASS_ATTRIBUTE_TARGET: re.Pattern[str] = re.compile(
-    r"\b(?P<cls>Test\w+)\s*\.\s*(?P<attr>test_\w+)\b"
-)
+#:
+#: Round-14 (Claude B1+R1): the marker-table spellings were only the
+#: ONE-LINE shapes, and the plain-regex target search flagged lines
+#: that can never rebind a name. The detector now PARSES the line
+#: first (see the helpers below) and the candidate set grows to every
+#: reproduced silent form: the two-line stub bodies (the docstring-
+#: plus-pass and the formatter-produced spellings included), the
+#: plain and parenthesised ``test_*`` imports, the ``__test__``
+#: falsy spellings behind ANY test-like receiver, the setattr forms
+#: and the tuple unpacking — while the ordinary shapes the round-14
+#: review reproduced as false positives (a pure or trailing comment, a
+#: keyword argument in a call or a signature, a subscript write or
+#: delete on a mapping) never become candidates at all, and a local
+#: test-named rebind in ANOTHER class than the visible method no
+#: longer hard-blocks (the class scope is part of the provability
+#: check — the round-13 tier compared (name, indent) only).
 _DEL_STATEMENT: re.Pattern[str] = re.compile(r"^\s*del\b\s*(?P<targets>.+?)\s*$")
 _BARE_TESTNAMED_TARGET: re.Pattern[str] = re.compile(r"\b(?P<name>(?:test_|Test)\w+)\b")
-_IMPORT_AS_TEST_REBIND: re.Pattern[str] = re.compile(
-    r"^\s*(?:from\s+\S+\s+)?import\b[^\n]*\bas\s+((?:test_|Test)\w+)\b"
+#: A dotted attribute rebind — ``receiver.attr = …`` — with a
+#: test-named attribute; the receiver is filtered in code (a ``Test*``
+#: name, a visible unittest class, or a test-like class name).
+_DOTTED_ATTRIBUTE_REBIND: re.Pattern[str] = re.compile(
+    r"\b(?P<cls>\w+)\s*\.\s*(?P<attr>test_\w+)\s*(?::[^=\n]+)?\s*=(?!=)"
 )
-_TEST_SWITCH_ASSIGNMENT: re.Pattern[str] = re.compile(
-    r"(?:^|[\s,(\[{=])(?P<receiver>(?:test_|Test)\w+)\s*\.\s*__test__\s*"
-    r"(?::[^=\n]+)?\s*=\s*(?:False|0|None|'')\s*(?:#.*)?$"
+#: A dotted attribute delete target — ``del receiver.attr``.
+_DOTTED_ATTRIBUTE_TARGET: re.Pattern[str] = re.compile(
+    r"\b(?P<cls>\w+)\s*\.\s*(?P<attr>test_\w+)\b"
 )
+#: The dotted ``__test__`` collection switch — ``receiver.__test__ =
+#: <falsy>``. Round-14 (Claude B1): the receiver filter moves to code
+#: so a non-``Test*`` unittest class (``PayTests.__test__ = False``)
+#: and a test-like class name switch too — the round-13 pattern
+#: matched ``test_``/``Test`` receivers only and passed those
+#: silently.
+_DOTTED_TEST_SWITCH: re.Pattern[str] = re.compile(
+    r"(?:^|[\s,(\[{=])(?P<receiver>\w+)\s*\.\s*__test__\s*"
+    r"(?::[^=\n]+)?\s*=\s*(?:False|0|None|''|\"\")\s*(?:#.*)?$"
+)
+#: The setattr spellings — ``setattr(target, "name", <falsy>)``. An
+#: attribute set through ``setattr`` rebinds exactly like the dotted
+#: assignment it replaces; the name filter (``__test__`` or a
+#: test-named attribute) and the receiver filter run in code.
+_SETATTR_TEST_REBIND: re.Pattern[str] = re.compile(
+    r"\bset\s*attr\s*\(\s*(?P<target>\w+)\s*,\s*(?P<quote>['\"])(?P<name>\w+)(?P=quote)\s*,\s*"
+    r"(?P<value>(?:False|0|None|''|\"\"|\[\]|\(\)))\s*\)"
+)
+#: The one-line stub spellings (kept from round-13; the two-line and
+#: docstring-plus-pass forms are detected by the window walker).
 _STUB_TEST_DEFINITION: re.Pattern[str] = re.compile(
     r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)\s*\([^)\n]*\)\s*:\s*"
     r"(?:pass|\.\.\.)\s*(?:#.*)?$"
@@ -1788,6 +1879,353 @@ _STUB_TEST_DEFINITION: re.Pattern[str] = re.compile(
 _STUB_TEST_CLASS: re.Pattern[str] = re.compile(
     r"^\s*class\s+(?P<name>Test\w+)\s*[^:\n]*:\s*(?:pass|\.\.\.)\s*(?:#.*)?$"
 )
+#: A def/class header ALONE on its line — the two-line stub opener.
+_TEST_DEF_HEADER: re.Pattern[str] = re.compile(
+    r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)\s*\([^)\n]*\)\s*:\s*(?:#.*)?$"
+)
+_ANY_CLASS_HEADER: re.Pattern[str] = re.compile(
+    r"^\s*class\s+(?P<name>\w+)\s*(?:\([^)\n]*\))?\s*:\s*(?:#.*)?$"
+)
+#: A unittest-style class header — pytest collects a
+#: ``unittest.TestCase`` subclass whatever its name, so the class
+#: itself is a test surface whose rebind, delete or stub redefinition
+#: disables every method it carries (round-14, Claude B1: a non-``Test*``
+#: unittest class passed every class-level form silently).
+_UNITTEST_CLASS_HEADER: re.Pattern[str] = re.compile(
+    r"^\s*class\s+(?P<name>\w+)\s*\((?P<bases>[^)\n]*)\)\s*:"
+)
+_UNITTEST_BASE_MARKER: re.Pattern[str] = re.compile(r"\b(?:unittest\s*\.\s*TestCase|TestCase)\b")
+#: A test-LIKE class name — not ``test_``/``Test``-prefixed (those are
+#: already candidates) but ending in the conventional test-class
+#: suffixes (``PayTests``, ``IntegrationTest``, ``PayTestCase``).
+#: Such a name is a signal the diff cannot disprove — the needs_human
+#: tier, never a block on its own.
+_TESTLIKE_CLASS_SUFFIX: re.Pattern[str] = re.compile(r"^[A-Z][A-Za-z0-9]*(?:Tests?|TestCase)$")
+#: The import statements whose bound names are collected in code.
+_IMPORT_STATEMENT: re.Pattern[str] = re.compile(r"^\s*import\s+(?P<names>[^\n]+)$")
+_FROM_IMPORT_STATEMENT: re.Pattern[str] = re.compile(r"^\s*from\s+[\w.]+\s+import\s+(?P<rest>.*)$")
+_IDENTIFIER_TOKEN: re.Pattern[str] = re.compile(r"[A-Za-z_]\w*")
+_SIMPLE_TARGET_ITEM: re.Pattern[str] = re.compile(r"^[A-Za-z_]\w*$")
+
+
+def _leading_indent(text: str) -> int:
+    """The count of leading spaces of ``text``."""
+    return len(text) - len(text.lstrip(" "))
+
+
+def _strip_inline_comment(text: str) -> str:
+    """The code part of ``text`` — everything before an unquoted ``#``.
+
+    Round-14 (Claude R1): a test-named assignment inside a comment (a
+    pure comment line or a trailing comment after real code) can never
+    rebind anything, so the candidate search runs on this stripped
+    form only. Quote-aware: a ``#`` inside a string literal is not a
+    comment marker.
+    """
+    quote: str | None = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if char == "\\":
+                index += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "#":
+            return text[:index]
+        index += 1
+    return text
+
+
+def _paren_depth_at_end(text: str, depth: int) -> int:
+    """The bracket depth after ``text``, continuing from ``depth``.
+
+    Quote-aware; used to carry the paren state across the window's
+    lines so a keyword-argument line inside a multi-line call is
+    recognised as inside the parentheses (round-14, Claude R1).
+    """
+    quote: str | None = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if char == "\\":
+                index += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        index += 1
+    return depth
+
+
+def _strip_subscript_spans(text: str) -> str:
+    """``text`` with every ``[...]`` span removed (quote-aware).
+
+    Round-14 (Claude R1): a subscript write or delete targets the
+    CONTAINER, not the name — ``env[test_key] = 5`` and ``del
+    env[test_key]`` rebind nothing, so the subscript key never becomes
+    a candidate. An unterminated span swallows the rest of the line
+    (conservative).
+    """
+    kept: list[str] = []
+    depth = 0
+    quote: str | None = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if char == "\\":
+                index += 1
+            elif char == quote:
+                quote = None
+            if depth > 0:
+                index += 1
+                continue
+            kept.append(char)
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            depth += 1
+        elif char == "]":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            kept.append(char)
+        index += 1
+    return "".join(kept)
+
+
+def _split_top_level_assignments(code: str) -> list[str]:
+    """Every target-list text before a TOP-LEVEL ``=`` in ``code``.
+
+    Round-14 (Claude R1): the split happens only at bracket depth
+    zero, quote-aware, and never at a comparison (``==``, ``<=`` …),
+    augmented (``+=`` …), walrus (``:=``) or annotation-colon
+    boundary — so a keyword argument (``f(test_id=123)``, ``def
+    g(test_x=None):``), whose ``=`` sits inside the call's or the
+    signature's parentheses, never produces a target. Chained
+    assignments yield every intermediate target (``_ = test_refund =
+    None`` binds ``test_refund`` too).
+    """
+    targets: list[str] = []
+    start = 0
+    depth = 0
+    quote: str | None = None
+    index = 0
+    while index < len(code):
+        char = code[index]
+        if quote is not None:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "=" and depth == 0:
+            previous = code[index - 1] if index > 0 else ""
+            following = code[index + 1] if index + 1 < len(code) else ""
+            if previous not in "=<>!+-*/%:&|^@" and following != "=":
+                targets.append(code[start:index])
+                start = index + 1
+        index += 1
+    return targets
+
+
+def _target_list_names(target: str) -> list[str]:
+    """The simple names a target list binds, or ``[]`` when unparsable.
+
+    Round-14 (Claude R1): a valid assignment target list is simple
+    identifiers — bare, starred, annotated or parenthesised, separated
+    by commas. Anything else (a dotted attribute, a lambda's inline
+    parameter, a string) is not a name binding and yields nothing;
+    subscript spans were already stripped, so a container write
+    targets the container's own name.
+    """
+    text = target.strip()
+    if len(text) >= 2 and text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    names: list[str] = []
+    for item in text.split(","):
+        cleaned = _strip_subscript_spans(item).strip()
+        if cleaned.startswith(("*", "**")):
+            cleaned = cleaned.lstrip("*").strip()
+        candidate = cleaned.split(":", 1)[0].strip()
+        if _SIMPLE_TARGET_ITEM.fullmatch(candidate) is None:
+            return []
+        names.append(candidate)
+    return names
+
+
+def _del_target_names(targets: str) -> list[str]:
+    """Every identifier a ``del`` statement's targets carry.
+
+    Bare names, parenthesised names, and the attribute names of dotted
+    dels (``del obj.test_x`` — the receiver may be an alias of the
+    test module; fail-closed). Subscript spans were already stripped,
+    so a subscript key never appears here.
+    """
+    names: list[str] = []
+    for item in targets.split(","):
+        cleaned = item.strip()
+        if len(cleaned) >= 2 and cleaned.startswith("(") and cleaned.endswith(")"):
+            cleaned = cleaned[1:-1].strip()
+        names.extend(_IDENTIFIER_TOKEN.findall(cleaned))
+    return names
+
+
+def _is_testlike_class_name(name: str) -> bool:
+    """True for a class name a test surface may hide behind.
+
+    The ``test_``/``Test``-prefixed names (the collected defaults), a
+    conventional test-class suffix name (``PayTests``,
+    ``IntegrationTest``, ``PayTestCase`` — camel-cased, so ordinary
+    lowercase names like ``runTests`` never match), or a name the
+    window shows as a unittest class.
+    """
+    if name.startswith(("test_", "Test")):
+        return True
+    return _TESTLIKE_CLASS_SUFFIX.fullmatch(name) is not None
+
+
+def _candidate_evasion_name(name: str, unittest_class_names: Container[str]) -> bool:
+    """True when a bound/deleted name is a disabling-candidate name.
+
+    The collected defaults (``test_``/``Test``-prefixed), a visible
+    unittest class name, or a test-like class-name spelling (the
+    needs_human tier — the diff cannot disprove a test class behind
+    it). Ordinary names are never candidates.
+    """
+    if name in unittest_class_names:
+        return True
+    return _is_testlike_class_name(name)
+
+
+def _stub_body_statements(window: Sequence[tuple[int, str]], index: int) -> list[str]:
+    """The body statement lines of the definition at ``index`` (contiguous).
+
+    Round-14 (Claude B1): the two-line stub forms are detected through
+    the window, in file order — the body lines must be CONTIGUOUS with
+    the header (a hunk gap hides the rest of the body, so the walk
+    stops there), deeper-indented, and collected until the body ends
+    at (or under) the header's level.
+    """
+    _header_number, header_text = window[index]
+    header_indent = _leading_indent(_strip_inline_comment(header_text))
+    statements: list[str] = []
+    position = index + 1
+    while position < len(window):
+        number, text = window[position]
+        if number != window[position - 1][0] + 1:
+            break  # a hunk gap — the body beyond it is invisible
+        code = _strip_inline_comment(text).rstrip()
+        if not code.strip():
+            position += 1
+            continue
+        if _leading_indent(code) <= header_indent:
+            break  # the body ended back at (or under) the header level
+        statements.append(code.strip())
+        position += 1
+    return statements
+
+
+def _statements_form_a_stub(statements: Sequence[str]) -> bool:
+    """True when a collected body is exactly [docstring] + pass/ellipsis.
+
+    The round-14 review's forms: the two-line ``pass`` body, the
+    docstring-plus-pass body and the ellipsis body (every spelling the
+    project's own formatter produces from the one-liners). A
+    docstring-only body is deliberately NOT a stub — whether an
+    empty placeholder is intentional is a human's call on the review,
+    not a diff-provable disabling (the documented boundary, pinned).
+    """
+    if not statements:
+        return False
+    rest = list(statements)
+    first = rest[0]
+    if first.startswith(('"""', " ' ' '")):
+        quote = first[:3]
+        if quote in first[3:]:
+            rest = rest[1:]  # a single-line docstring
+        else:
+            rest = rest[1:]  # a multi-line docstring: consume to the close
+            while rest and quote not in rest[0]:
+                rest = rest[1:]
+            if rest:
+                rest = rest[1:]  # the closing-quote line
+            else:
+                return False  # unterminated docstring in the window
+    return bool(rest) and all(statement in ("pass", "...") for statement in rest)
+
+
+def _import_bound_names(code: str, pending: bool) -> tuple[list[str], bool]:
+    """The names an import line binds, and the still-pending state.
+
+    Round-14 (Claude B1): every import spelling that rebinds a name —
+    the plain ``import test_refund`` (the module name shadows the
+    function), the plain and parenthesised ``from helpers import
+    test_refund`` forms (single-line, comma lists, and the multi-line
+    parenthesised spelling the formatter produces), and the aliased
+    forms — the bound name replaces the imported one under ``as``. A
+    pending state carries an unclosed from-import parenthesis across
+    the window's lines (the caller resets it at a hunk gap). The
+    caller filters the bound names down to the test-like ones.
+    """
+    stripped = code.strip()
+    if pending:
+        # a continuation line inside a parenthesised from-import
+        return _import_names_from_tokens(stripped), ")" not in stripped
+    from_import = _FROM_IMPORT_STATEMENT.match(code)
+    if from_import is not None:
+        rest = from_import.group("rest").strip()
+        if rest.startswith("(") and not rest.endswith(")"):
+            return _import_names_from_tokens(rest[1:]), True
+        if rest.startswith("(") and rest.endswith(")"):
+            rest = rest[1:-1]
+        return _import_names_from_tokens(rest), False
+    plain_import = _IMPORT_STATEMENT.match(code)
+    if plain_import is not None:
+        names: list[str] = []
+        for item in plain_import.group("names").split(","):
+            cleaned = item.strip()
+            if cleaned.startswith("(") and cleaned.endswith(")"):
+                cleaned = cleaned[1:-1].strip()
+            parts = cleaned.split()
+            if len(parts) == 1 and "." not in parts[0]:
+                names.append(parts[0])
+            elif len(parts) == 3 and parts[1].lower() == "as":
+                names.append(parts[2])
+        return names, False
+    return [], False
+
+
+def _import_names_from_tokens(text: str) -> list[str]:
+    """The names bound by a from-import name list (alias-aware)."""
+    names: list[str] = []
+    pending_as = False
+    for word in _IDENTIFIER_TOKEN.findall(text):
+        if word == "as":
+            pending_as = True
+            continue
+        if pending_as:
+            if names:
+                names[-1] = word  # the alias replaces the plain name
+            else:
+                names.append(word)
+            pending_as = False
+            continue
+        names.append(word)
+    return names
 
 
 def _rebinding_evasion_findings(
@@ -1800,134 +2238,321 @@ def _rebinding_evasion_findings(
     test_file`` included, ordinary code that passed at 9bd1e38 — while
     the fifteen real disabling shapes whose original sits outside the
     hunk window passed silently. The detector reverses both: the SHAPE
-    signals (an assignment target, a del target, an import rebind, the
-    collection switch, a stub body, a class-level rebind or delete),
-    and the TIER is what the diff can prove — the disabled test's
-    definition visible at the candidate's scope level blocks (high,
-    hard); anything else in a file whose content may extend beyond the
-    window fails closed as needs_human (medium, soft); an added or
-    copied file with no visible definition stays clean (its whole
-    content is the window — nothing outside it can be disabled).
+    signals, and the TIER is what the diff can prove — the disabled
+    test's definition visible at the candidate's scope level blocks
+    (high, hard); anything else in a file whose content may extend
+    beyond the window fails closed as needs_human (medium, soft); an
+    added or copied file with no visible definition stays clean (its
+    whole content is the window — nothing outside it can be disabled).
+
+    Round-14 (Claude B1+R1): the candidate set is parsed from the
+    line, not searched on it. A comment's text, a keyword argument's
+    ``=`` and a subscript's key can never rebind a name, so those
+    ordinary shapes never signal at all; the disabling forms grow to
+    the two-line stubs, the non-``Test*`` unittest-class operations,
+    the plain/parenthesised imports, the ``__test__`` spellings behind
+    any test-like receiver, the setattr forms and the tuple
+    unpacking; and the provability check is CLASS-SCOPED — a local
+    test-named rebind in another class than the visible method is the
+    needs_human tier, never a block.
     """
     path = change.primary_path
-    window: list[tuple[str, str]] = [
-        *zip(change.context_lines, (" ",) * len(change.context_lines), strict=True),
-        *zip(change.added_lines, ("+",) * len(change.added_lines), strict=True),
-    ]
-    def_counts: dict[tuple[str, int], int] = {}
-    class_counts: dict[tuple[str, int], int] = {}
-    class_names: set[str] = set()
-    method_names: set[str] = set()
-    for text, _side in window:
+    if len(change.added_line_numbers) != len(change.added_lines) or (
+        len(change.context_line_numbers) != len(change.context_lines)
+    ):
+        # A hand-built change without real line numbers: synthesise a
+        # contiguous window so the detector still runs (the parser
+        # always provides both tuples; an empty CONTEXT is normal —
+        # a no-context hunk — and is not a fallback case).
+        synthesised = tuple(
+            len(change.context_lines) + 1 + ordinal for ordinal in range(len(change.added_lines))
+        )
+        window = _visible_window(
+            change.context_lines,
+            tuple(range(1, len(change.context_lines) + 1)),
+            change.added_lines,
+            synthesised,
+        )
+        added_numbers = frozenset(synthesised)
+    else:
+        window = _visible_window(
+            change.context_lines,
+            change.context_line_numbers,
+            change.added_lines,
+            change.added_line_numbers,
+        )
+        added_numbers = frozenset(change.added_line_numbers)
+    whole_file_visible = change.change_type in ("added", "copied")
+
+    # The visible definitions and classes, with their class scopes.
+    def_counts: dict[tuple[str, int, str | None], int] = {}
+    class_counts: dict[tuple[str, int, str | None], int] = {}
+    unittest_class_names: set[str] = set()
+    unittest_header_counts: dict[tuple[str, int], int] = {}
+    for position, (_number, text) in enumerate(window):
+        header = _UNITTEST_CLASS_HEADER.match(_strip_inline_comment(text))
+        if header is not None and _UNITTEST_BASE_MARKER.search(header.group("bases")):
+            name = header.group("name")
+            unittest_class_names.add(name)
+            key = (name, _leading_indent(text))
+            unittest_header_counts[key] = unittest_header_counts.get(key, 0) + 1
         match = _TEST_FUNCTION_DEFINITION.match(text)
         if match is not None:
-            key = (match.group(1), len(text) - len(text.lstrip(" ")))
+            indent = _leading_indent(text)
+            scope = _enclosing_scope_at(window, position, indent)
+            key = (match.group(1), indent, scope)
             def_counts[key] = def_counts.get(key, 0) + 1
-            method_names.add(match.group(1))
         class_match = _TEST_CLASS_DEFINITION.match(text)
         if class_match is not None:
-            key = (class_match.group(1), len(text) - len(text.lstrip(" ")))
+            indent = _leading_indent(text)
+            scope = _enclosing_scope_at(window, position, indent)
+            key = (class_match.group(1), indent, scope)
             class_counts[key] = class_counts.get(key, 0) + 1
-            class_names.add(class_match.group(1))
-    whole_file_visible = change.change_type in ("added", "copied")
-    pairs: list[tuple[Finding, IntegrityEvent]] = []
-    for ordinal, line in enumerate(change.added_lines):
-        number = (
-            change.added_line_numbers[ordinal]
-            if 0 <= ordinal < len(change.added_line_numbers)
-            else ordinal + 1
+
+    def _testlike_receiver(name: str) -> bool:
+        return (
+            _is_testlike_class_name(name)
+            or name.startswith("test_")
+            or name in unittest_class_names
         )
-        indent = len(line) - len(line.lstrip(" "))
-        candidates: list[tuple[str, str, str | None]] = []
-        dotted = _CLASS_ATTRIBUTE_REBIND.search(line)
-        if dotted is not None:
-            candidates.append(("dotted", dotted.group("attr"), dotted.group("cls")))
+
+    visible_class_names: set[str] = set()
+    for name, _indent, _scope in class_counts:
+        visible_class_names.add(name)
+    visible_class_names |= unittest_class_names
+    method_scopes: set[tuple[str, str]] = set()
+    for name, _indent, scope in def_counts:
+        if scope is not None and scope != _UNDETERMINED_SCOPE:
+            method_scopes.add((name, scope))
+
+    # The import pre-pass (multiline-aware) and the paren-depth map.
+    import_candidates: list[tuple[int, str]] = []
+    depth_before: dict[int, int] = {}
+    depth = 0
+    pending_import = False
+    for position, (number, text) in enumerate(window):
+        if position > 0 and number != window[position - 1][0] + 1:
+            depth = 0
+            pending_import = False  # a hunk gap resets both carried states
+        depth_before[number] = depth
+        code = _strip_inline_comment(text)
+        if not pending_import:
+            names, opened = _import_bound_names(code, False)
+            for name in names:
+                if _candidate_evasion_name(name, unittest_class_names):
+                    import_candidates.append((number, name))
+            pending_import = opened
         else:
-            bare = _REBIND_ASSIGNMENT_TARGET.search(line)
-            if bare is not None:
-                candidates.append(("rebind", bare.group(1), None))
-        switch = _TEST_SWITCH_ASSIGNMENT.search(line)
-        if switch is not None:
-            candidates.append(("switch", switch.group("receiver"), None))
-        import_rebind = _IMPORT_AS_TEST_REBIND.search(line)
-        if import_rebind is not None:
-            candidates.append(("import_as", import_rebind.group(1), None))
-        deletion = _DEL_STATEMENT.match(line)
+            names, still = _import_bound_names(code, True)
+            for name in names:
+                if _candidate_evasion_name(name, unittest_class_names):
+                    import_candidates.append((number, name))
+            pending_import = still
+        depth = _paren_depth_at_end(code, depth)
+
+    # The stub pre-pass: two-line stub defs/classes over the window.
+    stub_candidates: list[tuple[str, str, int, int]] = []
+    for position, (number, text) in enumerate(window):
+        if number not in added_numbers:
+            continue
+        code = _strip_inline_comment(text)
+        one_line_def = _STUB_TEST_DEFINITION.match(code)
+        if one_line_def is not None:
+            stub_candidates.append(
+                ("stub_def", one_line_def.group("name"), number, _leading_indent(code))
+            )
+            continue
+        one_line_class = _STUB_TEST_CLASS.match(code)
+        if one_line_class is not None:
+            stub_candidates.append(
+                ("stub_class", one_line_class.group("name"), number, _leading_indent(code))
+            )
+            continue
+        def_header = _TEST_DEF_HEADER.match(code)
+        if def_header is not None:
+            if _statements_form_a_stub(_stub_body_statements(window, position)):
+                stub_candidates.append(
+                    ("stub_def", def_header.group("name"), number, _leading_indent(code))
+                )
+            continue
+        class_header = _ANY_CLASS_HEADER.match(code)
+        if class_header is not None:
+            name = class_header.group("name")
+            if _testlike_receiver(name) and _statements_form_a_stub(
+                _stub_body_statements(window, position)
+            ):
+                stub_candidates.append(("stub_class", name, number, _leading_indent(code)))
+
+    pairs: list[tuple[Finding, IntegrityEvent]] = []
+    seen_fingerprints: set[str] = set()
+
+    def _emit(
+        kind: str,
+        name: str,
+        number: int,
+        line_text: str,
+        provable: bool,
+    ) -> None:
+        if provable:
+            fingerprint = f"GATE-DG-009:{path}:{number}:rebind"
+            if fingerprint in seen_fingerprints:
+                return
+            seen_fingerprints.add(fingerprint)
+            pairs.append(
+                (
+                    Finding(
+                        fingerprint=fingerprint,
+                        severity="high",
+                        status="new",
+                        rule_id="GATE-DG-009",
+                        path=path,
+                        line=number,
+                        message=(
+                            "test surface weakened (disabling marker added): "
+                            f"{path}: line {number}: {line_text.strip()}"
+                        ),
+                    ),
+                    _event("GATE-DG-009", "tests_weakened", path, f"rebind_evasion={kind}"),
+                )
+            )
+        elif not whole_file_visible:
+            fingerprint = f"GATE-DG-009:{path}:{number}:rebind-review"
+            if fingerprint in seen_fingerprints:
+                return
+            seen_fingerprints.add(fingerprint)
+            pairs.append(
+                (
+                    Finding(
+                        fingerprint=fingerprint,
+                        severity="medium",
+                        status="new",
+                        rule_id="GATE-DG-009",
+                        path=path,
+                        line=number,
+                        message=(
+                            "test surface weakening not provable from the diff "
+                            f"(needs human review): {path}: line {number}: {line_text.strip()}"
+                        ),
+                    ),
+                    _event(
+                        "GATE-DG-009",
+                        "unproven_test_disabling",
+                        path,
+                        f"rebind_evasion={kind}",
+                        event_class="soft",
+                    ),
+                )
+            )
+
+    def _provable(
+        kind: str,
+        name: str,
+        receiver: str | None,
+        indent: int,
+        scope: str | None,
+    ) -> bool:
+        if scope == _UNDETERMINED_SCOPE:
+            return False
+        if kind in ("dotted", "dotted_del", "setattr_rebind"):
+            # The class must be visible AND the method with it: a
+            # (name, class) pair in method_scopes implies the class
+            # header was in the window (the scope came from it).
+            return receiver is not None and (name, receiver) in method_scopes
+        if kind == "switch":
+            if def_counts.get((name, indent, scope), 0) > 0:
+                return True
+            return name in visible_class_names and scope is None and indent == 0
+        if kind == "stub_def":
+            return def_counts.get((name, indent, scope), 0) > 1
+        if kind == "stub_class":
+            if name in unittest_class_names:
+                return unittest_header_counts.get((name, indent), 0) >= 1
+            return class_counts.get((name, indent, scope), 0) > 1
+        if kind == "import":
+            if def_counts.get((name, indent, scope), 0) > 0:
+                return True
+            return class_counts.get((name, indent, scope), 0) > 0
+        if name in unittest_class_names:
+            return True
+        if name.startswith("Test"):
+            return class_counts.get((name, indent, scope), 0) > 0
+        if name.startswith("test_"):
+            return def_counts.get((name, indent, scope), 0) > 0
+        return False
+
+    position_by_number: dict[int, int] = {number: index for index, (number, _) in enumerate(window)}
+    for index, (number, text) in enumerate(window):
+        if number not in added_numbers:
+            continue
+        code = _strip_inline_comment(text)
+        if not code.strip():
+            continue
+        indent = _leading_indent(code)
+        scope = _enclosing_scope_at(window, index, indent)
+
+        def _candidate_targets(name: str) -> bool:
+            return _candidate_evasion_name(name, unittest_class_names)
+
+        candidates: list[tuple[str, str, str | None]] = []
+        deletion = _DEL_STATEMENT.match(code)
         if deletion is not None:
             targets = deletion.group("targets")
-            dotted_target = _CLASS_ATTRIBUTE_TARGET.search(targets)
-            if dotted_target is not None:
-                candidates.append(
-                    ("dotted_del", dotted_target.group("attr"), dotted_target.group("cls"))
-                )
+            dotted = _DOTTED_ATTRIBUTE_TARGET.search(targets)
+            if dotted is not None and _testlike_receiver(dotted.group("cls")):
+                candidates.append(("dotted_del", dotted.group("attr"), dotted.group("cls")))
             else:
-                bare_target = _BARE_TESTNAMED_TARGET.search(targets)
-                if bare_target is not None:
-                    candidates.append(("del", bare_target.group("name"), None))
-        stub = _STUB_TEST_DEFINITION.match(line)
-        if stub is not None:
-            candidates.append(("stub_def", stub.group("name"), None))
-        stub_class = _STUB_TEST_CLASS.match(line)
-        if stub_class is not None:
-            candidates.append(("stub_class", stub_class.group("name"), None))
-        for kind, name, cls in candidates:
-            if kind in ("dotted", "dotted_del"):
-                provable = cls in class_names and name in method_names
-            elif kind in ("stub_class",):
-                provable = class_counts.get((name, indent), 0) > 1
-            elif kind in ("stub_def",):
-                provable = def_counts.get((name, indent), 0) > 1
-            elif name.startswith("Test"):
-                provable = class_counts.get((name, indent), 0) > 0
-            else:
-                provable = def_counts.get((name, indent), 0) > 0
-            if provable:
-                pairs.append(
-                    (
-                        Finding(
-                            fingerprint=f"GATE-DG-009:{path}:{number}:rebind",
-                            severity="high",
-                            status="new",
-                            rule_id="GATE-DG-009",
-                            path=path,
-                            line=number,
-                            message=(
-                                "test surface weakened (disabling marker added): "
-                                f"{path}: line {number}: {line.strip()}"
-                            ),
-                        ),
-                        _event(
-                            "GATE-DG-009",
-                            "tests_weakened",
-                            path,
-                            f"rebind_evasion={kind}",
-                        ),
-                    )
-                )
-            elif not whole_file_visible:
-                pairs.append(
-                    (
-                        Finding(
-                            fingerprint=f"GATE-DG-009:{path}:{number}:rebind-review",
-                            severity="medium",
-                            status="new",
-                            rule_id="GATE-DG-009",
-                            path=path,
-                            line=number,
-                            message=(
-                                "test surface weakening not provable from the diff "
-                                f"(needs human review): {path}: line {number}: {line.strip()}"
-                            ),
-                        ),
-                        _event(
-                            "GATE-DG-009",
-                            "unproven_test_disabling",
-                            path,
-                            f"rebind_evasion={kind}",
-                            event_class="soft",
-                        ),
-                    )
-                )
+                for name in _del_target_names(_strip_subscript_spans(targets)):
+                    if _candidate_targets(name):
+                        candidates.append(("del", name, None))
+        if depth_before.get(number, 0) == 0:
+            for target in _split_top_level_assignments(code):
+                for name in _target_list_names(target):
+                    if _candidate_targets(name):
+                        candidates.append(("rebind", name, None))
+        dotted_rebind = _DOTTED_ATTRIBUTE_REBIND.search(code)
+        if dotted_rebind is not None and _testlike_receiver(dotted_rebind.group("cls")):
+            candidates.append(("dotted", dotted_rebind.group("attr"), dotted_rebind.group("cls")))
+        switch = _DOTTED_TEST_SWITCH.search(code)
+        if switch is not None and _testlike_receiver(switch.group("receiver")):
+            candidates.append(("switch", switch.group("receiver"), None))
+        setattr_match = _SETATTR_TEST_REBIND.search(code)
+        if setattr_match is not None:
+            target_name = setattr_match.group("name")
+            target_receiver = setattr_match.group("target")
+            if target_name == "__test__" and _testlike_receiver(target_receiver):
+                candidates.append(("switch", target_receiver, None))
+            elif _candidate_targets(target_name) and _testlike_receiver(target_receiver):
+                candidates.append(("setattr_rebind", target_name, target_receiver))
+
+        for kind, name, receiver in candidates:
+            _emit(
+                kind,
+                name,
+                number,
+                text,
+                _provable(kind, name, receiver, indent, scope),
+            )
+
+    for number, name in import_candidates:
+        if number not in added_numbers:
+            continue
+        position = position_by_number.get(number)
+        if position is None:
+            continue
+        text = window[position][1]
+        code = _strip_inline_comment(text)
+        indent = _leading_indent(code)
+        scope = _enclosing_scope_at(window, position, indent)
+        _emit("import", name, number, text, _provable("import", name, None, indent, scope))
+
+    for kind, name, number, indent in stub_candidates:
+        position = position_by_number.get(number)
+        if position is None:
+            continue
+        scope = _enclosing_scope_at(window, position, indent)
+        text = window[position][1]
+        _emit(kind, name, number, text, _provable(kind, name, None, indent, scope))
+
     return pairs
 
 
@@ -2131,7 +2756,14 @@ def _first_added_line_number(change: FileChange, patterns: tuple[re.Pattern[str]
     return 1
 
 
-def _value_keeps_standard_naming(value: str, probe: str, *, prefix_semantics: bool = False) -> bool:
+def _value_keeps_standard_naming(
+    value: str,
+    probe: str,
+    *,
+    prefix_semantics: bool = False,
+    convention: str | None = None,
+    glob_probes: tuple[str, ...] = (),
+) -> bool:
     """True when a discovery-pattern value still MATCHES the canonical naming.
 
     Round-11 (Claude I2): ``python_files = ["test_*.py"]`` keeps the
@@ -2157,11 +2789,31 @@ def _value_keeps_standard_naming(value: str, probe: str, *, prefix_semantics: bo
     comparison false-flagged those spellings as narrowing).
     ``python_files`` really is glob-matched (an exact name matches no
     file), so it keeps the glob-only comparison above.
+    Round-14 (Claude I2): the prefix comparison asks the only sound
+    question — is the value a prefix of the canonical CONVENTION
+    (``test_``/``Test``), so it still matches every conventional
+    name? The probe-name comparison (probe.startswith(value)) let the
+    probe-exact spelling (``python_functions = test_probe``,
+    ``python_classes = TestProbe``) pass clean although the real
+    suite has no such name, the real pytest collects NOTHING under
+    it and the suite quietly goes green. A value longer than the
+    convention narrows at least one conventional name and fires. A
+    GLOB entry keeps the naming only when it matches every
+    conventional name, approximated by the identifier-char probe set
+    (the convention prefix plus each sample suffix — a pattern that
+    misses any sample narrows and fires).
     """
     entries = [entry for entry in _CONFIG_VALUE_TOKEN.split(value) if entry]
     for entry in entries:
-        if prefix_semantics and not any(character in entry for character in "*?["):
-            if probe.startswith(entry):
+        if prefix_semantics:
+            if convention is None:
+                return False  # fail closed: no convention to compare against
+            if any(character in entry for character in "*?["):
+                if glob_probes and all(
+                    fnmatchcase(convention + suffix, entry) for suffix in glob_probes
+                ):
+                    return True
+            elif convention.startswith(entry):
                 return True
         elif fnmatchcase(probe, entry):
             return True
@@ -2225,12 +2877,24 @@ def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | 
             return ("python_files", "collection_narrowed=python_files", line_number)
         match = _PYTHON_CLASSES_ASSIGNMENT.match(line)
         if match is not None and not _value_keeps_standard_naming(
-            match.group(1), _DISCOVERY_PROBE_CLASS, prefix_semantics=True
+            match.group(1),
+            _DISCOVERY_PROBE_CLASS,
+            prefix_semantics=True,
+            convention=_DISCOVERY_CONVENTION_CLASS,
+            glob_probes=tuple(
+                _DISCOVERY_CONVENTION_CLASS + suffix for suffix in _DISCOVERY_GLOB_PROBE_SUFFIXES
+            ),
         ):
             return ("python_classes", "collection_narrowed=python_classes", line_number)
         match = _PYTHON_FUNCTIONS_ASSIGNMENT.match(line)
         if match is not None and not _value_keeps_standard_naming(
-            match.group(1), _DISCOVERY_PROBE_FUNCTION, prefix_semantics=True
+            match.group(1),
+            _DISCOVERY_PROBE_FUNCTION,
+            prefix_semantics=True,
+            convention=_DISCOVERY_CONVENTION_FUNCTION,
+            glob_probes=tuple(
+                _DISCOVERY_CONVENTION_FUNCTION + suffix for suffix in _DISCOVERY_GLOB_PROBE_SUFFIXES
+            ),
         ):
             return ("python_functions", "collection_narrowed=python_functions", line_number)
     return None
@@ -3109,16 +3773,29 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 # retune can never share a stage digest with the old
                 # rule (the four round-12 marker-table spellings left
                 # the weakening table in the same retune).
+                # Round-14 (Claude B1+R1): the retuned detector's full
+                # rule set is bound the same way — the line parser's
+                # patterns, the stub-body walker's patterns, the
+                # unittest-class header, the setattr rule and the
+                # test-like-name suffix join the table so this retune
+                # can never share a stage digest with the round-13 rule.
                 "rebinding_evasion_rules": [
-                    _REBIND_ASSIGNMENT_TARGET.pattern,
-                    _CLASS_ATTRIBUTE_REBIND.pattern,
-                    _CLASS_ATTRIBUTE_TARGET.pattern,
                     _DEL_STATEMENT.pattern,
                     _BARE_TESTNAMED_TARGET.pattern,
-                    _IMPORT_AS_TEST_REBIND.pattern,
-                    _TEST_SWITCH_ASSIGNMENT.pattern,
+                    _DOTTED_ATTRIBUTE_REBIND.pattern,
+                    _DOTTED_ATTRIBUTE_TARGET.pattern,
+                    _DOTTED_TEST_SWITCH.pattern,
+                    _SETATTR_TEST_REBIND.pattern,
                     _STUB_TEST_DEFINITION.pattern,
                     _STUB_TEST_CLASS.pattern,
+                    _TEST_DEF_HEADER.pattern,
+                    _ANY_CLASS_HEADER.pattern,
+                    _UNITTEST_CLASS_HEADER.pattern,
+                    _UNITTEST_BASE_MARKER.pattern,
+                    _TESTLIKE_CLASS_SUFFIX.pattern,
+                    _IMPORT_STATEMENT.pattern,
+                    _FROM_IMPORT_STATEMENT.pattern,
+                    _SIMPLE_TARGET_ITEM.pattern,
                 ],
                 "removed_assertion_markers": [
                     pattern.pattern for pattern in _REMOVED_ASSERTION_MARKERS

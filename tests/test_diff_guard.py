@@ -92,8 +92,14 @@ END: datetime = START + timedelta(minutes=1)
 # rebind-evasion detector replaced the four round-12 marker-table
 # rebind/del spellings; the B2 gitleaks-anywhere rule joined the
 # digest-bound rule set; the N3 any-class scope resolver did too.
+# Round-14 moved it again, in-commit: the retuned evasion detector
+# (the line parser, the stub-body walker, the unittest-class header,
+# the setattr rule and the test-like-name suffix), the B2 directive
+# SUBSTRING (the trailing boundary dropped), and the I2 discovery
+# conventions with the glob probe set all joined the digest-bound
+# rule set.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:6e236770ffb522ba9f27c24519bb47a9108ddb773229a013f3c29bb2a1c1feeb"
+    "sha256:5b782d627f675c51236e3d7037e083cb21f31250e8363152349a0a9d06f0142b"
 )
 FILE_CLASSES: set[str] = {
     "policy",

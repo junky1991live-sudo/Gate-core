@@ -20,3 +20,7 @@ dist/
 # Coverage data (the CI threshold reads it, the repo never carries it)
 .coverage
 .coverage.*
+
+# The CLI default report target — never a tracked file (round-14: a
+# local run at the default path must never dirty tracked state)
+gate-report.json
