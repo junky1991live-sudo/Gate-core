@@ -919,6 +919,22 @@ _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
     re.IGNORECASE,
 )
 
+#: Round-13 (Claude B2): the gitleaks allow directive matched ANYWHERE
+#: on an added line. gitleaks checks its directive line-wise — the
+#: comment marker is not part of its check — so the directive spelled
+#: after prose (``// test fixture, gitleaks:allow``), behind a
+#: semicolon or a percent prefix, inside an HTML comment opener or
+#: inside a JSON string value suppresses a secret finding in this
+#: repository's own gitleaks CI exactly like the hash form, while the
+#: prefix-anchored marker above saw nothing (the coordinator's seven
+#: reproduced forms). ANY added line containing the directive is a
+#: suppression — needs_human, regardless of the marker or the string
+#: it sits in. Case-sensitive exactly like gitleaks itself (a
+#: differently-cased spelling suppresses nothing in the real tool and
+#: must not raise); prose naming the tool without the directive stays
+#: clean.
+_GITLEAKS_ALLOW_ANYWHERE: re.Pattern[str] = re.compile(r"gitleaks\s*:\s*allow\b")
+
 #: Round-5 review hardening (C3): the test-evidence surfaces — snapshot
 #: and golden files the suite compares against. Editing one is exactly
 #: editing the assertion (the comparison passes against whatever the
@@ -3012,6 +3028,9 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "secret_exact_basenames": sorted(SECRET_EXACT_BASENAMES),
                 "secret_extensions": sorted(SECRET_EXTENSIONS),
                 "secret_name_tokens": sorted(SECRET_NAME_TOKENS),
+                # Round-13 (Claude B2): the gitleaks-anywhere rule joins
+                # the digest-bound rule set.
+                "gitleaks_allow_anywhere": _GITLEAKS_ALLOW_ANYWHERE.pattern,
                 "suppression_marker": _SUPPRESSION_MARKER.pattern,
                 "test_evidence_basename_prefixes": list(TEST_EVIDENCE_BASENAME_PREFIXES),
                 "test_evidence_dir_components": sorted(TEST_EVIDENCE_DIR_COMPONENTS),
@@ -3641,7 +3660,14 @@ def run_diff_guard(
         # needs_human — a suppression is a human decision point,
         # explicitly never a hidden pass (the documented severity
         # policy: visible in the report, decision needs a human).
-        suppressed = [line for line in change.added_lines if _SUPPRESSION_MARKER.search(line)]
+        # Round-13 (Claude B2): the gitleaks allow directive anywhere on
+        # the line — after prose, behind any comment prefix or inside a
+        # string — is a suppression exactly like the prefixed forms.
+        suppressed = [
+            line
+            for line in change.added_lines
+            if _SUPPRESSION_MARKER.search(line) or _GITLEAKS_ALLOW_ANYWHERE.search(line)
+        ]
         if suppressed:
             suppression_path = change.primary_path
             findings.append(

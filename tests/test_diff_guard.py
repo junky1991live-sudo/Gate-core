@@ -88,11 +88,12 @@ END: datetime = START + timedelta(minutes=1)
 # so the literal moves with it again.
 # Round-12 (Claude N3) retuned the shadow rule token to the class-scoped
 # comparison, so the literal moves with it again.
-# Round-13 (Claude R1+B1) moved the literal: the four round-12
-# rebind/del marker-table spellings left the weakening table and the
-# tiered rebind-evasion detector joined the digest-bound rule set.
+# Round-13 moved the literal twice in-commit: the R1+B1 tiered
+# rebind-evasion detector replaced the four round-12 marker-table
+# rebind/del spellings, and the B2 gitleaks-anywhere rule joined the
+# digest-bound rule set.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:d5fba724d19a1c12247d28f8cd1ad9143a7fc7ddf492cfdecd1ed2cda4032091"
+    "sha256:d17162b5510aac0e1a91c0f27db417ba5ed4315fefbc43ce9081949d7d81b1ce"
 )
 FILE_CLASSES: set[str] = {
     "policy",

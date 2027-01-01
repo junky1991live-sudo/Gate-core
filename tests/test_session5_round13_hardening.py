@@ -672,3 +672,106 @@ class TestB1OutOfWindowFormsRound13:
         )
         result = run_diff_guard(added_file("tests/test_new.py", body))
         assert not [f for f in result.findings if f.rule_id == "GATE-DG-009"]
+
+
+# ---------------------------------------------------------------------------
+# B2. Any added line carrying the gitleaks allow directive needs a human
+# ---------------------------------------------------------------------------
+
+#: The seven forms the coordinator reproduced at the review head: the
+#: directive spelled with ANY prefix (or none — inside a JSON string)
+#: still suppresses a secret finding in this repository's gitleaks CI
+#: while the round-12 marker (hash/slash/block/dash prefixes) saw
+#: nothing. The literal is fragment-spelled (the standing discipline).
+_B2_ANYWHERE_FORMS: tuple[tuple[str, str], ...] = (
+    ("slash-with-text", _spell("// test fixture, gitleaks", ":allow")),
+    ("hash-with-text", _spell("# example value gitleaks", ":allow")),
+    ("block-with-text", _spell("/* sample gitleaks", ":allow */")),
+    ("html-opener", _spell("<!--docs: gitleaks", ":allow-->")),
+    ("semicolon", _spell("; gitleaks", ":allow")),
+    ("percent", _spell("% gitleaks", ":allow")),
+    ("json-string", _spell('{"note": "gitleaks', ':allow"}')),
+)
+
+
+def make_modified_diff(path: str, added: tuple[str, ...]) -> str:
+    """A minimal one-file modification diff carrying ``added`` lines."""
+    lines = [
+        f"diff --git a/{path} b/{path}",
+        f"--- a/{path}",
+        f"+++ b/{path}",
+        f"@@ -10,1 +10,{1 + len(added)} @@",
+        " context line",
+        *[f"+{text}" for text in added],
+    ]
+    return "\n".join(lines) + "\n"
+
+
+class TestB2GitleaksAnywhereRound13:
+    """B2: the allow directive is matched ANYWHERE on an added line.
+
+    gitleaks matches its allow directive line-wise — the comment marker
+    is not part of its check — so the directive spelled after prose, in
+    an HTML opener, behind a semicolon or a percent prefix, or inside a
+    JSON string value suppresses a secret finding in this repository's
+    own CI exactly like the hash form. The round-12 rule watched only
+    the hash/slash/block/dash prefixes; every form below passed the
+    gate with no signal at all. ANY added line containing the directive
+    is now a visible GATE-DG-010 finding plus a soft event — needs_human,
+    regardless of the marker or the string it sits in.
+    """
+
+    @pytest.mark.parametrize(
+        ("label", "line"),
+        _B2_ANYWHERE_FORMS,
+        ids=[form[0] for form in _B2_ANYWHERE_FORMS],
+    )
+    def test_every_form_of_the_directive_is_visible(self, label: str, line: str) -> None:
+        result = run_diff_guard(make_modified_diff("src/app.py", (line,)))
+        suppressed = [f for f in result.findings if f.rule_id == "GATE-DG-010"]
+        assert suppressed, label
+        events = [e for e in result.events if e.kind == "suppression_added"]
+        assert events, label
+        assert all(e.event_class == "soft" for e in events), label
+
+    @pytest.mark.parametrize(
+        ("label", "line"),
+        _B2_ANYWHERE_FORMS,
+        ids=[form[0] for form in _B2_ANYWHERE_FORMS],
+    )
+    def test_every_form_needs_a_human_in_the_real_cli(
+        self, tmp_path: Path, label: str, line: str
+    ) -> None:
+        report_path = str(tmp_path / f"r-{label}.json")
+        code = cli.run_gate(
+            diff_path=write_file(
+                tmp_path, f"d-{label}.diff", make_modified_diff("src/app.py", (line,))
+            ),
+            report_path=report_path,
+            now=FIXED_NOW,
+        )
+        assert code == 2, label
+        document = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        assert document["verdict"]["decision"] == "needs_human", label
+
+    def test_prose_naming_the_tool_without_the_directive_stays_clean(self) -> None:
+        for line in (
+            "-- see the gitleaks workflow",
+            "# the gitleaks action runs in this repo's CI",
+            "gitleaks is the content scanner of record",
+        ):
+            result = run_diff_guard(make_modified_diff("src/app.py", (line,)))
+            assert not [f for f in result.findings if f.rule_id == "GATE-DG-010"], line
+
+    def test_the_prefixed_forms_still_signal_control(self) -> None:
+        # The round-9/round-10/round-12 prefixed forms stay visible
+        # (the anywhere rule subsumes them; the control keeps the
+        # older pins honest).
+        for line in (
+            _spell("#", " gitleaks", ":allow"),
+            _spell("//", " gitleaks", ":allow"),
+            _spell("/*", " gitleaks", ":allow"),
+            _spell("--", " gitleaks", ":allow"),
+        ):
+            result = run_diff_guard(make_modified_diff("src/app.py", (line,)))
+            assert [f for f in result.findings if f.rule_id == "GATE-DG-010"], line
