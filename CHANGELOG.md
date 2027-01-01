@@ -5,6 +5,75 @@ All notable changes to Gate are recorded here. The format follows
 session; the project remains at version 0.1.0 during M0 (no releases
 are published yet — the upstream owner decides when to tag).
 
+## [Session 5, round 14] — 2027-01-01 (M0: consolidated review hardening, Claude B1 B2 N3 R1 I2 R4 DOCS REPORT CLONE)
+
+The twelfth consolidated review round on Session 5, fixed tests-first
+per item in the review's order (reproduction RED against the round-14
+review head `8062dae4a321e74de9bd948411b7c499ccd89a36`, the baseline
+replayed literally there: 1753 tests green on both Pythons; literal
+RED/GREEN counts in NOW.md's round-14 disposition table). Every note
+the coordinator pasted was processed — none deferred, none dropped.
+
+### Fixed
+
+- Silent test-disabling forms (B1): the detector now parses the line
+  before it searches it, so the two-line stub `def`/`class` bodies
+  (the docstring-plus-pass and ellipsis spellings, the real
+  `ruff format` output included), the non-`Test*` unittest-class
+  rebind/del/stub/attribute forms, the plain `import test_refund`,
+  the plain and parenthesised from-imports (single-line, comma lists
+  and the multi-line parenthesised spelling), the `__test__` falsy
+  spellings behind any test-like receiver, the setattr forms and the
+  tuple unpacking all signal — block where the disabled test (or the
+  class AND the method) is visible in the hunk, needs_human where it
+  is not, ordinary code never hard-blocked.
+- Ordinary-code false signals (R1): a comment (pure or trailing), a
+  keyword argument in a call or a signature, and a subscript write or
+  delete (`del env[test_key]`) never become candidates — clean; and
+  the provability check is class-scoped, so a local test-named rebind
+  in another class than the visible method is needs_human, never a
+  block.
+- Suffixed gitleaks directives (B2): the directive is matched as the
+  SUBSTRING the real tool matches — `gitleaks:allowed`,
+  `gitleaks:allowlist`, `gitleaks:allow_test` and `gitleaks:allow2`
+  silence a real finding in the tool and now need a human (a visible
+  GATE-DG-010 finding plus a soft event); prose without the substring
+  stays clean.
+- Hunk-gap scope resolution (N3): the enclosing-class walk stops at a
+  hunk gap — a same-named method added to a class whose header sits in
+  the gap is needs_human, never the false block; a contiguous
+  same-class shadow still blocks.
+- Probe-exact discovery values (I2): `python_functions = test_probe`
+  and `python_classes = TestProbe` fire GATE-DG-009 themselves (the
+  real pytest collects nothing under them — verified); the default
+  prefix, conventional glob and widening spellings stay clean.
+- Honest skip reporting (R4): the standing-down byte-figure checks and
+  the ancestry premise report SKIPPED with the reason named — never a
+  silent pass; a corrupted recorded figure is no longer reported as a
+  verified pass where its anchor is absent.
+- Depth-1 clones (Info): the five history tests that failed a
+  `git clone --depth 1` now stand down with explicit skips (CI is a
+  full fetch and unaffected).
+- The tracked report file (REPORT): `gate-report.json` is removed from
+  the index and gitignored — a local run at the CLI default output
+  path can never overwrite tracked state; guarded by test.
+
+### Changed
+
+- Docs (DOCS): the README's exit-code paragraph states the
+  mirror-the-verdict refusal contract (a refused BLOCK write still
+  exits 1) instead of the blanket exit-2 claim; the "fifteen forms"
+  coverage claim is replaced by the round-14 form set; the
+  "never false-blocked" absolute is corrected to the tested tier
+  wording; the stale suite count is re-measured; REVIEW_REQUEST is
+  the round-14 brief.
+- Pins aligned in-commit (the standing convention): the round-13
+  probe-exact pin is reversed with the retune; the round-10 shadow
+  pins take the round-14 stub tier; the round-11/12/13 stand-down
+  patterns become explicit skips; the Diff Guard config digest literal
+  moves with the rule retune.
+
+
 ## [Session 5, round 12] — 2027-01-01 (M0: consolidated review hardening, Claude B1 B2 M1 I2 L7 I7 I8 N1 N2 N3 N4)
 
 The eleventh consolidated review round on Session 5, fixed

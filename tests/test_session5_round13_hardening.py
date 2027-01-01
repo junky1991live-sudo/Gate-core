@@ -1407,13 +1407,13 @@ class TestRound13RecordRound13:
         assert SESSION_BRANCH_HEAD in now, "the round-13 record names its review head"
 
     def test_review_request_is_the_current_round13_brief(self) -> None:
+        # RE-POINTED in round-14 (the standing L9 pattern): the brief
+        # always carries the CURRENT round — the round-14 docs sweep
+        # replaced it, and this pin follows (the round-14 suite pins
+        # the brief's current content in its own record test).
         text = self._read("REVIEW_REQUEST.md")
-        assert "round 13" in text
-        assert "5c231319fff2e8e42cda4ad2cc21813ca37600c1" in text
-        assert (
-            "round 12" not in text.replace("round-12", "ROUND12").replace("round 12", "ROUND12")
-            or "M0 Session 5 round-12" not in text
-        )
+        assert "round 14" in text
+        assert "8062dae4a321e74de9bd948411b7c499ccd89a36" in text
 
     def test_readme_carries_the_round13_bullet(self) -> None:
         assert "- Round 13 —" in self._read("README.md")

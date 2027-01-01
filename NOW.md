@@ -1,16 +1,18 @@
 # NOW.md — current state of Gate
 
-Last updated: 2027-01-01, M0 Session 5 (CLI + report) — round-13
-consolidated review fixes applied (Claude N1, R1, B2, B1, N3, L3, R2,
-I2, R3, R4 and the docs sweep, tests-first per item, every
-disposition in the round-13 table below; the round-12 through round-6
-tables precede it). The round-12 N1 residual is closed: the suite
-and every docs figure now hold in a clone of OFFICIAL main after the
-squash merge and after a later src change — the round-12 anchors were
-the FORK's own merge commit, an object official main never had.
-The round-8 CI citation standard stands: every head cited below is
-reachable from the pushed branch refs, and fresh-clone verification
-remains the bar for any evidence claim.
+Last updated: 2027-01-01, M0 Session 5 (CLI + report) — round-14
+consolidated review fixes applied (Claude B1, B2, N3, R1, I2, R4, the
+docs sweep, the tracked report file and the depth-1 clone, tests-first
+per item, every disposition in the round-14 table below; the round-13
+through round-6 tables precede it). The round-14 theme is parsing
+before flagging: every reproduced silent test-disabling form signals
+tiered by what the diff can prove, while the ordinary shapes the
+round-13 review found flagged (a comment, a keyword argument, a
+subscript write) never become candidates at all, and the class scope
+joins every provability check. The round-8 CI citation standard
+stands: every head cited below is reachable from the pushed branch
+refs, and fresh-clone verification remains the bar for any evidence
+claim.
 
 ## What exists right now
 
@@ -24,7 +26,18 @@ remains the bar for any evidence claim.
   unified diff, classifies changed paths (policy / workflow /
   git_internals / tool_config / secret_like / other, casefolded), and
   emits hard findings and integrity events for protected-path, binary,
-  oversized and whole-diff signals.
+  oversized and whole-diff signals. Round-14: the test-disabling
+  detector parses each added line before it searches it — the comment
+  part, a keyword argument's `=` and a subscript's key can never rebind
+  a name, so those ordinary shapes never signal — and the disabling
+  forms (the stub bodies including the formatter's two-line spellings,
+  the unittest-class operations whatever the class name, the
+  plain/parenthesised imports, the `__test__` and setattr spellings,
+  the tuple unpacking) signal tiered by what the diff can prove:
+  block where the disabled test is visible at the same class scope,
+  needs_human where it is not; the gitleaks allow directive is
+  matched as the substring the real tool matches; the discovery keys
+  fire on the probe-exact spellings that collect nothing.
 - Static analysis adapter: `src/gate_core/static_analysis.py`
   (Session 3) — normalises ruff / bandit / pyright JSON output into the
   contracts, with duplicate-JSON-key rejection, metrics cross-checks,
@@ -312,9 +325,11 @@ remains the bar for any evidence claim.
   post-read TOCTOU between the gate and the caller's own use of the
   same paths remains M1-deferred (the gate cannot hold descriptors
   for the caller).
-- Tests: 1473 tests across contracts, Diff Guard, static analysis,
+- Tests: 1878 tests across contracts, Diff Guard, static analysis,
   verdict, report, CLI, the format gate and the documentation-honesty
-  pins — each session's tests written before its implementation
+  pins (the count is re-measured per round and verified against the
+  live collection by the round-14 docs pin) — each session's tests
+  written before its implementation
   (red -> green), including the 42 tests of the Session 5
   consolidated review round, the 56 tests of the Session 5 round-2
   review round, the 14 dict-bypass tests, the 139 tests of the
@@ -1108,6 +1123,113 @@ for fresh-clone verification.
 The agent never writes the upstream PR; this text exists so the
 coordinator can copy it verbatim.
 
+## Round-14 disposition table (every Claude note: B1 B2 N3 R1 DOCS REPORT I2 R4 CLONE)
+
+Review head `8062dae4a321e74de9bd948411b7c499ccd89a36` (PR #8, official
+CI run 53081249752 green 5/5, coordinator 1753 passed on both Pythons;
+Claude executed 1753/1753, FAIL; DeepSeek PASS with Low stale
+docs). RED at the head: the round-14 suite — 125 tests — failed 97 /
+passed 28 (every class literal below); GREEN at the delivery: 1878
+collected, the round-14 suite fully green (the counts in the
+self-gating section).
+
+| Note | Finding (reproduced RED at the review head) | Disposition (GREEN, tests-first) | Surfaces |
+| B1 two-line stub `def`/`class` bodies (docstring+pass, the formatter's own output), non-`Test*` unittest-class assignment/del/stub, plain and parenthesised `test_*` imports, `__test__` falsy spellings, setattr forms, tuple unpacking — all passed the gate silently | The detector parses each added line (comment-stripped, bracket-stripped, top-level `=` split at depth zero) before it searches it, and the candidate set grows to every reproduced form: the stub walker reads the window's bodies (docstring-then-pass/ellipsis, the real `ruff format` output reproduced in the suite), the unittest-class header pattern collects the non-`Test*` classes pytest collects whatever their names, the import pre-pass walks the plain/parenthesised/multiline spellings alias-aware, the `__test__` switch accepts any test-like receiver, the setattr rule reads `setattr(target, "name", falsy)`, and the tuple target list yields every bound name. Tiered by provability: block where the disabled test (or the class AND the method) is visible, needs_human where not, an added file stays its own whole window. The real pytest collects nothing under every form — pinned. RED: 36+10 failed / 2+4 passed (the two B1 form classes). GREEN: all 125 with the controls — ordinary twins clean, the round-13 fifteen forms still signal | `diff_guard.py`, round-14 suite, the round-10 pins aligned (the stub tier named) |
+| B2 `gitleaks:allowed`/`allowlist`/`allow_test`/`allow2` silenced the real tool (its own check is an unanchored pattern) while the Gate passed them | The trailing word boundary is dropped: any added line containing the `gitleaks:allow` SUBSTRING (case-sensitive, exactly like the tool) is a GATE-DG-010 finding plus a soft event — needs_human. Fail-closed over-coverage disclosed: any longer word starting with the directive (`gitleaks:allowance`) also signals. Prose without the substring stays clean; the seven round-13 anywhere forms and the prefixed forms keep signalling. RED: 12 failed / 2 passed. GREEN: all 14 | `diff_guard.py`, round-14 suite |
+| N3 a same-named method in ANOTHER class was false-blocked when its class header sat outside the diff context — the resolver walked across the hunk gap to the first hunk's header | The enclosing-class walk stops at the first line-number gap (the merged window collapses the unseen lines, so the real header may sit inside the gap): the unresolvable side is the needs_human tier — medium finding plus a soft event, never a hard block. A contiguous same-class shadow still blocks (pinned control); the different-visible-classes case stays clean (round-13 pin). RED: 2 failed / 1 passed. GREEN: all 3 | `diff_guard.py`, round-14 suite |
+| R1 ordinary code was flagged — comments (`# test_value = 5`, trailing after real code), keyword arguments (`client.update(test_flag=True)`, `def process(test_config=None):`, the lambda default), `del env[test_key]` — and a local `test_result = 5` in an unrelated class hard-blocked while the method was visible | The candidate search runs on the parsed code part only: the comment is stripped (quote-aware), the assignment split only happens at bracket depth zero (a keyword argument lives inside the call's parens; the carried paren state covers the multi-line spellings the formatter produces), and a subscript write or delete targets the container, never the key — none of them is a candidate, so ordinary code is CLEAN (exit 0, pinned through the real CLI). The provability check is class-scoped: a rebind in another class than the visible method is needs_human, never a block; the plain rebind shapes keep the round-13 tier (no visible def → needs_human, pinned) and the same-class rebind still blocks (pinned). RED: 17 failed / 5 passed. GREEN: all 22 | `diff_guard.py`, round-14 suite |
+| DOCS false statements — the "fifteen forms" coverage claim, the "directive matches anywhere" wording, the "ordinary never false-blocked" absolute, the "skipped reported skipped" promise — plus DeepSeek's README exit-code sentence (the blanket "cannot be written also exit 2" vs the round-13 L3 mirror-the-verdict contract), the stale review scope and the stale suite count | README's exit-code paragraph states the tested contract (argument errors exit 2; a refused write mirrors the verdict — a blocked change still exits 1; a genuinely failed write exits 2); the round-14 bullet names the full form set (no "fifteen" anywhere current-tense); the tier wording is the tested one (ordinary code never blocks and never signals; ambiguous test-named shapes need a human); the skipped-reporting claim is now true (R4 below); the suite count is re-measured (1878) and pinned against the live collection; REVIEW_REQUEST is the round-14 brief (round-2 through round-14). RED: 7 failed / 2 passed. GREEN: all 9 | `README.md`, `NOW.md`, `REVIEW_REQUEST.md`, `CHANGELOG.md`, round-14 suite |
+| REPORT `gate-report.json` was a COMMITTED file at the CLI default output path — a local run overwrote tracked state | The file is removed from the index and gitignored: a run at the default path leaves the path's tracked state exactly as it was (guarded: untracked, ignored, and the before/after porcelain invariant through the real CLI). The default path itself is unchanged | `.gitignore`, the index, round-14 suite |
+| I2 `python_functions = test_probe` collected 0 with no DG-009 | The prefix-semantics comparison asks the only sound question — is the value a prefix of the canonical CONVENTION (`test_`/`Test`), so it still matches every conventional name? The probe-exact spellings (`python_functions = test_probe`, `python_classes = TestProbe`) are longer than the convention, narrow and FIRE (the real pytest collects nothing — pinned; the round-13 pin that asserted them clean is reversed in-commit, the retune named in its body). A glob entry keeps the naming only when it matches every conventional name (the identifier-char probe set). The default prefix, the conventional glob and the widening/mixed spellings stay clean (pinned). `python_files` keeps the round-11/12 probe rule — a documented, disclosed boundary. RED: 2 failed / 4 passed. GREEN: all 6 | `diff_guard.py`, round-14 suite, round-13 suite (the reversed pin) |
+| R4 after the squash the recorded byte figures were unverified, and the standing-down checks reported PASSED without running | Every stand-down is an explicit `pytest.skip` with the reason named ("…stands down, not verified in this clone"): the round-11 L8 pairing, the round-12/round-13 figure pairings and the round-13 ancestry premise — the suite output says SKIPPED, never passed, so a corrupted recorded figure is no longer reported as a verified check where its anchor is absent (pinned: the scratch-repo replays raise the skips; the controls run where the history exists) | round-11/12/13 suites, round-14 suite |
+| CLONE five history tests FAILED a `git clone --depth 1` of the branch (the squash-proof simulations and the merge-base proofs fetch history objects a shallow clone does not carry) | Each of the five stands down with the explicit skip where the official merge base is not a local object — the depth-1 clone runs green with the skips visible; CI is a full fetch (fetch-depth 0) and unaffected (pinned: the scratch-repo replays; the depth-1 verification in the self-gating section) | round-12/13 suites, round-14 suite |
+
+## Self-gating at the round-14 state
+
+The round-14 suite collects 125 tests (verified live by the round-14
+record pin). The round-14 code-and-tests diff (measured at
+`a7871d6b12fa4b96670179e6aff82743ae85e14e` — the round-14 code head,
+the round-13 record's own convention): 1,241,968 bytes over the
+official merge base `1680004b7355d5fac283ec935fbdc30e2205da87` — over
+the 512 KiB Diff Guard cap, so the REAL CLI runs over the round-14
+changes diff instead (`git diff 8062dae… a7871d6… -- src tests`,
+129,684 bytes, under the cap). The REAL CLI (`uv run gate --diff
+<the changes diff> --stdout`) exits 1 — decision=block, 22 findings
+(high=19, medium=3), ending with the bound `evidence_digest` line —
+every one disclosed here, each intentional, none silenced:
+
+- GATE-DG-009 (high) x18 — the honest-skip calls the R4/CLONE items
+  require (`pytest.skip(...)` is a disabling-marker spelling to the
+  detector, correctly: a diff adding skip calls to test files is a
+  weakening signal a reviewer must see — eleven in the round-14 file,
+  three in the round-12 file, one in the round-13 file, plus the
+  round-14 record's figure-skip) and the review-mandated pin updates
+  (`tests/test_diff_guard.py` — the digest-literal move with the
+  retune, the same-commit convention; the round-10 shadow pins taking
+  the stub tier; the round-11 L8 and round-13 probe-pin rewrites).
+  Intentional: each is an assertion edit or an explicit skip the
+  round-14 review items required, each named in its commit.
+- GATE-DG-010 (medium) x3 — the disclosed `# noqa: S603` spellings
+  (the round-14 file's twelve tool-spawning checks, the round-11
+  re-indented history query) and the detector's own marker-table
+  source (`diff_guard.py` carries the suppression patterns it
+  documents — the standing disclosure since round-5).
+- GATE-DG-006 (high) x1 — the round-14 suite itself: 1301 changed
+  lines over the 1000-line per-file budget — intentional scale for a
+  nine-item round, the round-11/12/13 record's own precedent.
+
+Owner override basis (honest, documented, no code bypass): the
+coordinator reviews this exact enumerated diagnostic together with the
+real CLI outcome (block, exit 1) and decides; no DiffGuard rule,
+severity or class was weakened to make the self-gate pass, and no
+per-path allowlist exists in the code.
+
+The depth-1 clone verification (the CLONE item's proof): a
+`git clone --depth 1` of this branch runs the suite green with the
+history skips visible — the five guarded history tests and the
+standing-down figure checks report SKIPPED with their reasons, and no
+test fails. The literal counts are in the round-14 delivery report
+(bundle + patches + this record).
+
+## PR-body evidence for the coordinator (round-14)
+
+The upstream PR body is owned by the coordinator account — the agent
+never edits it. The exact current replacement evidence text:
+
+```text
+M0 Sessions 1-5 + round-2..14 consolidated review hardening on
+feat/session-5-cli-report (fork mememamaly-oss/Gate-core).
+
+Round-14 fixes (Claude B1 B2 N3 R1 DOCS REPORT I2 R4 CLONE, each
+reproduced RED first at the review head 8062dae — the baseline
+replayed literally there: 1753 passed on both Pythons): every
+reproduced silent test-disabling form signals (the two-line stub
+bodies the formatter produces, the non-Test* unittest-class
+operations, the plain and parenthesised test_* imports, the __test__
+falsy spellings, the setattr forms, the tuple unpacking) — block where
+the disabled test is visible, needs_human where undeterminable;
+ordinary code (a comment, a keyword argument, a subscript write) is
+clean and never hard-blocked, and the class scope joins every
+provability check; the gitleaks:allow directive is matched as the
+substring the real tool matches (the suffixed spellings that silenced
+it need a human); a class header hidden in a hunk gap no longer
+resolves a scope; the probe-exact discovery spellings fire (they
+collect nothing); the standing-down history checks report SKIPPED,
+never passed; a depth-1 clone runs green with the skips visible; the
+CLI's default report path is untracked (a local run never dirties
+tracked state).
+
+Evidence (executed locally on the pins in pyproject.toml): the full
+suite on CPython 3.12 and the 3.11 floor (the counts in NOW.md's
+round-14 record); ruff check clean; ruff format --check clean; pyright
+strict 0 errors; bandit "No issues identified"; uv lock --check clean;
+coverage above the enforced 90 threshold (the measured level in the
+record). NOT executed locally: gitleaks (the content scanner of
+record runs in official CI via the gitleaks action; this environment
+has no binary and no token — not executed locally, never claimed) and
+official CI itself (the coordinator runs it) — neither is claimed.
+```
+
 ## Round-13 disposition table (every Claude note: N1 R1 B2 B1 N3 L3 R2 I2 R3 R4 DOCS)
 
 The Claude round-13 review ran at the exact head
@@ -1206,19 +1328,17 @@ itself (the coordinator runs it) — neither is claimed.
 
 ## Next step
 
-The Session 5 round-13 consolidated review fixes have landed (this
-branch; the round-12 fixes and every earlier round remain below in
-the history), closing the round-12 N1 residual the coordinator
-reproduced in a clone of official main after the squash merge: every
-anchor is the official merge base 1680004…, the branch-surface halves
-are gated, and the byte figures are historical pairings — the suite
-and every docs check hold on the branch, in a plain clone of the
-delivery bundle, in a plain clone of the squash-merged OFFICIAL main,
-and after a later src change (all four replayed in the round-13
-suite and in this delivery's verification). Round 13 closed every
-note the coordinator pasted — N1, R1, B2, B1, N3, L3, R2, I2, R3, R4
-and the docs sweep, none deferred; the next review of this head
-starts a new round. The honestly-deferred trust
+The Session 5 round-14 consolidated review fixes have landed (this
+branch; the round-13 fixes and every earlier round remain below in
+the history). Round 14 closed every note the coordinator pasted —
+B1, B2, N3, R1, the docs sweep, the tracked report file, I2, R4 and
+the depth-1 clone, none deferred: the detector parses before it
+flags (every reproduced silent form signals tiered by provability;
+the ordinary shapes never become candidates), the directive matches
+the substring the real tool matches, the hunk gap stops the scope
+walk, the probe-exact discovery spellings fire, the standing-down
+checks report SKIPPED and the depth-1 clone runs green with the skips
+visible. The next review of this head starts a new round. The honestly-deferred trust
 gaps
 remain for M1, unchanged: genuine execution attestation (Gate
 executes no tools, so `--require-static` enforces PRESENCE — absence

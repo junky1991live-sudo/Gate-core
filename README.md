@@ -34,11 +34,27 @@ Highlights of the review hardening, by round:
 - Round 13 — the squash proofs anchor at the official merge base
   (green in a clone of official main after the squash and after a
   later src change); the test-disabling rebind/del evasions are
-  tiered by visibility — ordinary test code is never false-blocked;
-  the gitleaks allow directive matches anywhere on an added line; an
-  undeterminable class scope needs a human; a refused over-cap write
-  mirrors the verdict; pytest's real prefix-or-glob discovery
-  semantics; skipped checks reported as skipped.
+  tiered by visibility; the gitleaks allow directive matches anywhere
+  on an added line; an undeterminable class scope needs a human; a
+  refused over-cap write mirrors the verdict; pytest's real
+  prefix-or-glob discovery semantics; skipped checks reported as
+  skipped.
+- Round 14 — every reproduced silent test-disabling form signals (the
+  two-line stub bodies the formatter produces, the non-`Test*`
+  unittest-class rebind/del/stub, the plain and parenthesised
+  `test_*` imports, the `__test__` falsy spellings, the setattr forms
+  and the tuple unpacking): parsed line-first, block where the
+  disabled test is visible, needs_human where undeterminable — while
+  ordinary code (a comment, a keyword argument, a subscript write)
+  never blocks and never signals; the `gitleaks:allow` directive is
+  matched as a substring, so the suffixed spellings that silence the
+  real tool need a human too; a class header hidden in a hunk gap no
+  longer resolves a scope (needs_human, never a block); the
+  probe-exact discovery spellings (`python_functions = test_probe`)
+  fire — they collect nothing; the standing-down history checks
+  report SKIPPED, never passed, and a depth-1 clone runs green with
+  the skips visible; the CLI's default report path is untracked
+  (a local run never dirties tracked state).
 - Round 11 — a real-git pure rename in a spaced directory parses;
   distinct fingerprint collisions are named, never mislabelled
   duplicates; a refused same-second write still mirrors a BLOCK
@@ -118,8 +134,12 @@ uv run gate --diff changes.diff --static ruff=ruff.json --static bandit=bandit.j
 
 ### Exit codes
 
-0 = pass, 1 = block, 2 = needs_human. Argument errors and a report that
-cannot be written also exit 2.
+0 = pass, 1 = block, 2 = needs_human. Argument errors exit 2. A report
+write that is refused (a duplicate run id, or an over-cap target the
+reload cap cannot clear) mirrors the verdict the run already rendered
+and printed: a blocked change still exits 1, a pass that never landed
+stays 2. A report that cannot be written at all (for example an
+unwritable path) exits 2.
 
 ### The run report
 
