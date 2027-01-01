@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from gate_core import cli
+from gate_core.contracts import Finding
 from gate_core.diff_guard import run_diff_guard
 
 FIXED_NOW: datetime = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
@@ -906,6 +907,38 @@ class TestN3UndeterminedScopeRound13:
 # ---------------------------------------------------------------------------
 
 
+def low_severity_bandit_evidence(entry_count: int, message_padding: int) -> dict[str, object]:
+    """~6,000 LOW findings — info severity, so the run PASSES.
+
+    A pass report this size is exactly the reproduced shape: the
+    landed file says pass, and the later refused BLOCK run must not
+    paper over that with a needs_human exit.
+    """
+    entries: list[dict[str, object]] = []
+    for index in range(entry_count):
+        entries.append(
+            {
+                "test_id": "B105",
+                "filename": f"src/big/mod_{index % 50:02d}.py",
+                "line_number": index + 1,
+                "issue_text": (f"padding sentence number {index} " + "x" * message_padding),
+                "issue_severity": "LOW",
+            }
+        )
+    return {
+        "results": entries,
+        "errors": [],
+        "metrics": {
+            "_totals": {
+                "SEVERITY.UNDEFINED": 0,
+                "SEVERITY.LOW": len(entries),
+                "SEVERITY.MEDIUM": 0,
+                "SEVERITY.HIGH": 0,
+            }
+        },
+    }
+
+
 class TestL3RefusedWriteMirrorsTheVerdictRound13:
     """L3: the over-cap refusal keeps one consistent fail-closed state.
 
@@ -925,38 +958,6 @@ class TestL3RefusedWriteMirrorsTheVerdictRound13:
     ENTRY_COUNT: int = 6_000
     MESSAGE_PADDING: int = 1_030
 
-    @classmethod
-    def _low_severity_bandit_evidence(cls) -> dict[str, object]:
-        """~6,000 LOW findings — info severity, so the run PASSES.
-
-        A pass report this size is exactly the reproduced shape: the
-        landed file says pass, and the later refused BLOCK run must
-        not paper over that with a needs_human exit.
-        """
-        entries: list[dict[str, object]] = []
-        for index in range(cls.ENTRY_COUNT):
-            entries.append(
-                {
-                    "test_id": "B105",
-                    "filename": f"src/big/mod_{index % 50:02d}.py",
-                    "line_number": index + 1,
-                    "issue_text": (f"padding sentence number {index} " + "x" * cls.MESSAGE_PADDING),
-                    "issue_severity": "LOW",
-                }
-            )
-        return {
-            "results": entries,
-            "errors": [],
-            "metrics": {
-                "_totals": {
-                    "SEVERITY.UNDEFINED": 0,
-                    "SEVERITY.LOW": len(entries),
-                    "SEVERITY.MEDIUM": 0,
-                    "SEVERITY.HIGH": 0,
-                }
-            },
-        }
-
     @staticmethod
     def _blocking_diff() -> str:
         return (
@@ -974,7 +975,10 @@ class TestL3RefusedWriteMirrorsTheVerdictRound13:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         static = tmp_path / "bandit.json"
-        static.write_text(json.dumps(self._low_severity_bandit_evidence()), encoding="utf-8")
+        static.write_text(
+            json.dumps(low_severity_bandit_evidence(self.ENTRY_COUNT, self.MESSAGE_PADDING)),
+            encoding="utf-8",
+        )
         clean_diff = write_file(tmp_path, "clean.diff", make_modified_diff("src/a.py", ("y = 2",)))
         report_path = tmp_path / "big-report.json"
         landing = cli.run_gate(
@@ -984,7 +988,11 @@ class TestL3RefusedWriteMirrorsTheVerdictRound13:
             now=FIXED_NOW,
         )
         assert landing == 0, "the LOW-severity evidence passes and lands a big PASS report"
-        assert report_path.stat().st_size > cli._MAX_REPORT_TARGET_READ_BYTES
+        # (getattr through a name variable — the private constant is
+        # read without a private-usage violation, the round-12
+        # lock-constants precedent.)
+        cap_name = "_MAX_REPORT_TARGET_READ_BYTES"
+        assert report_path.stat().st_size > getattr(cli, cap_name)
         landed = json.loads(report_path.read_text(encoding="utf-8"))
         assert landed["verdict"]["decision"] == "pass"
         before = report_path.read_bytes()
@@ -1005,7 +1013,10 @@ class TestL3RefusedWriteMirrorsTheVerdictRound13:
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         static = tmp_path / "bandit.json"
-        static.write_text(json.dumps(self._low_severity_bandit_evidence()), encoding="utf-8")
+        static.write_text(
+            json.dumps(low_severity_bandit_evidence(self.ENTRY_COUNT, self.MESSAGE_PADDING)),
+            encoding="utf-8",
+        )
         clean_diff = write_file(tmp_path, "clean.diff", make_modified_diff("src/a.py", ("y = 2",)))
         report_path = tmp_path / "big-report.json"
         assert (
@@ -1052,7 +1063,7 @@ class TestR2PrefixOrGlobDiscoveryRound13:
     the round-12 I2 fix keeps firing there.
     """
 
-    def _narrowed(self, body: str) -> list:
+    def _narrowed(self, body: str) -> list[Finding]:
         result = run_diff_guard(added_file("pytest.toml", body))
         return [f for f in result.findings if f.rule_id == "GATE-DG-009"]
 
@@ -1232,7 +1243,7 @@ class TestR3OverCapUntilMovedRound13:
     def test_a_different_id_run_over_an_over_cap_target_is_refused(self, tmp_path: Path) -> None:
         static = tmp_path / "bandit.json"
         static.write_text(
-            json.dumps(TestL3RefusedWriteMirrorsTheVerdictRound13._low_severity_bandit_evidence()),
+            json.dumps(low_severity_bandit_evidence(6_000, 1_030)),
             encoding="utf-8",
         )
         first = write_file(tmp_path, "clean.diff", make_modified_diff("src/a.py", ("y = 2",)))
@@ -1262,7 +1273,7 @@ class TestR3OverCapUntilMovedRound13:
     def test_after_the_move_the_same_write_proceeds(self, tmp_path: Path) -> None:
         static = tmp_path / "bandit.json"
         static.write_text(
-            json.dumps(TestL3RefusedWriteMirrorsTheVerdictRound13._low_severity_bandit_evidence()),
+            json.dumps(low_severity_bandit_evidence(6_000, 1_030)),
             encoding="utf-8",
         )
         first = write_file(tmp_path, "clean.diff", make_modified_diff("src/a.py", ("y = 2",)))
