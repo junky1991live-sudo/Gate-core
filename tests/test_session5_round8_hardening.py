@@ -1,7 +1,7 @@
 """Session 5 round-8 consolidated review hardening (tests written first).
 
-This file maps onto the round-8 consolidated review (Claude H1-H2, M1-M3,
-L1-L7; DeepSeek D1-D4) on the pushed PR head
+This file maps onto the round-8 consolidated review (review notes H1-H2, M1-M3,
+L1-L7; review notes D1-D4) on the pushed PR head
 ``0db9537ea094e09e3369e73c1532f475c0aedbe0`` (tree
 ``ab8927e713d27300397e1f03c7ebcc503a37040e``; 1397 tests green, the
 five gates clean at the baseline, reproduced locally before this suite
@@ -56,7 +56,7 @@ Finding clusters:
   pinned by test and stated honestly in the docs.
 - D3 — the report docstring's stale "pinned literal gate-report/2"
   claim.
-- D4 — DeepSeek's unverified themes re-verified: malformed
+- D4 — the execution-limits review's unverified themes re-verified: malformed
   build_report inputs, error-stage digest determinism, symlinked
   parent paths (already pinned round-2), ``--stdout`` (already
   pinned) and the TOCTOU posture documented honestly.
@@ -664,11 +664,11 @@ class TestWheelShipsPyTypedRound8:
 
 
 # ---------------------------------------------------------------------------
-# D4. DeepSeek's unverified themes, re-verified
+# D4. the execution-limits review's unverified themes, re-verified
 # ---------------------------------------------------------------------------
 
 
-class TestDeepSeekThemesReverifiedRound8:
+class TestExecutionLimitsThemesReverifiedRound8:
     """Malformed build_report, error-stage digest determinism, TOCTOU docs."""
 
     def test_malformed_required_stage_name_is_a_type_error_pin(self) -> None:
@@ -722,7 +722,7 @@ class TestDocsHonestyRound8:
     def _read(relative: str) -> str:
         return (REPO_ROOT / relative).read_text(encoding="utf-8")
 
-    #: Round-12 (Claude N1): the session-5 branch head — the marker that
+    #: Round-12 (review note N1): the session-5 branch head — the marker that
     #: tells the branch state (the session history is this checkout's
     #: own history — enforce every reachability claim) from the
     #: squash-merged state (a squash merge to main leaves NONE of the
@@ -743,7 +743,7 @@ class TestDocsHonestyRound8:
         heads = re.findall(r"\b[0-9a-f]{40}\b", text)
         assert heads, "the PR-body evidence must cite an exact 40-hex head"
         if not (REPO_ROOT / ".git").exists():
-            # Round-15 (Claude R4): the stand-down is an explicit SKIP
+            # Round-15 (review note R4): the stand-down is an explicit SKIP
             # — a checkout without history (an exported tree, a wheel
             # build) cannot run the reachability proof; the cited
             # heads stay exact 40-hex literals, and the check reports
@@ -754,7 +754,7 @@ class TestDocsHonestyRound8:
             )
         git = shutil.which("git")
         assert git is not None
-        # Round-12 (Claude N1) decoupled this check from the squash
+        # Round-12 (review note N1) decoupled this check from the squash
         # merge: when the session-5 branch head is NOT part of this
         # checkout's history (a clone of main after the squash merge),
         # the citations are branch-history prose — the objects never
@@ -772,7 +772,7 @@ class TestDocsHonestyRound8:
             [git, "merge-base", "--is-ancestor", self._SESSION_BRANCH_HEAD, "HEAD"],
             cwd=REPO_ROOT,
         )
-        # Round-15 (Claude R4): the stand-down is an explicit SKIP —
+        # Round-15 (review note R4): the stand-down is an explicit SKIP —
         # after the squash merge the cited heads are branch-history
         # prose, and the proof reports SKIPPED where it cannot run,
         # never a PASSED that verified nothing.

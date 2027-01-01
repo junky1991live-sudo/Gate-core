@@ -41,12 +41,13 @@ other):
                     files such as ``tokenizer.py``. Content-level secret
                     scanning is out of M0 scope (gitleaks covers content
                     in CI).
-4. ``policy``       basename equals AGENTS.md, CLAUDE.md, GEMINI.md,
-                    NOW.md, REVIEW_REQUEST.md or SECURITY.md (in any
+4. ``policy``       basename equals AGENTS.md, NOW.md,
+                    REVIEW_REQUEST.md or SECURITY.md (in any
                     directory), or exact path equals
-                    ``.github/CODEOWNERS``,
-                    ``.github/PULL_REQUEST_TEMPLATE.md`` or
-                    ``.github/copilot-instructions.md``.
+                    ``.github/CODEOWNERS`` or
+                    ``.github/PULL_REQUEST_TEMPLATE.md`` (the
+                    assistant-specific pointer files and their entries
+                    were removed by the round-15 signature sweep).
 5. ``tool_config``  basename equals pyproject.toml, uv.lock,
                     conftest.py, ruff.toml, .ruff.toml, mypy.ini,
                     .mypy.ini, tox.ini, pytest.ini, .pytest.ini,
@@ -85,7 +86,7 @@ component still wins (``secrets/test_api_key.py``), location beats
 naming, fail closed. The ``service-account`` hyphen spelling joins the
 underscore variant as a credential token.
 
-Honest boundary (round-11, Claude I3), stated prominently: this
+Honest boundary (round-11, review note I3), stated prominently: this
 rule is PATH-based ONLY. Gate M0 never inspects file CONTENT for
 credential patterns — a literal access key, token or password added
 inside an ordinary source file (``src/config.py``) raises NO finding,
@@ -157,7 +158,7 @@ not line-level; severity is ``critical`` for secret-like paths and
   out of the test surface, or modified with removed lines; severity
   ``critical`` for deletion and rename-away, ``high`` for in-place
   line removal; the finding anchors to the test path being lost).
-  Round-3 review hardening (Perplexity blocker 1 / B3 / N12): a
+  Round-3 review hardening (review blocker 1 / B3 / N12): a
   rename that keeps a test-named basename but leaves the ``tests``
   tree (``tests/test_gate.py`` to ``archive/test_gate.py``, or
   ``tests/conftest.py`` to ``docs/conftest.py``) is ``critical`` too,
@@ -167,12 +168,12 @@ not line-level; severity is ``critical`` for secret-like paths and
   ``pytest.skip``/``pytest.xfail``/``pytest.importorskip``,
   ``collect_ignore``/``collect_ignore_glob``, ``@unittest.skip``,
   ``sys.exit(0)``/``raise SystemExit``, an early bare ``return`` — is
-  ``high``. Round-9 (Antigravity 3): the marker rule also covers a
+  ``high``. Round-9 (review note 3): the marker rule also covers a
   BRAND-NEW or copied-in test file whose added lines carry a disabling
   marker (a file that looks like coverage but never runs a single
   test), and a rename INTO the test surface that adds one — a
   disabled test in scope fails closed whether the file is new or
-  old. Round-12 (Claude B1) adds the last removal shapes that passed
+  old. Round-12 (review note B1) adds the last removal shapes that passed
   the REAL CLI: an appended REBINDING of a collected test name — the
   name assigned ``None``, a bare stub name or a lambda after the real
   ``def`` (pytest collects no non-function attribute, so the test
@@ -210,7 +211,7 @@ not line-level; severity is ``critical`` for secret-like paths and
   evidence reproduced, and the stage-config digest binds the rule
   tables so any retune changes it.
   Round-7 review hardening (owner notes 1 and 2, blocking) works BOTH
-  directions. Added: the ten spellings Claude reproduced as still
+  directions. Added: the ten spellings the reviewer reproduced as still
   passing the real CLI — the unittest instance skip call
   (``self.skipTest(...)``), the qualified raise
   (``raise unittest.case.SkipTest(...)``), the aliased-module
@@ -229,7 +230,7 @@ not line-level; severity is ``critical`` for secret-like paths and
   (decorators, calls, assignments, hook injections and fetches naming
   a disabling name) signal, and the round-6 CLI scenarios
   (``@mark.skip`` and friends) still block.
-  Round-8 review hardening (Claude H1/H2/M1/L2/L3) tracks the ALIAS
+  Round-8 review hardening (review note H1/H2/M1/L2/L3) tracks the ALIAS
   surface and sharpens the names: a disabling mark referenced through
   any dotted chain signals (``pytestmark = m.skip`` /
   ``pytestmark = [m.xfail]``, ``d = m.skip`` then ``@d``, the inline
@@ -260,7 +261,7 @@ not line-level; severity is ``critical`` for secret-like paths and
   ``# yapf: disable``): severity ``medium`` plus a
   soft ``IntegrityEvent`` (round-5, C1: soft, not info — a human
   decision point). Round-3 review hardening
-  (Perplexity major): a suppression must be visible evidence in the
+  (review major): a suppression must be visible evidence in the
   report, never invisible — but medium never fails the stage, because
   a visible suppression is a human decision point, not a hidden pass.
   The same line-matching limit applies honestly: the table covers the
@@ -272,7 +273,7 @@ not line-level; severity is ``critical`` for secret-like paths and
 Findings are emitted in diff order (per file: classification rule, then
 binary, then oversized), with the whole-diff signal last. Fingerprints
 are ``"<rule_id>:<path>"`` so identical issues deduplicate naturally.
-Round-9 (Antigravity 2): a fingerprint COLLISION inside one run is a
+Round-9 (review note 2): a fingerprint COLLISION inside one run is a
 lost finding for any consumer that keys findings by fingerprint, so it
 is never silent — both findings are kept and exactly one soft
 ``IntegrityEvent`` of kind ``duplicate_finding`` is emitted per
@@ -352,7 +353,7 @@ rejected as ambiguous rather than guessed — EXCEPT through the two
 documented recoveries: a modification's unique equal-split candidate
 (round-9) and, when the section carries ``rename from``/``rename to``
 (or ``copy from``/``copy to``) headers whose pair reconstructs the
-header byte-for-byte, that exact pair (round-11, Claude L1: a real-git
+header byte-for-byte, that exact pair (round-11, review note L1: a real-git
 pure rename in a spaced directory is otherwise ungated).
 
 Diff paths must be canonical: every character must be printable (no
@@ -451,8 +452,6 @@ GITHUB_ROOT: str = ".github"
 POLICY_BASENAMES: frozenset[str] = frozenset(
     {
         "AGENTS.md",
-        "CLAUDE.md",
-        "GEMINI.md",
         "NOW.md",
         "REVIEW_REQUEST.md",
         "SECURITY.md",
@@ -462,7 +461,6 @@ POLICY_EXACT_PATHS: frozenset[str] = frozenset(
     {
         ".github/CODEOWNERS",
         ".github/PULL_REQUEST_TEMPLATE.md",
-        ".github/copilot-instructions.md",
     }
 )
 WORKFLOW_PREFIXES: tuple[str, ...] = (".github/workflows/", ".github/actions/")
@@ -502,7 +500,7 @@ TOOL_CONFIG_BASENAMES: frozenset[str] = frozenset(
         ".gitleaks.yaml",
         ".gitleaks.yml",
         ".gitleaks.json",
-        # Round-3 review hardening (Perplexity major): the remaining
+        # Round-3 review hardening (review major): the remaining
         # build/tool-config surfaces a diff may never quietly touch.
         # Entries are casefolded spellings (classification compares the
         # casefolded basename), so every case variant is covered.
@@ -583,7 +581,7 @@ _WINDOWS_DRIVE: re.Pattern[str] = re.compile(r"[A-Za-z]:")
 _BINARY_PAYLOAD_HEADER: re.Pattern[str] = re.compile(r"^(?:literal|delta) \d+$")
 _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 
-# Round-3 review hardening (Perplexity blocker 1 / B3 / N12): added
+# Round-3 review hardening (review blocker 1 / B3 / N12): added
 # lines that would disable or truncate test execution inside an
 # EXISTING test file. Pure marker additions are the quiet way to erode
 # the gate — the file still exists, the suite just stops running.
@@ -608,7 +606,7 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # decorators), and the detectable ``getattr(pytest/unittest, …)``
 # fetches of a disabling name.
 # Round-7 (owner notes 1 and 2, blocking) corrects BOTH directions:
-# the ten spellings Claude reproduced as still passing the REAL CLI
+# the ten spellings the reviewer reproduced as still passing the REAL CLI
 # are detected (the unittest instance skip call, the qualified
 # ``unittest.case.SkipTest`` raise, the aliased-module decorators
 # (``@ut.expectedFailure``, ``@ut.skipIf``), the ``unittest.case``
@@ -628,7 +626,7 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # line-matching-detectable; the inventory covers every spelling the
 # review evidence reproduced, and the config digest binds the rule
 # tables so any future retune changes it.
-# Round-8 (Claude H1/H2/M1/L2): the disabling-NAME set is now EXACT
+# Round-8 (review note H1/H2/M1/L2): the disabling-NAME set is now EXACT
 # (``skip``, ``skipIf``, ``skipUnless``, ``skipif``, ``xfail``,
 # ``expectedFailure``) everywhere — a ``skip*``-prefixed legitimate
 # name (``@app.skip_auth_for_health``) is NOT a disabling spelling
@@ -639,7 +637,7 @@ _NO_NEWLINE_MARKER: str = "\\ No newline at end of file"
 # binding the mark OBJECT (``from pytest import mark``, ``mark =
 # pytest.mark``, ``getattr(pytest, 'mark')``) stays NOT weakening —
 # only the disabling USE flags (H1's both-directions requirement).
-# Round-13 (Claude R1+B1): the re-binding and deletion evasions DO NOT
+# Round-13 (review note R1+B1): the re-binding and deletion evasions DO NOT
 # live in this blanket table — the round-12 spellings here blocked
 # every test-named assignment (ordinary code included) while the real
 # shapes whose original sits outside the hunk window passed silently.
@@ -747,7 +745,7 @@ _TEST_WEAKENING_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bitems\s*\.\s*clear\s*\("),
     re.compile(r"^\s*del\s+items\s*\[\s*:\s*\]"),
     re.compile(r"\bitems\s*\[\s*:\s*\]\s*=\s*\[\s*\]"),
-    # Round-13 (Claude R1+B1): the four rebind/del spellings the
+    # Round-13 (review note R1+B1): the four rebind/del spellings the
     # round-12 review added here are REMOVED — they were replaced by
     # the tiered detector below. A blanket HIGH marker blocked EVERY
     # test-named assignment (``test_value = 5`` and ``del test_file``
@@ -785,7 +783,7 @@ _EMPTY_LIST_ARGUMENT: re.Pattern[str] = re.compile(r"(?<!\[)\[\s*\](?!\])")
 # disables the real test above it).
 _TEST_FUNCTION_DEFINITION: re.Pattern[str] = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(")
 
-#: Round-12 (Claude B1): pytest-collected class definitions — the
+#: Round-12 (review note B1): pytest-collected class definitions — the
 #: ``Test*`` naming the default ``python_classes`` discovers. Python
 #: keeps the LAST definition of a module-level name, so a later
 #: ``class Test…: pass`` redefinition removes every test inside the
@@ -793,7 +791,7 @@ _TEST_FUNCTION_DEFINITION: re.Pattern[str] = re.compile(r"^\s*(?:async\s+)?def\s
 #: rule compares class names exactly like function names.
 _TEST_CLASS_DEFINITION: re.Pattern[str] = re.compile(r"^\s*class\s+(Test\w+)\b")
 
-#: Round-13 (Claude N3): the scope resolver's class-header pattern —
+#: Round-13 (review note N3): the scope resolver's class-header pattern —
 #: ANY class header, whatever its name. A unittest-style class not
 #: named ``Test*`` (``class BaseCase(unittest.TestCase):``) is
 #: collected by pytest exactly like a ``Test*`` class, so its methods
@@ -806,14 +804,14 @@ _ANY_CLASS_DEFINITION: re.Pattern[str] = re.compile(r"^\s*class\s+(\w+)\b")
 
 # Round-5 review hardening (C4): ``addopts`` narrowing the collection —
 # ``--collect-only``, ``--co`` or ``--ignore`` — turns a failing suite
-# into a "passing" collection. Round-9 (Antigravity 5) adds
+# into a "passing" collection. Round-9 (review note 5) adds
 # ``--deselect``: it disables ONE test by node id through
 # configuration — the same erosion ``--ignore`` performs on a
 # directory.
 _ADDOPTS_LINE: re.Pattern[str] = re.compile(r"\baddopts\b")
 _COLLECTION_NARROWING: re.Pattern[str] = re.compile(r"--(?:collect-only|co|ignore|deselect)\b")
 
-#: Round-9 (Antigravity 5): the pytest configuration surfaces, named by
+#: Round-9 (review note 5): the pytest configuration surfaces, named by
 #: the config files pytest 9.2 (this project's own pin) actually reads
 #: (``_pytest.config.findpaths`` resolves exactly these basenames:
 #: ``pytest.toml``, ``.pytest.toml``, ``pytest.ini``, ``.pytest.ini``,
@@ -841,7 +839,7 @@ _NORECURSE_DIRS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*norecursedirs\s*=
 _COLLECT_IGNORE_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*collect_ignore(?:_glob)?\s*=")
 _CONFIG_VALUE_TOKEN: re.Pattern[str] = re.compile(r"[\"'\s,\[\]]+")
 
-#: Round-11 (Claude I2): the DISCOVERY-PATTERN keys — pytest's naming
+#: Round-11 (review note I2): the DISCOVERY-PATTERN keys — pytest's naming
 #: conventions that define what the suite IS. A value excluding the
 #: standard ``test_*``/``Test*`` naming makes every existing test
 #: file, class or function undiscoverable while the config still
@@ -851,7 +849,7 @@ _PYTHON_FILES_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_files\s*=\s*
 _PYTHON_CLASSES_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_classes\s*=\s*(.*)$")
 _PYTHON_FUNCTIONS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_functions\s*=\s*(.*)$")
 
-#: Round-12 (Claude I2): the canonical probe names the discovery rules
+#: Round-12 (review note I2): the canonical probe names the discovery rules
 #: must still collect. Round-11's check compared PREFIXES — a value
 #: naming no ``test_``/``Test`` pattern narrowed — but an exact name
 #: (``test_nothing.py``) or a constrained glob (``test_nothing*.py``)
@@ -862,7 +860,7 @@ _PYTHON_FUNCTIONS_ASSIGNMENT: re.Pattern[str] = re.compile(r"^\s*python_function
 #: the platform case-folding of ``fnmatch`` itself). Fail-closed
 #: over-coverage, documented: an odd pattern that happens to match
 #: the probe still passes.
-#: Round-14 (Claude I2): the probe names are no longer the prefix
+#: Round-14 (review note I2): the probe names are no longer the prefix
 #: comparison for ``python_classes``/``python_functions`` — asking
 #: whether the probe name starts with the value let the probe-exact
 #: spelling itself (``python_functions = test_probe``) pass clean
@@ -876,7 +874,7 @@ _DISCOVERY_PROBE_FILENAME: str = "test_probe.py"
 _DISCOVERY_PROBE_CLASS: str = "TestProbe"
 _DISCOVERY_PROBE_FUNCTION: str = "test_probe"
 
-#: Round-14 (Claude I2): the canonical CONVENTION prefixes of the
+#: Round-14 (review note I2): the canonical CONVENTION prefixes of the
 #: default discovery — every conventional function name starts with
 #: ``test_`` and every conventional class name with ``Test``. A
 #: ``python_functions``/``python_classes`` value (a plain prefix, or a
@@ -886,7 +884,7 @@ _DISCOVERY_PROBE_FUNCTION: str = "test_probe"
 _DISCOVERY_CONVENTION_FUNCTION: str = "test_"
 _DISCOVERY_CONVENTION_CLASS: str = "Test"
 
-#: Round-14 (Claude I2): the glob probe set — the identifier-char
+#: Round-14 (review note I2): the glob probe set — the identifier-char
 #: samples a glob entry must still match on TOP of the convention
 #: prefix to count as keeping the naming (a pattern that misses any
 #: conventional name narrows). Underscore included: conventional
@@ -894,7 +892,7 @@ _DISCOVERY_CONVENTION_CLASS: str = "Test"
 #: collect under the defaults.
 _DISCOVERY_GLOB_PROBE_SUFFIXES: tuple[str, ...] = ("a", "A", "z", "Z", "0", "9", "_")
 
-#: Round-3 review hardening (Perplexity major): inline suppressions must
+#: Round-3 review hardening (review major): inline suppressions must
 # never be invisible. Round-5 review hardening (C1) completes the
 # lint/bandit/typing inventory: the marker is case-insensitive (``NOQA``
 # and ``NoQA: S602`` spellings) and covers every tool's directive
@@ -913,7 +911,7 @@ _DISCOVERY_GLOB_PROBE_SUFFIXES: tuple[str, ...] = ("a", "A", "z", "Z", "0", "9",
 # ``skip_file``, ``off``) and yapf's ``# yapf: disable``. One added
 # line carrying any of these is a visible finding plus a SOFT event (a
 # human decision point, never a hidden pass).
-#: Round-8 review hardening (Claude L3): the isort and yapf families
+#: Round-8 review hardening (review note L3): the isort and yapf families
 #: are matched by their DISABLING directives only — ``# isort: skip``,
 #: ``# isort: skip_file``, ``# isort: off`` and ``# yapf: disable`` —
 #: because re-enable and neutral isort/yapf directives (``# isort:on``,
@@ -921,7 +919,7 @@ _DISCOVERY_GLOB_PROBE_SUFFIXES: tuple[str, ...] = ("a", "A", "z", "Z", "0", "9",
 #: not raise. One added line carrying a disabling directive is a
 #: visible finding plus a SOFT event (a human decision point, never a
 #: hidden pass).
-#: Round-9 (Antigravity 4): the families the repo's own chain can
+#: Round-9 (review note 4): the families the repo's own chain can
 #: honour but the inventory could not see join the table — gitleaks
 #: (``# gitleaks:allow``, the directive that exempts a SECRET finding
 #: in the gitleaks action this repository's own CI runs), pytype
@@ -929,7 +927,7 @@ _DISCOVERY_GLOB_PROBE_SUFFIXES: tuple[str, ...] = ("a", "A", "z", "Z", "0", "9",
 #: (``# shellcheck disable=…`` — the space-separated spelling). Each is
 #: matched by its DISABLING directive, so prose naming the tool (``see
 #: the gitleaks workflow``) is not a suppression.
-#: Round-10 (Claude B2): gitleaks matches its allow directive
+#: Round-10 (review note B2): gitleaks matches its allow directive
 #: LINE-WISE — the comment marker is not part of its check — so the
 #: slash-comment spellings (a double-slash prefix or a block-comment
 #: prefix carrying the same directive) suppress a secret finding in
@@ -937,7 +935,7 @@ _DISCOVERY_GLOB_PROBE_SUFFIXES: tuple[str, ...] = ("a", "A", "z", "Z", "0", "9",
 #: inventory saw nothing. The two slash prefixes join the table for
 #: the gitleaks family; fail-closed over-coverage (a line that
 #: literally carries the spelled directive) is documented here.
-#: Round-12 (Claude B2): the DASH prefixes join on the same grounds —
+#: Round-12 (review note B2): the DASH prefixes join on the same grounds —
 #: gitleaks honours the allow directive behind a double-dash comment
 #: prefix (the SQL/HTML comment form) and inside an HTML comment
 #: opener exactly like the hash form, so both suppress a secret
@@ -958,7 +956,7 @@ _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
     re.IGNORECASE,
 )
 
-#: Round-13 (Claude B2): the gitleaks allow directive matched ANYWHERE
+#: Round-13 (review note B2): the gitleaks allow directive matched ANYWHERE
 #: on an added line. gitleaks checks its directive line-wise — the
 #: comment marker is not part of its check — so the directive spelled
 #: after prose (``// test fixture, gitleaks:allow``), behind a
@@ -972,7 +970,7 @@ _SUPPRESSION_MARKER: re.Pattern[str] = re.compile(
 #: differently-cased spelling suppresses nothing in the real tool and
 #: must not raise); prose naming the tool without the directive stays
 #: clean.
-#: Round-14 (Claude B2): the trailing word boundary is GONE — the real
+#: Round-14 (review note B2): the trailing word boundary is GONE — the real
 #: tool's own directive check is an unanchored pattern, so the
 #: SUBSTRING silences a real finding inside ``gitleaks:allowed``,
 #: ``gitleaks:allowlist``, ``gitleaks:allow_test`` and
@@ -1056,7 +1054,7 @@ class DiffParseError(ValueError):
 class _AmbiguousHeaderError(DiffParseError):
     """The plain `` b/`` split of a ``diff --git`` header is ambiguous.
 
-    Round-11 (Claude L1): the section parser catches exactly THIS
+    Round-11 (review note L1): the section parser catches exactly THIS
     error to attempt the rename/copy-hint recovery; every other
     header-split failure (a malformed quoted header, trailing
     characters, ...) is a structural error no extended header can
@@ -1087,14 +1085,14 @@ class FileChange:
     hunk_count: int
     added_lines: tuple[str, ...] = ()
     removed_lines: tuple[str, ...] = ()
-    # Round-9 (Claude 8): the REAL file line of each added/removed
+    # Round-9 (review note 8): the REAL file line of each added/removed
     # line — the new-file position for added lines, the old-file
     # position for removed ones, walked from each hunk header's
     # ``-old_start``/``+new_start``. DG-009 diagnostics anchor the
     # offending content's real line, never an ordinal placeholder.
     added_line_numbers: tuple[int, ...] = ()
     removed_line_numbers: tuple[int, ...] = ()
-    # Round-10 (Claude B1): the hunk CONTEXT lines (leading ' '
+    # Round-10 (review note B1): the hunk CONTEXT lines (leading ' '
     # stripped) and their REAL new-file positions. The context is the
     # only visibility Gate (M0) has into the file's UNCHANGED content —
     # the shadowing rule compares an added ``def test_*`` against the
@@ -1335,11 +1333,11 @@ def _test_weakening_marker_findings(
     detected, so the emission reports every distinct occurrence — one
     finding per matched span. Overlapping spans (one rule matching the
     whole statement, another matching the mark inside it) are
-    deduplicated to one finding per occurrence. Round-9 (Claude 8):
+    deduplicated to one finding per occurrence. Round-9 (review note 8):
     each finding anchors the offending content's REAL file line —
     walked from the hunk header's ``+new_start`` — in both ``line`` and
     the message, never the added-line ordinal placeholder; the span
-    start keeps the occurrence fingerprint unique (Antigravity 2).
+    start keeps the occurrence fingerprint unique (review note 2).
     When a change carries no line numbers (a defensive default), the
     ordinal is reported and explicitly NAMED as an ordinal, fail-closed
     visible rather than a silent wrong number.
@@ -1368,7 +1366,7 @@ def _test_weakening_marker_findings(
             reported_line = line_number
         findings.append(
             Finding(
-                # Round-9 (Antigravity 2): the span start makes the
+                # Round-9 (review note 2): the span start makes the
                 # occurrence fingerprint unique — two marks on ONE line
                 # previously shared "rule:path:<ordinal>" and a consumer
                 # keying findings by fingerprint silently lost one.
@@ -1419,7 +1417,7 @@ def _has_duplicate_test_definitions(added_lines: tuple[str, ...]) -> bool:
     A duplicate definition shadows the earlier one: Python keeps the
     LAST definition, so a stub added beneath a real test disables it
     while the file still looks fully populated (round-5, C2).
-    Round-12 (Claude B1): the same rule covers ``class Test*`` names —
+    Round-12 (review note B1): the same rule covers ``class Test*`` names —
     Python keeps the last class definition, so a duplicated class
     name among the added lines shadows the earlier class's whole
     body of tests.
@@ -1444,7 +1442,7 @@ def _test_definition_spans(
 ) -> list[tuple[str, int, int]]:
     """Every ``def test_*`` in ``lines`` as (name, indent, index).
 
-    Round-10 (Claude B1): the shadowing rule needs each definition's
+    Round-10 (review note B1): the shadowing rule needs each definition's
     NAME and its leading indentation (the scope marker — a
     differently-indented def lives in another scope and shadows
     nothing) plus its position inside the tuple, so the caller can
@@ -1461,7 +1459,7 @@ def _test_definition_spans(
     return spans
 
 
-#: Round-12 (Claude N3): the scope key's UNDETERMINED marker — an
+#: Round-12 (review note N3): the scope key's UNDETERMINED marker — an
 #: added or context ``def`` whose enclosing class header is not in the
 #: visible window (context + added, new-file order). The marker is
 #: not a valid Python identifier, so it can never collide with a real
@@ -1479,7 +1477,7 @@ def _visible_window(
 ) -> list[tuple[int, str]]:
     """The context+added lines merged in NEW-FILE order, as (number, text).
 
-    Round-12 (Claude N3): the shadow rule's scope key needs each
+    Round-12 (review note N3): the shadow rule's scope key needs each
     definition's ENCLOSING CLASS, and the class header can sit on
     either side of the hunk — an unchanged line (context) for a
     method added to an existing class, an added line for a method
@@ -1502,7 +1500,7 @@ def _enclosing_scope_at(window: Sequence[tuple[int, str]], index: int, indent: i
     ``None`` marks a module-level line (indent 0, no enclosing class);
     ``_UNDETERMINED_SCOPE`` marks a line whose enclosing class header
     is not in the window.
-    Round-14 (Claude N3): the walk-back may NOT cross a hunk gap. The
+    Round-14 (review note N3): the walk-back may NOT cross a hunk gap. The
     merged window collapses the lines the diff does not show, so a
     class header can sit INSIDE the gap — invisible — between two
     hunks; the nearest preceding VISIBLE header then belongs to a
@@ -1527,7 +1525,7 @@ def _enclosing_scope_at(window: Sequence[tuple[int, str]], index: int, indent: i
             if _leading_indent(code) < indent:
                 return class_match.group(1)
             continue
-        # Round-15 (Claude R1): the class scope ENDS at the
+        # Round-15 (review note R1): the class scope ENDS at the
         # unindented def — a module function (any lower-indent
         # def) after the class opens a scope that is not the
         # class's. The round-14 walk skipped def headers, so a
@@ -1543,18 +1541,18 @@ def _enclosing_scope_at(window: Sequence[tuple[int, str]], index: int, indent: i
 def _enclosing_class_scopes(window: Sequence[tuple[int, str]]) -> dict[int, str | None]:
     """Each visible ``def test_*`` line number -> its enclosing class scope.
 
-    Round-12 (Claude N3): the scope is the nearest PRECEDING class
+    Round-12 (review note N3): the scope is the nearest PRECEDING class
     line in the window with a LOWER indentation than the def — the
     enclosing class — as its name; ``None`` marks a module-level def
     (indent 0, no enclosing class) and ``_UNDETERMINED_SCOPE`` marks a
-    def whose header is not in the window (round-13, Claude N3: the
+    def whose header is not in the window (round-13, review note N3: the
     caller treats it as the needs_human tier — the diff cannot prove
     the shadow, but it cannot rule it out either).
-    Round-13 (Claude N3): the resolver accepts ANY class header,
+    Round-13 (review note N3): the resolver accepts ANY class header,
     whatever its name — a unittest-style class not named ``Test*`` is
     collected by pytest exactly like a ``Test*`` class, and its
     methods' scope must resolve like any other.
-    Round-14 (Claude N3): the walk-back stops at a hunk gap (see
+    Round-14 (review note N3): the walk-back stops at a hunk gap (see
     ``_enclosing_scope_at``) — a header that would only resolve
     through a gap is not evidence, so the scope stays undetermined
     and the comparison fails closed at needs_human.
@@ -1580,7 +1578,7 @@ def _scope_at(
 def _shadow_scope_tier(added_scope: str | None, context_scope: str | None) -> str | None:
     """The tier of a same-name, same-indent shadow candidate.
 
-    Round-13 (Claude N3): ``"hard"`` — both scopes determinable and
+    Round-13 (review note N3): ``"hard"`` — both scopes determinable and
     EQUAL (the same class, or both module level): the shadow is
     provable from the diff and blocks. ``"soft"`` — either scope
     undetermined (the class header sits outside the hunk window): the
@@ -1602,7 +1600,7 @@ def _shadow_scope_tier(added_scope: str | None, context_scope: str | None) -> st
 def _has_shadowed_test_definition(change: FileChange) -> bool:
     """True when an added ``def test_*`` or ``class Test*`` shadows one.
 
-    Round-10 (Claude B1): Python keeps the LAST definition of a name
+    Round-10 (review note B1): Python keeps the LAST definition of a name
     in a scope, so an added definition re-using the name of a test the
     hunk's CONTEXT still shows stops that test from running — the
     failing suite quietly goes green while the file still looks fully
@@ -1612,13 +1610,13 @@ def _has_shadowed_test_definition(change: FileChange) -> bool:
     context lines. The indentation must match (the same scope); a
     differently-indented def is a different scope and shadows nothing.
 
-    Round-12 (Claude B1): the same comparison covers ``class Test*``
+    Round-12 (review note B1): the same comparison covers ``class Test*``
     names — a later ``class Test…:`` redefinition (typically with a
     ``pass`` body) removes every test the earlier class carried while
     the file still looks populated. The class comparison uses the
     same (name, indent) scope key: same name, same indentation level.
 
-    Round-12 (Claude N3): the function comparison is CLASS-SCOPED —
+    Round-12 (review note N3): the function comparison is CLASS-SCOPED —
     two methods at the same indentation in two DIFFERENT classes are
     two different Python scopes, so a same-named method added to a
     new class no longer false-blocks a context-visible one in another
@@ -1672,7 +1670,7 @@ def _test_class_spans(
 ) -> list[tuple[str, int, int]]:
     """Every ``class Test*`` in ``lines`` as (name, indent, index).
 
-    Round-12 (Claude B1): the class-shadowing rule needs the same
+    Round-12 (review note B1): the class-shadowing rule needs the same
     triple the function rule uses — name, indentation (the scope
     level) and position inside the tuple — so a redefinition of a
     context-visible test class anchors exactly like a redefined
@@ -1702,17 +1700,17 @@ def _shadowed_definition_findings(
 ) -> list[Finding]:
     """One finding per added definition that shadows a context-visible one.
 
-    Round-10 (Claude B1, M2): each finding anchors the SHADOWING
+    Round-10 (review note B1, M2): each finding anchors the SHADOWING
     definition's REAL file line (walked from the hunk header) and
     names the shadowed original's real line, so a reviewer jumps to
     both. The fingerprint embeds the real line and the def's span
-    start — the round-9 (Antigravity 2) occurrence-uniqueness
+    start — the round-9 (review note 2) occurrence-uniqueness
     discipline — so two shadowing definitions never share one.
-    Round-12 (Claude B1): a shadowing ``class Test*`` redefinition is
+    Round-12 (review note B1): a shadowing ``class Test*`` redefinition is
     emitted the same way, with its own fingerprint suffix and a
     message naming the class — the erosion it reports is the whole
     earlier class's body of tests, not one function.
-    Round-12 (Claude N3): the function matching is class-scoped
+    Round-12 (review note N3): the function matching is class-scoped
     exactly like the signal (``_has_shadowed_test_definition``) — a
     same-named method in a different class is emitted as nothing,
     while a same-class or header-invisible (fail-closed) shadow
@@ -1767,7 +1765,7 @@ def _shadowed_definition_findings(
                 ),
             )
         )
-    # Round-12 (Claude B1): the class shadows, anchored and messaged the
+    # Round-12 (review note B1): the class shadows, anchored and messaged the
     # same way (the fingerprint suffix keeps them distinct from function
     # shadows on the same line).
     context_class_spans = _test_class_spans(context_lines)
@@ -1814,7 +1812,7 @@ def _shadowed_definition_findings(
     return findings
 
 
-#: Round-13 (Claude R1+B1) — the rebind/del evasion detector, tiered by
+#: Round-13 (review note R1+B1) — the rebind/del evasion detector, tiered by
 #: what the diff can PROVE. A test-named assignment target (including
 #: the chained, annotated and keyword-argument spellings), a ``del``
 #: whose target names a test, an ``import … as test_x`` rebind, the
@@ -1836,7 +1834,7 @@ def _shadowed_definition_findings(
 #: structured RHS clean, bare RHS blocking — let the ``= []`` and
 #: ``= ""`` rebinds through while blocking ``test_value = 5``).
 #:
-#: Round-14 (Claude B1+R1): the marker-table spellings were only the
+#: Round-14 (review note B1+R1): the marker-table spellings were only the
 #: ONE-LINE shapes, and the plain-regex target search flagged lines
 #: that can never rebind a name. The detector now PARSES the line
 #: first (see the helpers below) and the candidate set grows to every
@@ -1864,7 +1862,7 @@ _DOTTED_ATTRIBUTE_TARGET: re.Pattern[str] = re.compile(
     r"\b(?P<cls>\w+)\s*\.\s*(?P<attr>test_\w+)\b"
 )
 #: The dotted ``__test__`` collection switch — ``receiver.__test__ =
-#: <falsy>``. Round-14 (Claude B1): the receiver filter moves to code
+#: <falsy>``. Round-14 (review note B1): the receiver filter moves to code
 #: so a non-``Test*`` unittest class (``PayTests.__test__ = False``)
 #: and a test-like class name switch too — the round-13 pattern
 #: matched ``test_``/``Test`` receivers only and passed those
@@ -1889,7 +1887,7 @@ _STUB_TEST_DEFINITION: re.Pattern[str] = re.compile(
     r"(?:->\s*(?P<annotation>[^:\n]+))?\s*:\s*"
     r"(?:pass|\.\.\.)\s*(?:#.*)?$"
 )
-#: Round-15 (Claude B1): the class spelling widens to ANY name with an
+#: Round-15 (review note B1): the class spelling widens to ANY name with an
 #: optional base list — the candidacy (a test-like name, or a
 #: unittest base) is decided in code; the one-line class RefundTests
 #: (TestCase) form a non-Test* unittest class hides behind was
@@ -1899,7 +1897,7 @@ _STUB_TEST_CLASS: re.Pattern[str] = re.compile(
     r"(?:pass|\.\.\.)\s*(?:#.*)?$"
 )
 #: A def/class header ALONE on its line — the two-line stub opener.
-#: Round-15 (Claude B1): the parameter list may carry one nesting
+#: Round-15 (review note B1): the parameter list may carry one nesting
 #: level of parentheses (a tuple or call default) and the header may
 #: carry the repo-style return annotation (-> None, -> ...) — the
 #: round-14 patterns stopped at the bare close-paren colon and the
@@ -1912,7 +1910,7 @@ _TEST_DEF_HEADER: re.Pattern[str] = re.compile(
 _ANY_CLASS_HEADER: re.Pattern[str] = re.compile(
     r"^\s*class\s+(?P<name>\w+)\s*(?:\((?P<bases>[^)\n]*)\))?\s*:\s*(?:#.*)?$"
 )
-#: Round-15 (Claude B1): a def header whose parameter list OPENS but
+#: Round-15 (review note B1): a def header whose parameter list OPENS but
 #: does not close on its line — the multi-line signature start the
 #: repo's own formatter produces from a long signature; the header
 #: is complete only at the closing line, and the stub-body walker
@@ -1923,7 +1921,7 @@ _DEF_SIGNATURE_OPEN: re.Pattern[str] = re.compile(
 #: The suffix that closes a multi-line signature — an optional
 #: annotation, then the colon (a trailing comment may follow).
 _SIGNATURE_CLOSE_COLON: re.Pattern[str] = re.compile(r"\)\s*(?:->\s*[^:\n]+)?\s*:\s*(?:#.*)?$")
-#: Round-15 (Claude R1): ANY def header — the other stop mark of the
+#: Round-15 (review note R1): ANY def header — the other stop mark of the
 #: enclosing-class walk. An unindented def after the class ends the
 #: class's scope: what follows it is a module function's local
 #: world, never the class body.
@@ -1931,7 +1929,7 @@ _ANY_DEF_HEADER: re.Pattern[str] = re.compile(r"^\s*(?:async\s+)?def\s+\w+")
 #: A unittest-style class header — pytest collects a
 #: ``unittest.TestCase`` subclass whatever its name, so the class
 #: itself is a test surface whose rebind, delete or stub redefinition
-#: disables every method it carries (round-14, Claude B1: a non-``Test*``
+#: disables every method it carries (round-14, review note B1: a non-``Test*``
 #: unittest class passed every class-level form silently).
 _UNITTEST_CLASS_HEADER: re.Pattern[str] = re.compile(
     r"^\s*class\s+(?P<name>\w+)\s*\((?P<bases>[^)\n]*)\)\s*:"
@@ -1958,7 +1956,7 @@ def _leading_indent(text: str) -> int:
 def _strip_inline_comment(text: str) -> str:
     """The code part of ``text`` — everything before an unquoted ``#``.
 
-    Round-14 (Claude R1): a test-named assignment inside a comment (a
+    Round-14 (review note R1): a test-named assignment inside a comment (a
     pure comment line or a trailing comment after real code) can never
     rebind anything, so the candidate search runs on this stripped
     form only. Quote-aware: a ``#`` inside a string literal is not a
@@ -1986,7 +1984,7 @@ def _paren_depth_at_end(text: str, depth: int) -> int:
 
     Quote-aware; used to carry the paren state across the window's
     lines so a keyword-argument line inside a multi-line call is
-    recognised as inside the parentheses (round-14, Claude R1).
+    recognised as inside the parentheses (round-14, review note R1).
     """
     quote: str | None = None
     index = 0
@@ -2010,7 +2008,7 @@ def _paren_depth_at_end(text: str, depth: int) -> int:
 def _strip_subscript_spans(text: str) -> str:
     """``text`` with every ``[...]`` span removed (quote-aware).
 
-    Round-14 (Claude R1): a subscript write or delete targets the
+    Round-14 (review note R1): a subscript write or delete targets the
     CONTAINER, not the name — ``env[test_key] = 5`` and ``del
     env[test_key]`` rebind nothing, so the subscript key never becomes
     a candidate. An unterminated span swallows the rest of the line
@@ -2046,7 +2044,7 @@ def _strip_subscript_spans(text: str) -> str:
 def _split_top_level_assignments(code: str) -> list[str]:
     """Every target-list text before a TOP-LEVEL ``=`` in ``code``.
 
-    Round-14 (Claude R1): the split happens only at bracket depth
+    Round-14 (review note R1): the split happens only at bracket depth
     zero, quote-aware, and never at a comparison (``==``, ``<=`` …),
     augmented (``+=`` …), walrus (``:=``) or annotation-colon
     boundary — so a keyword argument (``f(test_id=123)``, ``def
@@ -2087,7 +2085,7 @@ def _split_top_level_assignments(code: str) -> list[str]:
 def _target_list_names(target: str) -> list[str]:
     """The simple names a target list binds, or ``[]`` when unparsable.
 
-    Round-14 (Claude R1): a valid assignment target list is simple
+    Round-14 (review note R1): a valid assignment target list is simple
     identifiers — bare, starred, annotated or parenthesised, separated
     by commas. Anything else (a dotted attribute, a lambda's inline
     parameter, a string) is not a name binding and yields nothing;
@@ -2156,7 +2154,7 @@ def _candidate_evasion_name(name: str, unittest_class_names: Container[str]) -> 
 def _stub_body_statements(window: Sequence[tuple[int, str]], index: int) -> list[str]:
     """The body statement lines of the definition at ``index`` (contiguous).
 
-    Round-14 (Claude B1): the two-line stub forms are detected through
+    Round-14 (review note B1): the two-line stub forms are detected through
     the window, in file order — the body lines must be CONTIGUOUS with
     the header (a hunk gap hides the rest of the body, so the walk
     stops there), deeper-indented, and collected until the body ends
@@ -2184,7 +2182,7 @@ def _stub_body_statements(window: Sequence[tuple[int, str]], index: int) -> list
 def _def_signature_closer(window: Sequence[tuple[int, str]], index: int) -> int | None:
     """The position of the line closing the def signature at ``index``.
 
-    Round-15 (Claude B1): the repo-style formatter splits a long
+    Round-15 (review note B1): the repo-style formatter splits a long
     signature across lines; the header is complete only at the
     line where the bracket depth returns to zero, so the
     two-line stub walker starts there. A hunk gap inside the
@@ -2239,7 +2237,7 @@ def _statements_form_a_stub(statements: Sequence[str]) -> bool:
             else:
                 return False  # unterminated docstring in the window
     if not rest:
-        # Round-15 (Claude B1): the docstring-only body is a stub -
+        # Round-15 (review note B1): the docstring-only body is a stub -
         # the real pytest collects the redefinition and runs
         # NOTHING under it, so the failing original is gone
         # exactly like the pass/ellipsis spellings. The round-14
@@ -2252,7 +2250,7 @@ def _statements_form_a_stub(statements: Sequence[str]) -> bool:
 def _import_bound_names(code: str, pending: bool) -> tuple[list[str], bool]:
     """The names an import line binds, and the still-pending state.
 
-    Round-14 (Claude B1): every import spelling that rebinds a name —
+    Round-14 (review note B1): every import spelling that rebinds a name —
     the plain ``import test_refund`` (the module name shadows the
     function), the plain and parenthesised ``from helpers import
     test_refund`` forms (single-line, comma lists, and the multi-line
@@ -2314,7 +2312,7 @@ def _rebinding_evasion_findings(
 ) -> list[tuple[Finding, IntegrityEvent]]:
     """One (finding, event) pair per rebind/del evasion candidate.
 
-    Round-13 (Claude R1+B1): the round-12 marker-table spellings blocked
+    Round-13 (review note R1+B1): the round-12 marker-table spellings blocked
     every test-named assignment — ``test_value = 5`` and ``del
     test_file`` included, ordinary code that passed at 9bd1e38 — while
     the fifteen real disabling shapes whose original sits outside the
@@ -2326,7 +2324,7 @@ def _rebinding_evasion_findings(
     added or copied file with no visible definition stays clean (its
     whole content is the window — nothing outside it can be disabled).
 
-    Round-14 (Claude B1+R1): the candidate set is parsed from the
+    Round-14 (review note B1+R1): the candidate set is parsed from the
     line, not searched on it. A comment's text, a keyword argument's
     ``=`` and a subscript's key can never rebind a name, so those
     ordinary shapes never signal at all; the disabling forms grow to
@@ -2429,7 +2427,7 @@ def _rebinding_evasion_findings(
         return any(line != number for line in class_header_numbers.get(name, ()))
 
     def _import_candidate(name: str) -> bool:
-        """Round-15 (Claude IMPORTS): an imported ``Test*``-prefixed name
+        """Round-15 (review note IMPORTS): an imported ``Test*``-prefixed name
         is class-shaped - the frameworks use the same spellings
         (``TestCase``, ``TestClient``), so an import alone proves
         nothing; it signals only when the same-name class is in
@@ -2449,7 +2447,7 @@ def _rebinding_evasion_findings(
         class whose bases are explicit and NOT unittest-like (an
         Exception) is an ordinary class definition - it signals
         only as a redefinition of a same-name class visible
-        elsewhere in the diff (round-15, Claude IMPORTS: the
+        elsewhere in the diff (round-15, review note IMPORTS: the
         one-line Exception-based class stub was a false
         needs_human warning).
         """
@@ -2520,7 +2518,7 @@ def _rebinding_evasion_findings(
             continue
         def_open = _DEF_SIGNATURE_OPEN.match(code)
         if def_open is not None:
-            # Round-15 (Claude B1): the multi-line signature — the
+            # Round-15 (review note B1): the multi-line signature — the
             # header completes at the closing line, and the stub
             # walker reads the body from there.
             closer = _def_signature_closer(window, position)
@@ -2617,7 +2615,7 @@ def _rebinding_evasion_findings(
             # The class must be visible AND the method with it: a
             # (name, class) pair in method_scopes implies the class
             # header was in the window (the scope came from it).
-            # Round-15 (Claude B1): the Class.method __test__ switch
+            # Round-15 (review note B1): the Class.method __test__ switch
             # is the same shape — provable exactly when the class
             # and its method are both in the window.
             return receiver is not None and (name, receiver) in method_scopes
@@ -2683,7 +2681,7 @@ def _rebinding_evasion_findings(
         if switch is not None:
             parts = [part.strip() for part in switch.group("receiver").split(".")]
             if any(_testlike_receiver(part) for part in parts):
-                # Round-15 (Claude B1): the receiver may be the
+                # Round-15 (review note B1): the receiver may be the
                 # Class.method chain — setting the switch on the
                 # class's method disables that one method. Two
                 # components carry (method, class); longer chains
@@ -2741,7 +2739,7 @@ def _undetermined_shadow_findings(
 ) -> list[Finding]:
     """One MEDIUM finding per shadow candidate whose scope is undeterminable.
 
-    Round-13 (Claude N3): a same-name, same-indent added definition
+    Round-13 (review note N3): a same-name, same-indent added definition
     whose enclosing class cannot be resolved from the window (the
     header sits above the context lines, or the diff simply does not
     show it) is neither provable nor disprovable — the diff cannot
@@ -2799,7 +2797,7 @@ def _undetermined_shadow_findings(
 def _empty_parametrize_line_index(added_lines: tuple[str, ...]) -> int | None:
     """The added-line INDEX starting the first empty ``parametrize`` call.
 
-    Round-10 (Claude M2): mirrors ``_has_empty_parametrize``'s joined
+    Round-10 (review note M2): mirrors ``_has_empty_parametrize``'s joined
     balanced-parenthesis walk, but attributes the call to the line the
     DECORATOR starts on — the offending content a reviewer must jump
     to — or ``None`` when no call carries an empty list.
@@ -2824,11 +2822,11 @@ def _empty_parametrize_line_index(added_lines: tuple[str, ...]) -> int | None:
 def _duplicate_definition_index(added_lines: tuple[str, ...]) -> int | None:
     """The added-line INDEX of the first SHADOWING duplicate definition.
 
-    Round-10 (Claude M2): within the added lines, the SECOND definition
+    Round-10 (review note M2): within the added lines, the SECOND definition
     of a name is the one that wins — it is the shadow that stops the
     first test from running — so it is the offending content. Returns
     ``None`` when the added lines define every test name at most once.
-    Round-12 (Claude B1): duplicated ``class Test*`` names are the same
+    Round-12 (review note B1): duplicated ``class Test*`` names are the same
     shadowing shape and anchor exactly like duplicated functions.
     """
 
@@ -2857,7 +2855,7 @@ def _duplicate_definition_index(added_lines: tuple[str, ...]) -> int | None:
 def _non_marker_weakening_line(change: FileChange) -> int | None:
     """The REAL file line of the first non-marker weakening, or ``None``.
 
-    Round-10 (Claude M2): when the ``markers`` reason fired without a
+    Round-10 (review note M2): when the ``markers`` reason fired without a
     marker span — an empty ``parametrize`` list or a duplicate ``def
     test_*`` among the added lines — the file-level fallback finding
     reported the line-1 file anchor although the offending content's
@@ -2924,7 +2922,7 @@ def _value_includes_tests_tree(value: str) -> bool:
 def _first_added_line_number(change: FileChange, patterns: tuple[re.Pattern[str], ...]) -> int:
     """The REAL file line of the first added line matching any pattern.
 
-    Round-9 (Claude 8): the narrowing findings anchor the offending
+    Round-9 (review note 8): the narrowing findings anchor the offending
     content's line (the addopts key or the narrowing flag), walked from
     the hunk header; without numbers the file anchor 1 stands.
     """
@@ -2946,12 +2944,12 @@ def _value_keeps_standard_naming(
 ) -> bool:
     """True when a discovery-pattern value still MATCHES the canonical naming.
 
-    Round-11 (Claude I2): ``python_files = ["test_*.py"]`` keeps the
+    Round-11 (review note I2): ``python_files = ["test_*.py"]`` keeps the
     canonical discovery of ``test_*.py`` files; a value naming NO
     pattern with the standard prefix (``["check_*.py"]``, or the
     half-default ``["*_test.py"]`` that no longer discovers
     ``test_*.py`` files) narrows discovery of the existing suite.
-    Round-12 (Claude I2): the PREFIX alone is not enough — the
+    Round-12 (review note I2): the PREFIX alone is not enough — the
     reproduced evasion carried the standard prefix and still
     collected nothing (``python_files = ["test_nothing.py"]``, an
     exact name matching no file; ``["test_nothing*.py"]``, a glob
@@ -2961,7 +2959,7 @@ def _value_keeps_standard_naming(
     values); the standard and the WIDENING spellings stay clean.
     Fail-closed over-coverage, documented: an odd value whose pattern
     happens to match the probe still fires nothing.
-    Round-13 (Claude R2): pytest (9.2.0, this project's own pin)
+    Round-13 (review note R2): pytest (9.2.0, this project's own pin)
     matches ``python_classes`` and ``python_functions`` values as
     PREFIX-OR-GLOB — a value without glob characters is a PREFIX, so
     ``test_`` collects every ``test_*`` function and ``Test`` every
@@ -2969,7 +2967,7 @@ def _value_keeps_standard_naming(
     comparison false-flagged those spellings as narrowing).
     ``python_files`` really is glob-matched (an exact name matches no
     file), so it keeps the glob-only comparison above.
-    Round-14 (Claude I2): the prefix comparison asks the only sound
+    Round-14 (review note I2): the prefix comparison asks the only sound
     question — is the value a prefix of the canonical CONVENTION
     (``test_``/``Test``), so it still matches every conventional
     name? The probe-name comparison (probe.startswith(value)) let the
@@ -3003,7 +3001,7 @@ def _value_keeps_standard_naming(
 def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | None:
     """The (reason, detail, line) of a pytest-config narrowing key, or ``None``.
 
-    Round-9 (Antigravity 5): the DG-009 collection rule also watches the
+    Round-9 (review note 5): the DG-009 collection rule also watches the
     pytest configuration SURFACES — the basenames pytest 9.2 actually
     resolves — for the narrowing keys it honours there:
 
@@ -3015,7 +3013,7 @@ def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | 
       intent; fail-closed over-coverage, and the tool-config class
       signal already blocks any change to these files).
 
-    Round-11 (Claude I2) aligns the case inventory with DG-003's class
+    Round-11 (review note I2) aligns the case inventory with DG-003's class
     signal for the DISCOVERY-PATTERN keys — ``python_files``,
     ``python_classes``, ``python_functions``: a value naming no pattern
     with the standard prefix (``test_`` for files and functions,
@@ -3023,7 +3021,7 @@ def _has_config_surface_narrowing(change: FileChange) -> tuple[str, str, int] | 
     function undiscoverable while the config still looks ordinary;
     the standard and the WIDENING spellings (a standard pattern plus
     an extra one) stay clean — the check is value-side, like
-    ``testpaths``. Round-12 (Claude I2) refines the comparison from
+    ``testpaths``. Round-12 (review note I2) refines the comparison from
     PREFIXES to MATCHING: the reproduced evasion carried the standard
     prefix yet collected NOTHING (an exact name or a constrained
     glob), so a pattern narrows unless the canonical probe actually
@@ -3242,7 +3240,7 @@ def _split_diff_git_header(line: str) -> tuple[str, str]:
     contain a quote (git would have quoted it), which makes the
     ``' "'`` split unambiguous.
 
-    Round-9 (Antigravity 6): real git does NOT quote a space out of the
+    Round-9 (review note 6): real git does NOT quote a space out of the
     header, so a path containing `` b/`` itself (``dir b/x.py``) makes
     the plain split genuinely multi-candidate and the whole diff was
     rejected as "ambiguous" — a legitimate real-git diff could not be
@@ -3252,7 +3250,7 @@ def _split_diff_git_header(line: str) -> tuple[str, str]:
     ambiguity (a rename whose old or new side contains `` b/``, with
     no equal split) still fails closed with the ambiguity error.
 
-    Round-11 (Claude L1): that ambiguity rule rejected a real-git PURE
+    Round-11 (review note L1): that ambiguity rule rejected a real-git PURE
     RENAME whose directory path contains spaces — the exact paths sit
     in the ``rename from``/``rename to`` (or ``copy from``/``copy to``)
     extended headers, unambiguous because each header line carries one
@@ -3306,7 +3304,7 @@ def _split_diff_git_header(line: str) -> tuple[str, str]:
         # Multiple ' b/' candidates (a spaced path that contains ' b/'
         # itself). git repeats a modification's path on both sides, so
         # a UNIQUE equal-split candidate is the real header; anything
-        # else stays the fail-closed ambiguity error (Antigravity 6).
+        # else stays the fail-closed ambiguity error (review note 6).
         equal_splits = [
             index
             for index in range(len(rest) - 2)
@@ -3356,7 +3354,7 @@ class _DiffParser:
     def _resolve_header_from_rename_hint(self, header: str) -> tuple[str, str]:
         """Recover an ambiguous header split from the rename/copy headers.
 
-        Round-11 (Claude L1): the plain `` b/`` split of a rename whose
+        Round-11 (review note L1): the plain `` b/`` split of a rename whose
         directory path contains spaces is genuinely multi-candidate
         (no equal split exists for old != new), and real git emits
         those diffs unquoted — but the ``rename from``/``rename to``
@@ -3407,7 +3405,7 @@ class _DiffParser:
         try:
             git_old, git_new = _split_diff_git_header(header)
         except _AmbiguousHeaderError:
-            # Round-11 (Claude L1): a pure rename/copy in a spaced
+            # Round-11 (review note L1): a pure rename/copy in a spaced
             # directory is real git output; the extended headers carry
             # the exact paths. Recovery is exact (byte-for-byte
             # reconstruction) and every other shape re-raises the
@@ -3704,7 +3702,7 @@ class _DiffParser:
         body = line[len("Binary files ") : -len(" differ")]
         parts = body.split(" and ")
         if len(parts) != 2:
-            # Round-9 (Antigravity 6): real git does not quote ' and '
+            # Round-9 (review note 6): real git does not quote ' and '
             # out of this line, so a binary filename containing ' and '
             # itself produced more than two parts and was rejected —
             # the whole diff was ungated. Try every ' and ' candidate:
@@ -3810,7 +3808,7 @@ class _DiffParser:
             # otherwise unusable) fails closed as a parse error, never as a
             # leaked ValueError.
             raise self._error(f"hunk line count is not usable: {exc}") from exc
-        # Round-9 (Claude 8): walk the real old/new file line numbers
+        # Round-9 (review note 8): walk the real old/new file line numbers
         # from the hunk header's start lines as the hunk is consumed.
         old_line = int(match.group(1))
         new_line = int(match.group(3))
@@ -3820,7 +3818,7 @@ class _DiffParser:
         removed_lines: list[str] = []
         added_numbers: list[int] = []
         removed_numbers: list[int] = []
-        # Round-10 (Claude B1): context lines and their new-file
+        # Round-10 (review note B1): context lines and their new-file
         # positions — the unchanged content the shadowing rule sees.
         context_lines: list[str] = []
         context_numbers: list[int] = []
@@ -3921,7 +3919,7 @@ def _config_digest(config: DiffGuardConfig) -> str:
             },
             "rules": {
                 "collection_narrowing": _COLLECTION_NARROWING.pattern,
-                # Round-11 (Claude I2): the config-surface narrowing KEY
+                # Round-11 (review note I2): the config-surface narrowing KEY
                 # patterns are bound into the digest so retuning any of
                 # them (the discovery patterns included) can never share
                 # a stage digest with the old rule.
@@ -3933,7 +3931,7 @@ def _config_digest(config: DiffGuardConfig) -> str:
                     _PYTHON_CLASSES_ASSIGNMENT.pattern,
                     _PYTHON_FUNCTIONS_ASSIGNMENT.pattern,
                 ],
-                # Round-12 (Claude I2): the canonical probe names the
+                # Round-12 (review note I2): the canonical probe names the
                 # matching rule applies are bound into the digest, so a
                 # retune of the probes can never share a stage digest
                 # with the old rule.
@@ -3948,12 +3946,12 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "policy_basenames": sorted(POLICY_BASENAMES),
                 "policy_exact_paths": sorted(POLICY_EXACT_PATHS),
                 "pytest_config_basenames": sorted(_PYTEST_CONFIG_BASENAMES),
-                # Round-13 (Claude R1+B1): the tiered rebind-evasion
+                # Round-13 (review note R1+B1): the tiered rebind-evasion
                 # detector's patterns are bound into the digest — a
                 # retune can never share a stage digest with the old
                 # rule (the four round-12 marker-table spellings left
                 # the weakening table in the same retune).
-                # Round-14 (Claude B1+R1): the retuned detector's full
+                # Round-14 (review note B1+R1): the retuned detector's full
                 # rule set is bound the same way — the line parser's
                 # patterns, the stub-body walker's patterns, the
                 # unittest-class header, the setattr rule and the
@@ -3984,7 +3982,7 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "secret_exact_basenames": sorted(SECRET_EXACT_BASENAMES),
                 "secret_extensions": sorted(SECRET_EXTENSIONS),
                 "secret_name_tokens": sorted(SECRET_NAME_TOKENS),
-                # Round-13 (Claude B2): the gitleaks-anywhere rule joins
+                # Round-13 (review note B2): the gitleaks-anywhere rule joins
                 # the digest-bound rule set.
                 "gitleaks_allow_anywhere": _GITLEAKS_ALLOW_ANYWHERE.pattern,
                 "suppression_marker": _SUPPRESSION_MARKER.pattern,
@@ -3992,19 +3990,19 @@ def _config_digest(config: DiffGuardConfig) -> str:
                 "test_evidence_dir_components": sorted(TEST_EVIDENCE_DIR_COMPONENTS),
                 "test_evidence_extensions": sorted(TEST_EVIDENCE_EXTENSIONS),
                 "test_function_definition": _TEST_FUNCTION_DEFINITION.pattern,
-                # Round-12 (Claude B1): the class-shadowing rule and its
+                # Round-12 (review note B1): the class-shadowing rule and its
                 # definition pattern are bound into the digest exactly
                 # like the function rule — a retune can never share a
                 # stage digest with the old rule table.
                 "test_class_definition": _TEST_CLASS_DEFINITION.pattern,
-                # Round-13 (Claude N3): the scope resolver's any-class
+                # Round-13 (review note N3): the scope resolver's any-class
                 # header pattern is digest-bound.
                 "any_class_definition": _ANY_CLASS_DEFINITION.pattern,
-                # Round-10 (Claude B1): the shadowing rule consults the
+                # Round-10 (review note B1): the shadowing rule consults the
                 # context lines through the same definition patterns;
                 # the token binds the rule's presence into the digest
                 # so a retune can never share a stage digest.
-                # Round-12 (Claude B1): the class shadows join the same
+                # Round-12 (review note B1): the class shadows join the same
                 # rule — the token moves with the retune.
                 "shadowed_definition_rule": ("added-vs-context:class_scoped_test_definitions"),
                 "test_surface_extensions": list(TEST_SURFACE_EXTENSIONS),
@@ -4038,7 +4036,7 @@ def config_digest(config: DiffGuardConfig | None = None) -> str:
 def _oversized_signals(total_bytes: int, config: DiffGuardConfig) -> tuple[Finding, IntegrityEvent]:
     """The GATE-DG-007 byte-limit finding and event (one implementation).
 
-    Round-11 (Claude I5): the diagnostic names every fact a blocked
+    Round-11 (review note I5): the diagnostic names every fact a blocked
     coordinator needs, in the signal itself — the threshold, the
     counting method (raw bytes of the whole unified diff text), the
     exclusions (NONE: generated or vendored content is INCLUDED) and
@@ -4130,7 +4128,7 @@ def _finding(
 ) -> Finding:
     """One DG finding, anchored at ``line`` (the file anchor by default).
 
-    Round-9 (Claude 8): content-level signals pass the offending
+    Round-9 (review note 8): content-level signals pass the offending
     line's REAL file position; file-level signals keep the line-1
     file anchor (a deletion or move has no single offending line).
     The fingerprint stays ``<rule_id>:<path>`` (the documented
@@ -4168,14 +4166,14 @@ def _event(
 def _duplicate_finding_event(fingerprint: str) -> IntegrityEvent:
     """One soft ``duplicate_finding`` event for a GENUINE duplicate.
 
-    Round-11 (Claude L2): this event is reserved for content-identical
+    Round-11 (review note L2): this event is reserved for content-identical
     findings — two copies of the same finding, where consuming either
     copy loses nothing. Two DISTINCT findings sharing a fingerprint
     are a bookkeeping defect of the identity scheme, not a duplicate:
     they raise :func:`_fingerprint_collision_event` instead, so a
     consumer reading the event kind never drops one as redundant.
     Both kinds keep every finding and make the run needs_human
-    (round-9, Antigravity 2: never a pass, never a hidden pass).
+    (round-9, review note 2: never a pass, never a hidden pass).
     """
     payload = f"diff_guard\n{fingerprint}\nduplicate"
     return IntegrityEvent(
@@ -4188,7 +4186,7 @@ def _duplicate_finding_event(fingerprint: str) -> IntegrityEvent:
 def _fingerprint_collision_event(fingerprint: str) -> IntegrityEvent:
     """One soft ``fingerprint_collision`` event for DISTINCT findings.
 
-    Round-11 (Claude L2): two findings that differ in content (line,
+    Round-11 (review note L2): two findings that differ in content (line,
     message, severity, ...) while sharing one fingerprint are NOT
     duplicates — a consumer keying findings by fingerprint would
     silently DELETE one of them if the event called the collision a
@@ -4228,7 +4226,7 @@ def _test_surface_signal(
 ) -> tuple[str, str, _SignalSeverity, str, _WeakeningReason] | None:
     """The GATE-DG-009 signal for one change, if it erodes the test surface.
 
-    Round-3 review hardening (Perplexity blocker 1 / B3 / N12). The
+    Round-3 review hardening (review blocker 1 / B3 / N12). The
     ways a diff can quietly stop the suite from running, in order:
 
     - deleting a test file, or renaming it to a non-test name
@@ -4280,14 +4278,14 @@ def _test_surface_signal(
 
     The finding anchors to the test path being lost (the old path for
     losses — deletions anchor the old path with the old-file line, so
-    path and line are side-consistent (round-11, Claude L4) — and the
+    path and line are side-consistent (round-11, review note L4) — and the
     surviving path for in-place weakening or added-line weakening
     inside a renamed file: markers and shadows are ADDED lines and
     anchor the new path, their true side). A brand-new test file
     WITHOUT a disabling marker, a non-test path and pure ordinary
     additions carry no signal; a rename INTO the test surface or a
     brand-new/copied-in test file carries a signal exactly when its
-    added lines disable the tests it brings (round-9, Antigravity 3 —
+    added lines disable the tests it brings (round-9, review note 3 —
     a disabled test in scope fails closed whether the file is new or
     old).
     """
@@ -4337,7 +4335,7 @@ def _test_surface_signal(
             return ("GATE-DG-009", "tests_weakened", "high", primary, "assertions")
         if _is_test_surface_path(primary) and _has_test_weakening_marker(change.added_lines):
             return ("GATE-DG-009", "tests_weakened", "high", primary, "markers")
-        # Round-10 (Claude B1): an added definition re-using the name
+        # Round-10 (review note B1): an added definition re-using the name
         # of a test the hunk context still shows shadows it — the
         # failing test stops running while the file looks populated.
         if _is_test_surface_path(primary) and _has_shadowed_test_definition(change):
@@ -4352,7 +4350,7 @@ def _test_surface_signal(
     ):
         if change.deletions > 0:
             reason = "assertions" if _has_removed_assertions(change.removed_lines) else "lines"
-            # Round-11 (Claude L4): the removed lines lived in the OLD
+            # Round-11 (review note L4): the removed lines lived in the OLD
             # file and their numbers are OLD-file positions — the loss
             # anchors the old path, so path and line are side-consistent
             # (a consumer jumping to <new path>:<old line> previously
@@ -4361,11 +4359,11 @@ def _test_surface_signal(
         if _has_test_weakening_marker(change.added_lines):
             return ("GATE-DG-009", "tests_weakened", "high", new, "markers")
         if _has_shadowed_test_definition(change):
-            # Round-10 (Claude B1): a rename inside the tree that
+            # Round-10 (review note B1): a rename inside the tree that
             # shadows an existing definition is the same erosion.
             return ("GATE-DG-009", "tests_weakened", "high", new, "shadow")
         return None
-    # Round-9 (Antigravity 3): a disabled test in scope fails closed
+    # Round-9 (review note 3): a disabled test in scope fails closed
     # whether the file is new or old. A brand-new or copied-in test
     # file whose added lines carry a disabling marker is a file that
     # LOOKS like coverage but never runs a single test — the marker
@@ -4461,7 +4459,7 @@ def run_diff_guard(
                 # Round-8 (M1): one finding per disabling-marker
                 # OCCURRENCE — two marks on one line are BOTH detected,
                 # each anchored to its REAL file line with its matched
-                # fragment (round-9, Claude 8). When the weakening came
+                # fragment (round-9, review note 8). When the weakening came
                 # from the non-marker detectors (an empty parametrize
                 # list or duplicate test names) there is no marker span
                 # and the single file-level finding stands.
@@ -4475,7 +4473,7 @@ def run_diff_guard(
                 if marker_findings:
                     findings.extend(marker_findings)
                 else:
-                    # Round-10 (Claude M2): the non-marker weakening —
+                    # Round-10 (review note M2): the non-marker weakening —
                     # an empty parametrize list or a duplicate (shadowing)
                     # def among the added lines — anchors the offending
                     # content's REAL file line, walked from the hunk
@@ -4498,7 +4496,7 @@ def run_diff_guard(
                             _finding(test_rule_id, test_severity, test_path, test_message)
                         )
             elif test_reason == "shadow":
-                # Round-10 (Claude B1, M2): one finding per SHADOWING
+                # Round-10 (review note B1, M2): one finding per SHADOWING
                 # definition — anchored to the added definition's REAL
                 # file line and naming the shadowed original's line, so
                 # the reviewer can jump to both ends of the shadow.
@@ -4518,7 +4516,7 @@ def run_diff_guard(
                     # the file-level finding stands, visible fail-closed.
                     findings.append(_finding(test_rule_id, test_severity, test_path, test_message))
             else:
-                # Round-9 (Claude 8): the lines/assertions weakening
+                # Round-9 (review note 8): the lines/assertions weakening
                 # anchors the first removed line's REAL old-file
                 # position (walked from the hunk header) when the
                 # numbers are available; the golden/deletion/move
@@ -4545,7 +4543,7 @@ def run_diff_guard(
                     f"change_type={change.change_type}",
                 )
             )
-        # Round-13 (Claude N3): a shadow candidate whose class scope
+        # Round-13 (review note N3): a shadow candidate whose class scope
         # the diff cannot resolve fails closed as needs_human — the
         # possible shadow is visible, never a silent pass, never the
         # round-12 false block.
@@ -4562,7 +4560,7 @@ def run_diff_guard(
                         event_class="soft",
                     )
                 )
-        # Round-13 (Claude R1+B1): the rebind/del evasion detector,
+        # Round-13 (review note R1+B1): the rebind/del evasion detector,
         # tiered by what the diff can prove — a disabling shape whose
         # disabled test is VISIBLE in the hunk blocks (high, hard); one
         # whose original may sit outside the window fails closed as
@@ -4601,7 +4599,7 @@ def run_diff_guard(
                     "collection_narrowed=addopts",
                 )
             )
-        # Round-9 (Antigravity 5): the pytest configuration surfaces
+        # Round-9 (review note 5): the pytest configuration surfaces
         # narrow the suite through keys the addopts rule never saw —
         # testpaths dropping the tests tree, norecursedirs excluding
         # it, collect_ignore. The tool-config class signal already
@@ -4628,7 +4626,7 @@ def run_diff_guard(
                     detail,
                 )
             )
-        # Round-3 review hardening (Perplexity major) + round-5 (C1):
+        # Round-3 review hardening (review major) + round-5 (C1):
         # inline suppressions are visible evidence — one medium finding
         # plus a SOFT event per changed file whose added lines carry a
         # suppression comment. Medium never fails the stage and the
@@ -4636,7 +4634,7 @@ def run_diff_guard(
         # needs_human — a suppression is a human decision point,
         # explicitly never a hidden pass (the documented severity
         # policy: visible in the report, decision needs a human).
-        # Round-13 (Claude B2): the gitleaks allow directive anywhere on
+        # Round-13 (review note B2): the gitleaks allow directive anywhere on
         # the line — after prose, behind any comment prefix or inside a
         # string — is a suppression exactly like the prefixed forms.
         suppressed = [
@@ -4671,13 +4669,13 @@ def run_diff_guard(
         findings.append(finding)
         events.append(event)
 
-    # Round-9 (Antigravity 2): a fingerprint collision inside one run
+    # Round-9 (review note 2): a fingerprint collision inside one run
     # is a lost finding for any consumer that keys findings by
     # fingerprint. Both findings are kept (never silently dropped)
     # and exactly one soft event per duplicated fingerprint is
     # emitted — anchored to the first copy, never one event per extra
     # copy — so the run is needs_human, never a pass.
-    # Round-11 (Claude L2): the event KIND now distinguishes the two
+    # Round-11 (review note L2): the event KIND now distinguishes the two
     # anomalies. Content-identical findings are a GENUINE duplicate
     # (consuming either copy loses nothing); DISTINCT findings that
     # merely share an identity are a FINGERPRINT COLLISION — labelling

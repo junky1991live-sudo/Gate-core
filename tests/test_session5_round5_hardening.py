@@ -1,7 +1,7 @@
 """Session 5 round-5 consolidated review hardening (tests written first).
 
-This file maps onto the round-5 consolidated review notes (DeepSeek /
-Antigravity / Claude, 2026-12-23) on the head
+This file maps onto the round-5 consolidated review notes (three
+review sources, 2026-12-23) on the head
 ``eb8c8af502db244256bb49ad3be4cb46ad4e2f03`` (1034 tests green, the five
 gates clean at the baseline, reproduced locally before this suite was
 written). Every genuinely new expectation below is verified RED against

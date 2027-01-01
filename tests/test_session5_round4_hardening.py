@@ -1,7 +1,7 @@
 """Session 5 round-4 consolidated review hardening (tests written first).
 
 This file maps onto the round-4 consolidated cross-model review notes
-(Claude / DeepSeek / Perplexity / Manus / ChatGPT, 2026-12-23) on the
+(five review sources, 2026-12-23) on the
 head ``a532233aa722dd6e0d364345bbe7db4789b190b4`` (961 tests green,
 gates clean). Every genuinely new expectation below was verified RED
 against that starting head BEFORE the fixes landed; tests that pin
@@ -201,7 +201,7 @@ class TestGitInternalsSignals:
 class TestGithubRootCatchAll:
     """The ROOT ``.github`` directory is GitHub's CI/governance surface (note 2).
 
-    Workflows, actions, CODEOWNERS, the PR template, copilot instructions
+    Workflows, actions, CODEOWNERS, the PR template
     and dependabot already carry their stronger classes; this round makes
     the remaining root ``.github`` files at least ``tool_config`` so a
     change anywhere in that directory is visible evidence. NESTED
@@ -435,7 +435,7 @@ class TestAssertionWeakening:
         # Round-8 (M1) alignment: the markers emission is per
         # occurrence — one added marker line yields one finding whose
         # message names the line and the matched fragment. Round-9
-        # (Claude 8) re-anchored the message from the added-line
+        # (review note 8) re-anchored the message from the added-line
         # ORDINAL to the REAL file line walked from the hunk header
         # (the ordinal form — "added line 1" — was the placeholder
         # this round removes; this rename's hunk starts at new-file
@@ -466,7 +466,7 @@ class TestAssertionWeakening:
         assert any(f.rule_id == "GATE-DG-009" for f in result.findings)
 
     def test_brand_new_test_file_with_empty_parametrize_signals(self) -> None:
-        # Round-9 (Antigravity 3) re-pointed this pin. The pre-fix test
+        # Round-9 (review note 3) re-pointed this pin. The pre-fix test
         # asserted a brand-new test file with an empty parametrize list
         # raised NO signal ("the marker rules apply to changes of
         # EXISTING test files only") — a test that can never run was
@@ -487,7 +487,7 @@ class TestAssertionWeakening:
         assert any(f.rule_id == "GATE-DG-009" for f in result.findings)
 
     def test_renamed_into_test_surface_with_marker_signals(self) -> None:
-        # Round-9 (Antigravity 3) re-pointed this pin. The pre-fix test
+        # Round-9 (review note 3) re-pointed this pin. The pre-fix test
         # pinned the rename-into-surface + module-wide skip as clean
         # ("the marker rule for renames requires BOTH sides
         # test-named") — the renamed-in file is a test surface whose

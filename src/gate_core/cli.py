@@ -58,7 +58,7 @@ evidence mandatory: with no ``--static`` spec the run synthesizes a
 diff-only pass. ``--stdout`` additionally prints the full
 decision trace, ending with the report's bound ``evidence_digest``,
 BEFORE the report write (round-5, B2; the digest line: round-11,
-Claude I1 — a consumer piping stdout can pin the printed verdict to
+review note I1 — a consumer piping stdout can pin the printed verdict to
 its evidence without reading the report file): a failed write
 (controlled stderr, exit 2) can no longer silently suppress the
 decision, and a consumer closing the pipe early is survived cleanly
@@ -118,7 +118,7 @@ never diluted by passing stages — and the decision trace records the
 event. The event channel being engaged also makes the render fail
 closed on any stage carrying no evidence hashes; every stage the CLI
 builds (real or error) carries evidence hashes. The render is also
-evidence-bound (DeepSeek review round): the CLI computes
+evidence-bound (the execution-limits review round): the CLI computes
 ``verdict_evidence_digest`` over exactly the stages, required set,
 findings and events it hands to ``render_verdict`` and passes it as
 ``bound_evidence_digest`` — the render recomputes the digest over the
@@ -187,7 +187,7 @@ Exit codes
 else would invite callers to script against an unstable convention).
 Argument errors exit 2 via argparse before any stage runs, and a failed
 report write also exits 2 (needs_human), as documented above. One
-deliberate exception (round-11, Claude L3): a write refused because the
+deliberate exception (round-11, review note L3): a write refused because the
 run id was already used (two runs in one UTC second) still mirrors a
 BLOCK verdict — exit 1 — because the refusal masks neither the decision
 the run rendered nor its evidence; a refused PASS stays needs_human
@@ -269,20 +269,20 @@ MAX_STATIC_EVIDENCE_BYTES: int = 8 * 1024 * 1024
 _READ_CHUNK_BYTES: int = 64 * 1024
 
 #: Bounded read cap for the report TARGET at the write point (bytes).
-#: Round-10 (Claude B3): the duplicate-run-id check reads whatever the
+#: Round-10 (review note B3): the duplicate-run-id check reads whatever the
 #: ``--report`` path currently is, and that read must be exactly as
 #: disciplined as an evidence read — a real gate report is tiny, so a
 #: target beyond this cap is not something Gate reloaded anyway; the
 #: cap keeps a hostile multi-gigabyte target from exhausting memory
 #: instead of failing the bounded read.
-#: Round-12 (Claude M1/N2): the cap is also the FAIL-CLOSED boundary
+#: Round-12 (review note M1/N2): the cap is also the FAIL-CLOSED boundary
 #: for large report targets — an over-cap REGULAR target cannot be
 #: reloaded, so it cannot be proven NOT to be a previously landed
 #: report under this run id, and the write is REFUSED (needs_human),
 #: never a silent replace (see ``_OversizedReportTargetError``).
 _MAX_REPORT_TARGET_READ_BYTES: int = 8 * 1024 * 1024
 
-#: Round-12 (Claude N4): the report-directory lock timeout (seconds).
+#: Round-12 (review note N4): the report-directory lock timeout (seconds).
 #: The write point's exclusive flock was a BLOCKING acquire — a holder
 #: that never releases hung every later same-directory run forever.
 #: The acquire now polls LOCK_NB under this deadline; on timeout the
@@ -325,7 +325,7 @@ def _decision_status(decision: str) -> int:
 def _refused_write_status(decision: str) -> int:
     """Process exit status when the report write was refused (L3).
 
-    Round-11 (Claude L3): a write refused under a REUSED run id must
+    Round-11 (review note L3): a write refused under a REUSED run id must
     not mask the verdict the run already rendered and printed. A BLOCK
     decision still mirrors to exit 1 — a CI must never read "tool
     problem, retry" (2) off a blocked change. A refused PASS may never
@@ -1083,7 +1083,7 @@ def _print_decision_trace(verdict: Verdict, evidence_digest: str) -> None:
     the trace, so they print BEFORE the report write — a failed write
     (a controlled stderr message and exit 2) no longer silently
     suppresses them, and the trace the caller sees always matches the
-    verdict the run reached. Round-11 (Claude I1) extends the channel
+    verdict the run reached. Round-11 (review note I1) extends the channel
     to the evidence binding: one final line carries the report's own
     ``evidence_digest``, so a consumer piping stdout (and discarding
     the report file) can pin the printed verdict to its evidence —
@@ -1146,7 +1146,7 @@ def _reject_report_over_evidence(report_path: str, evidence_paths: Sequence[str]
 def _read_report_target(path: str) -> str | None:
     """Bounded, non-blocking read of a REGULAR report target, or ``None``.
 
-    Round-10 (Claude B3): the duplicate-run-id check must read the
+    Round-10 (review note B3): the duplicate-run-id check must read the
     report target exactly as defensively as the evidence reads — the
     previous plain ``Path.read_text`` BLOCKED forever on a FIFO target
     (a reader waits for a writer), grew without bound on an endless
@@ -1160,7 +1160,7 @@ def _read_report_target(path: str) -> str | None:
     non-regular, unreadable or undecodable target is ``None`` — the
     documented boundary class (a FIFO, device, pipe or socket cannot
     be a landed report, and an undecodable file cannot expose a
-    reuse). Round-12 (Claude M1/N2): an over-cap REGULAR target is
+    reuse). Round-12 (review note M1/N2): an over-cap REGULAR target is
     different in kind — it is exactly the shape a landed large report
     has, and Gate cannot read it, so it cannot rule a reused identity
     out; the over-cap read now RAISES ``_OversizedReportTargetError``
@@ -1203,7 +1203,7 @@ def _read_report_target(path: str) -> str | None:
 def _exclusive_report_write(report_path: str) -> Generator[None, None, None]:
     """Serialize the duplicate-check + write for one report target.
 
-    Round-10 (Claude M1): the refusal was a check-then-write with no
+    Round-10 (review note M1): the refusal was a check-then-write with no
     lock between the two — two runs in the same UTC second (the SAME
     derived run id) could both pass the check before either write
     landed, and the later atomic rename silently REPLACED the earlier
@@ -1227,7 +1227,7 @@ def _exclusive_report_write(report_path: str) -> Generator[None, None, None]:
     without it fails the import loudly rather than silently losing
     the serialisation.
 
-    Round-12 (Claude N4): the acquire is no longer an unbounded
+    Round-12 (review note N4): the acquire is no longer an unbounded
     BLOCK — a holder that never releases (a Gate process killed
     between acquire and release, a foreign lock taker) hung every
     later same-directory run forever. The acquire polls ``LOCK_NB``
@@ -1260,9 +1260,9 @@ def _exclusive_report_write(report_path: str) -> Generator[None, None, None]:
 
 
 class _DuplicateRunIdError(ValueError):
-    """The write point refused a REUSED run id (round-9, Claude 7).
+    """The write point refused a REUSED run id (round-9, review note 7).
 
-    Round-11 (Claude L3) gives the refusal its own type so ``run_gate``
+    Round-11 (review note L3) gives the refusal its own type so ``run_gate``
     can mirror the verdict through it (block still exits 1) while an
     ordinary write failure stays needs_human (exit 2).
     """
@@ -1271,7 +1271,7 @@ class _DuplicateRunIdError(ValueError):
 class _OversizedReportTargetError(ValueError):
     """An over-cap REGULAR report target cannot prove absence of a reuse.
 
-    Round-12 (Claude M1/N2, one atomicity requirement): the duplicate-
+    Round-12 (review note M1/N2, one atomicity requirement): the duplicate-
     run-id check reads the target under an 8 MiB cap, and an over-cap
     regular target previously returned ``None`` — treated as the same
     non-reloadable boundary as garbage — so the check was SKIPPED and
@@ -1288,7 +1288,7 @@ class _OversizedReportTargetError(ValueError):
 def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     """A run id already persisted at the target is a reused identity.
 
-    Round-9 (Claude 7): the run id is second-precision UTC, so two
+    Round-9 (review note 7): the run id is second-precision UTC, so two
     runs in the same second derive the SAME identity — and a second
     run writing to the same report path would silently REPLACE the
     first report under that shared identity: two different runs, one
@@ -1297,18 +1297,18 @@ def _refuse_duplicate_run_id(report_path: str, run_id: str) -> None:
     reloads as a current-schema gate report carrying the SAME run id,
     this raises ``_DuplicateRunIdError`` (the caller maps it to the
     controlled refusal that keeps the previous report intact while the
-    verdict still mirrors through — round-11, Claude L3).
+    verdict still mirrors through — round-11, review note L3).
 
     Honest boundary: a target that is not a reloadable current gate
     report (garbage, a foreign file or a legacy schema) cannot expose
     a reuse, so the documented overwrite flow applies there; and two
     same-second runs writing to DIFFERENT targets cannot be detected
     without a run-id store, which M0 does not have — stated plainly,
-    not claimed closed. Round-10 (Claude B3): the target read is
+    not claimed closed. Round-10 (review note B3): the target read is
     bounded, non-blocking and regular-only (``_read_report_target``)
     — a FIFO, an endless device or a symlinked stream target cannot
     hang the check or grow memory; a non-regular target is the same
-    non-reloadable boundary as garbage. Round-12 (Claude M1/N2): an
+    non-reloadable boundary as garbage. Round-12 (review note M1/N2): an
     over-cap REGULAR target is no longer that boundary — it is
     exactly the shape a landed LARGE report has, and Gate cannot read
     it, so it cannot rule a reused identity out: the read raises
@@ -1370,16 +1370,16 @@ def run_gate(
     controlled exit 2, never a silently suppressed decision), and a
     consumer closing the pipe early is survived cleanly. A report path
     that is empty, or that would overwrite a ``--diff``/``--static``
-    input, is a controlled ``GateArgumentError``. Round-9 (Claude 7): a
+    input, is a controlled ``GateArgumentError``. Round-9 (review note 7): a
     target that already carries a current gate report with THIS run's
     id (two runs in the same UTC second share one identity) is a
     refused write — a controlled exit 2 that leaves the previous
     report intact, never a silent replace under a reused id. Round-12
-    (Claude M1/N2): an over-cap regular target is refused the same
+    (review note M1/N2): an over-cap regular target is refused the same
     way — Gate cannot read it, so it cannot prove it is not a
     previously landed report under this run id, and the write is
     refused with the cap named, the previous file intact. Round-13
-    (Claude L3): both refusals mirror the verdict through
+    (review note L3): both refusals mirror the verdict through
     ``_refused_write_status`` — a refused BLOCK exits 1 (never a
     misleading retry signal), a refused PASS stays needs_human (2).
     Raises ``GateArgumentError`` (a ``ValueError``) for malformed ``--static``
@@ -1560,16 +1560,16 @@ def run_gate(
     if stdout:
         # Round-5 (B2): the decision and trace print BEFORE the report
         # write, so a failed write can never silently suppress them.
-        # Round-11 (Claude I1): the channel also carries the report's
+        # Round-11 (review note I1): the channel also carries the report's
         # bound evidence digest — the printed verdict is pinnable to
         # its evidence without reading the report file.
         _print_decision_trace(verdict, run.evidence_digest)
     try:
-        # Round-9 (Claude 7): a report already persisted at the target
+        # Round-9 (review note 7): a report already persisted at the target
         # under THIS run id must not be silently replaced by a second,
         # different run sharing the identity — same UTC second, same
         # derived id. The refusal is the write-time fail-closed stop;
-        # the previous report stays intact. Round-10 (Claude M1): the
+        # the previous report stays intact. Round-10 (review note M1): the
         # check and the write are ONE serialized step (an exclusive
         # flock on the parent directory) so two same-second runs can
         # never both pass the check and race the replace.
@@ -1577,7 +1577,7 @@ def run_gate(
             _refuse_duplicate_run_id(report_path, run.run_id)
             dump_report(run, report_path)
     except _DuplicateRunIdError as exc:
-        # Round-11 (Claude L3): a refused write under a REUSED identity
+        # Round-11 (review note L3): a refused write under a REUSED identity
         # is a known, controlled condition — the verdict was rendered
         # and printed, only the identity write is refused. The exit
         # code mirrors the verdict: block still exits 1 (a CI must
@@ -1587,14 +1587,14 @@ def run_gate(
         print(f"gate: error: cannot write report to {report_path}: {exc}", file=sys.stderr)
         return _refused_write_status(verdict.decision)
     except _OversizedReportTargetError as exc:
-        # Round-12 (Claude M1/N2): an over-cap regular target cannot be
+        # Round-12 (review note M1/N2): an over-cap regular target cannot be
         # reloaded, so a same-target/same-run rerun cannot be told from
         # a first write — the write is refused and the previous file
         # stays byte-intact. NEVER a silent replace: the refusal
         # applies to ANY over-cap regular target, whatever its content
         # (fail-closed over-coverage, documented in the error's
         # docstring).
-        # Round-13 (Claude L3): the refusal is CONSISTENT with the
+        # Round-13 (review note L3): the refusal is CONSISTENT with the
         # duplicate-run-id refusal — the exit code mirrors the verdict
         # the run already rendered and printed: a BLOCK still exits 1
         # (a CI must never read "retry" off a blocked change — the

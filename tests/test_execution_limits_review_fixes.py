@@ -1,7 +1,7 @@
-"""Tests for the DeepSeek live-review FAIL notes (Gate, post-Session 5).
+"""Tests for the execution-limits live-review FAIL notes (Gate, post-Session 5).
 
 Written BEFORE the implementation (test-first rule in AGENTS.md). The
-classes map one-to-one onto the DeepSeek notes A-H:
+classes map one-to-one onto the execution-limits notes A-H:
 
 A. Dict base bypass: a dict subclass with overridden accessors
    (items/get/keys/__getitem__/__contains__/__iter__/copy) must not
@@ -906,7 +906,7 @@ class TestNoteFStdoutTrace:
         captured = capsys.readouterr()
         document = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         trace = list(document["verdict"]["decision_trace"])
-        # Round-11 (Claude I1): the channel ends with the report's bound
+        # Round-11 (review note I1): the channel ends with the report's bound
         # evidence digest — the printed verdict is pinnable to its
         # evidence; the trace lines themselves are unchanged.
         assert captured.out == (

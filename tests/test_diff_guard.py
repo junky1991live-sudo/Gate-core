@@ -4,7 +4,7 @@ Written BEFORE the implementation (test-first rule in AGENTS.md): the first
 run of this suite was red (missing module ``gate_core.diff_guard``), then
 green after ``src/gate_core/diff_guard.py`` was implemented.
 
-Review-fix round (PR #3, DeepSeek + Claude findings): this suite was
+Review-fix round (PR #3, both reviewers' findings): this suite was
 extended BEFORE the fixes. New coverage: rename/copy classification of
 BOTH sides, non-canonical paths (``//``, ``./`` segments, trailing
 tab/whitespace/control characters), empty and bare ``diff --git``
@@ -16,7 +16,7 @@ documented case-insensitive / any-depth policy for pyproject.toml and
 uv.lock. The pre-fix run was red on exactly the new expectations; the
 post-fix run was green.
 
-Consolidated fix round (DeepSeek + Claude FAIL on the rename/copy
+Consolidated fix round (both reviewers' FAIL on the rename/copy
 cross-check): extended once more BEFORE the implementation. New
 coverage: duplicate rename/copy markers of every kind (identical values
 and rename+copy mixtures), ``/dev/null`` valid only beside the matching
@@ -26,7 +26,7 @@ order is grammar), classification unioned over every path source
 (defence in depth), huge hunk counts and lone surrogates raising
 ``DiffParseError`` exactly (never a leaked ``ValueError`` or
 ``UnicodeEncodeError``), and casefold-based path classification with
-sharp-s / long-s spoof tests. Items already covered by the Kimi round
+sharp-s / long-s spoof tests. Items already covered by the structural round
 are pinned as (lock) tests. The pre-fix run was red on the genuinely
 uncovered items; the post-fix run was green.
 
@@ -71,22 +71,22 @@ END: datetime = START + timedelta(minutes=1)
 # Round-7 (owner notes 1/2/5) retuned them once more (the ten new
 # disabled-test spellings, the consolidated dotted-decorator rule, the
 # mark-object false-positive removals, and the fmt:skip/isort/yapf
-# suppression families), so the literal moved with it; round-8 (Claude
-# H1/H2/M1/L2/L3) retuned them again (the alias-tracking rules, the
+# suppression families), so the literal moved with it; round-8 (review
+# notes H1/H2/M1/L2/L3) retuned them again (the alias-tracking rules, the
 # exact disabling-name set, the marks=/string-hook rules and the
 # isort/yapf disabling-directive split), so the literal moves with it;
-# round-9 (Antigravity 4) added the gitleaks/pytype/ty/shellcheck
+# round-9 (review note 4) added the gitleaks/pytype/ty/shellcheck
 # suppression families, so the literal moves with it again.
-# Round-10 (Claude B1) bound the shadowing rule into the digest, so
+# Round-10 (review note B1) bound the shadowing rule into the digest, so
 # the literal moves with it again (the same-commit convention).
-# Round-12 (Claude B1) added the rebind/del weakening markers and the
+# Round-12 (review note B1) added the rebind/del weakening markers and the
 # class-shadow rule (with its definition pattern bound into the
 # payload), so the literal moves with it again.
-# Round-12 (Claude B2) added the dash/HTML-comment gitleaks suppression
+# Round-12 (review note B2) added the dash/HTML-comment gitleaks suppression
 # prefix, so the literal moves with it again.
-# Round-12 (Claude I2) bound the discovery probe names into the payload,
+# Round-12 (review note I2) bound the discovery probe names into the payload,
 # so the literal moves with it again.
-# Round-12 (Claude N3) retuned the shadow rule token to the class-scoped
+# Round-12 (review note N3) retuned the shadow rule token to the class-scoped
 # comparison, so the literal moves with it again.
 # Round-13 moved the literal three times in-commit: the R1+B1 tiered
 # rebind-evasion detector replaced the four round-12 marker-table
@@ -97,9 +97,11 @@ END: datetime = START + timedelta(minutes=1)
 # any-name one-line class stub, the multi-line signature walker, the
 # docstring-only body, the Class.method __test__ switch, the
 # imported-Test* same-name-class rule and the def-bounded class
-# scope) all joined the digest-bound rule set.
+# scope) all joined the digest-bound rule set. The round-15 signature
+# sweep removed the assistant-specific policy basenames and exact
+# path from the tables, so the literal moves with it once more.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:c9a14002c75c1e3d44a274ad1a9ff6fcd20012332f8659f0b0c60b91e3e96254"
+    "sha256:da9dee45563407bcc62a2e4a27162e89c34a10326c51414cf7ae54ba4de0b5e6"
 )
 FILE_CLASSES: set[str] = {
     "policy",
@@ -738,7 +740,7 @@ class TestParseUnifiedDiff:
         assert change.change_type == "renamed"
         assert change.file_class == "secret_like"
 
-    # --- Kimi review round (PR #3 follow-up): structural cross-validation ---
+    # --- structural review round (PR #3 follow-up): structural cross-validation ---
     # Added BEFORE the matching implementation changes. The pre-fix run was
     # red on 23 of these 26; the three marked (lock) pin existing behaviour.
 
@@ -942,7 +944,7 @@ class TestParseUnifiedDiff:
             parse_unified_diff(diff)
 
     def test_ambiguous_b_split_in_diff_git_header_rejected(self) -> None:
-        # Round-9 (Antigravity 6): the pre-fix test used
+        # Round-9 (review note 6): the pre-fix test used
         # 'a/dir b/file.py b/dir b/file.py' — a real-git MODIFICATION
         # header (git repeats the path on both sides and does not quote
         # spaces), which the fixed parser now resolves through the
@@ -1029,10 +1031,10 @@ class TestParseUnifiedDiff:
         assert change.additions == 1
         assert change.deletions == 1
 
-    # --- Consolidated round (DeepSeek + Claude FAIL): rename/copy -------
+    # --- Consolidated round (both reviewers' FAIL): rename/copy -------
     # grammar, /dev/null purity, marker order, exact exception types, and
     # casefold classification. Added BEFORE the fixes; (lock) items pin
-    # behaviour the Kimi round already covered.
+    # behaviour the structural round already covered.
 
     # Item 1: duplicate rename/copy markers of every kind (identical
     # values and rename+copy mixtures) must raise, never overwrite.
@@ -1270,8 +1272,6 @@ class TestClassifyPath:
         "path",
         [
             "AGENTS.md",
-            "CLAUDE.md",
-            "GEMINI.md",
             "NOW.md",
             "REVIEW_REQUEST.md",
             "SECURITY.md",
@@ -1288,7 +1288,6 @@ class TestClassifyPath:
         [
             ".github/CODEOWNERS",
             ".github/PULL_REQUEST_TEMPLATE.md",
-            ".github/copilot-instructions.md",
         ],
     )
     def test_policy_exact_paths(self, path: str) -> None:
@@ -1640,7 +1639,7 @@ class TestRunDiffGuard:
         assert finding.fingerprint == "GATE-DG-007:diff"
         assert finding.severity == "high"
         byte_len = len(diff.encode("utf-8"))
-        # Round-11 (Claude I5): the diagnostic names the counting
+        # Round-11 (review note I5): the diagnostic names the counting
         # method and the no-exclusions statement in the signal itself.
         assert finding.message == (
             f"oversized diff: total {byte_len} bytes (limit {limit}, "
@@ -2044,7 +2043,7 @@ def full_runtime_digest(config: DiffGuardConfig) -> str:
     return probe.stage_result.runtime_config_digest
 
 
-# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+# --- Session 5 round-2 review fixes (both reviewers' notes; written first) --
 
 
 class TestRound2ClassSignalsReadOnly:

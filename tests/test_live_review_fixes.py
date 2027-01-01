@@ -1,4 +1,4 @@
-"""Tests for the Perplexity live-review fixes (Gate, post-Session 5).
+"""Tests for the round-3 live-review fixes (Gate, post-Session 5).
 
 Written BEFORE the implementation (test-first rule in AGENTS.md): every
 cluster below was red against the Session 5 round-2 head (75 failing

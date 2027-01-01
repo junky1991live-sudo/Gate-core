@@ -140,7 +140,7 @@ Fingerprints and duplicates
 the same fingerprint are kept (never silently dropped — the tool
 reported them twice, the evidence must show them twice) and exactly
 one extra ``IntegrityEvent`` is emitted per repeated fingerprint,
-whose KIND says which of two anomalies it is (round-11, Claude L2):
+whose KIND says which of two anomalies it is (round-11, review note L2):
 content-identical entries are a *genuine duplicate* — kind
 ``duplicate_finding`` — while entries that differ in severity or
 message are DISTINCT findings sharing an identity — kind
@@ -168,7 +168,7 @@ low finding made the run block while the trace called the findings
 repeated fingerprint carries ``event_class="soft"`` —
 ``duplicate_finding`` when the copies are content-identical,
 ``fingerprint_collision`` when they are distinct findings sharing
-the identity (round-11, Claude L2) — a bookkeeping anomaly is a
+the identity (round-11, review note L2) — a bookkeeping anomaly is a
 human decision point (never a pass), not tampering (never a block).
 Their ``evidence_hash`` is sha256 over ``"<rule_id>\n<path>\n<message>"``
 (``"...duplicate"`` / ``"...fingerprint-collision"`` for the two
@@ -782,7 +782,7 @@ def _finding_event(tool: str, rule_id: str, path: str, message: str) -> Integrit
 def _duplicate_event(tool: str, rule_id: str, path: str) -> IntegrityEvent:
     """One SOFT duplicate event per GENUINE duplicate (round-5, B4).
 
-    Round-11 (Claude L2) narrowed the label to content-identical
+    Round-11 (review note L2) narrowed the label to content-identical
     findings: two copies of one finding, where consuming either copy
     loses nothing. Two DISTINCT findings sharing a fingerprint raise
     :func:`_collision_event` instead, so a consumer reading the event
@@ -835,8 +835,8 @@ def _emit_findings(
 
     Duplicates are kept, and exactly one soft event per fingerprint
     that appears more than once is emitted (anchored to the first
-    entry carrying it), never one per extra copy. Round-11 (Claude
-    L2): the event KIND distinguishes the two anomalies —
+    entry carrying it), never one per extra copy. Round-11 (review
+    note L2): the event KIND distinguishes the two anomalies —
     content-identical entries are a GENUINE duplicate (consuming
     either copy loses nothing); DISTINCT entries that merely share an
     identity are a FINGERPRINT COLLISION, because labelling those

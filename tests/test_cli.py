@@ -13,8 +13,8 @@ to stdout, and writing the JSON report. The runtime clock is injected
 (``run_id`` / timestamps) so every run is deterministic and testable;
 no network, no LLM, no tool execution (callers capture tool output).
 
-Extended in the Session 5 consolidated review round (Claude 10 +
-DeepSeek 13 + adversarial 6): 23 new tests written BEFORE the fixes
+Extended in the Session 5 consolidated review round (review notes
+10 + 13 + adversarial 6): 23 new tests written BEFORE the fixes
 (red first). New coverage: the library boundary (``run_gate`` raises
 ``GateArgumentError``, a ``ValueError`` — never ``SystemExit``, never a
 stderr print — while ``parse_arguments`` still exits 2 with the argparse
@@ -591,7 +591,7 @@ class TestBoundedEvidenceReads:
         finding = document["findings_by_stage"]["diff_guard"][0]
         assert finding["rule_id"] == "GATE-DG-007"
         assert finding["severity"] == "high"
-        # Round-11 (Claude I5): the diagnostic names the counting
+        # Round-11 (review note I5): the diagnostic names the counting
         # method and the no-exclusions statement in the signal itself.
         assert finding["message"] == (
             f"oversized diff: total {cap + 1024} bytes (limit {cap}, "
@@ -815,7 +815,7 @@ class TestDigestSingleSourcing:
         assert stage["stage_config_digest"] == diff_guard.config_digest()
 
 
-# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+# --- Session 5 round-2 review fixes (both reviewers' notes; written first) --
 
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[1]

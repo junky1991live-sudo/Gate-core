@@ -28,9 +28,9 @@ jobs:
       - run: uv run pyright
 
   test:
-    # Round-7 (DeepSeek note 9): the supported Python versions are
+    # Round-7 (review note 9): the supported Python versions are
     # matrixed; the floor matches pyproject's requires-python (>=3.11).
-    # Round-7 (DeepSeek note 16): coverage is enforced with a threshold
+    # Round-7 (review note 16): coverage is enforced with a threshold
     # (--cov-fail-under) so a coverage regression fails the build; the
     # threshold sits below the measured level on purpose (a floor, not
     # a pin — the measured level at round-7 is 94%).

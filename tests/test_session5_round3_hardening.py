@@ -1,7 +1,7 @@
 """Session 5 round-3 consolidated review fixes (tests written first).
 
-This file maps one-to-one onto the round-3 review notes (DeepSeek /
-Manus / Perplexity / Claude) that require tests-first fixes:
+This file maps one-to-one onto the round-3 review notes (four
+review sources) that require tests-first fixes:
 
 - Dict base-class bypass: ``_ReadOnlyMapping`` (report findings) and
   ``_ReadOnlyCounts`` (verdict summary counts) subclassed ``dict``, so
@@ -99,7 +99,7 @@ def built_report() -> RunReport:
     )
 
 
-# --- DeepSeek round 3, note 1: dict base-class bypass --------------------------
+# --- review round 3, note 1: dict base-class bypass --------------------------
 
 
 class TestReadOnlyMappingCLevelBypass:

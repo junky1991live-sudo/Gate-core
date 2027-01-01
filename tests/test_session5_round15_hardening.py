@@ -1,10 +1,10 @@
-"""Session 5 round-15 hardening — the Claude round-15 review fixes.
+"""Session 5 round-15 hardening — the round-15 review fixes.
 
-Round-15 items (Claude's notes at the review head
+Round-15 items (the reviewer's notes at the review head
 ``ca5a398f4bbda195144560b2688515f4d5bba6e6``, tree
 ``a49f7c6afab9e34be2bbd7618381400b7bd184ec``, official CI run 53153537309
-green, coordinator+Claude 1877 passed 1 skipped on both Pythons; DeepSeek
-PASS with a Low stale PR body): the NEW High (``test_now_states_the_
+green, coordinator+reviewer 1877 passed 1 skipped on both Pythons; the
+execution-limits review PASS with a Low stale PR body): the NEW High (``test_now_states_the_
 current_suite_size`` pinned NOW.md's fixed 1878 against the LIVE
 collection, so any later PR adding or removing a test fails the
 squash/merge/branch — the live comparison is removed and a later PR

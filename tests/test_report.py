@@ -11,8 +11,8 @@ deterministic JSON serialisation (``build_report`` / ``dump_report`` /
 ``report_json``). No network, no LLM, no filesystem writes (the CLI
 layer owns the file); pure data + ``str`` in, data/``str`` out.
 
-Extended in the Session 5 consolidated review round (Claude 10 +
-DeepSeek 13 + adversarial 6): 7 new tests written BEFORE the fixes
+Extended in the Session 5 consolidated review round (review notes
+10 + 13 + adversarial 6): 7 new tests written BEFORE the fixes
 (red first). New coverage: ``dump_report`` refusing a symlinked target
 (the write must not follow a link that escapes the caller's output
 area), ``build_report`` snapshotting the findings mapping before
@@ -527,7 +527,7 @@ class TestReportJsonTimestamps:
         assert '"ended":"2026-12-19T12:00:00Z"' in text
 
 
-# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+# --- Session 5 round-2 review fixes (both reviewers' notes; written first) --
 
 
 class TestRound2ReadOnlyFindingsExposure:

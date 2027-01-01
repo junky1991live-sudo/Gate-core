@@ -347,7 +347,7 @@ class TestProperties:
         assert restored == result
 
 
-# --- Session 5 round-2 review fixes (Claude + DeepSeek notes; written first) --
+# --- Session 5 round-2 review fixes (both reviewers' notes; written first) --
 
 
 class TestContractModelCopyValidation:

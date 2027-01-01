@@ -1,7 +1,8 @@
 """Session 5 round-7 consolidated review hardening (tests written first).
 
-This file maps onto the round-7 consolidated review notes (Claude
-blocking notes 1-2 and non-blocking 3-8; DeepSeek notes 9-16) on the
+This file maps onto the round-7 consolidated review notes (the
+blocking notes 1-2 and non-blocking 3-8; the execution-limits
+notes 9-16) on the
 pushed head ``9aea47250a44caef647ca4bcb8ff6fc25b71e362`` (tree
 ``91ef107967904ef1876e71a89a6565148444f736``; 1291 tests green, the
 five gates clean at the baseline, reproduced locally before this
@@ -720,7 +721,7 @@ class TestMutationHardening:
     """Mutate a gate rule; the pinned detection must die with it.
 
     This is the honest repo-local equivalent of mutation testing for
-    the gate's own checks (round-7, DeepSeek note 10): each critical
+    the gate's own checks (round-7, review note 10): each critical
     rule is removed in-process and the equivalent of its pinned
     assertion is re-run both ways — with the rule removed the detection
     must vanish (a rule whose removal changes nothing would mean the
@@ -849,7 +850,7 @@ class TestMutationHardening:
 
 
 class TestRepoSurfaces:
-    """The repo-local DeepSeek notes, pinned structurally."""
+    """The repo-local execution-limits notes, pinned structurally."""
 
     @staticmethod
     def _read(relative: str) -> str:

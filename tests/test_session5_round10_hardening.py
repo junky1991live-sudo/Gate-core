@@ -1,4 +1,4 @@
-"""Round-10 hardening (Claude B1-B3, M1-M2), tests-first.
+"""Round-10 hardening (review note B1-B3, M1-M2), tests-first.
 
 Every test class below was written RED-first against the round-10 head
 ``a74ab1df51a7d2dffd663bce993e81765dc6f1f6`` (1518 tests green at the
@@ -162,7 +162,7 @@ class TestShadowedTestRound10:
         # A differently-indented def lives in a DIFFERENT scope — Python
         # does not shadow the original, so it is not a shadowing change
         # (a nested helper named like a test is legitimate).
-        # Round-14 (Claude B1) alignment: the added lines form a
+        # Round-14 (review note B1) alignment: the added lines form a
         # two-line stub def, and the stub SHAPE is now a needs_human
         # signal wherever the disabled original is not visible — a
         # medium finding plus a soft event, never a silent pass, never
@@ -197,7 +197,7 @@ class TestShadowedTestRound10:
             "+" + "    pass",
         ]
         result = run_diff_guard("\n".join(lines) + "\n")
-        # Round-14 (Claude B1) alignment: the added two-line stub def is
+        # Round-14 (review note B1) alignment: the added two-line stub def is
         # the needs_human tier (an out-of-window original may exist),
         # so the medium signal stands — but no shadow BLOCKS, exactly
         # as the boundary pin demands.
@@ -404,7 +404,7 @@ class TestReportTargetReadRound10:
         assert "CODE 2" in proc.stdout
 
     def test_oversized_regular_target_read_stays_bounded_and_refuses(self, tmp_path: Path) -> None:
-        # Round-12 (Claude M1/N2) re-pointed this pin: an over-cap
+        # Round-12 (review note M1/N2) re-pointed this pin: an over-cap
         # REGULAR target is no longer the "skipped" non-reloadable
         # boundary it was when round-10 wrote it — it is exactly the
         # shape a landed LARGE report has, so the review required the
@@ -546,7 +546,7 @@ class TestRunIdAtomicityRound10:
 class TestNonMarkerRealLinesRound10:
     """The empty-parametrize and duplicate-def findings carry true lines.
 
-    Round-9 (Claude 8) anchored the MARKER findings' real lines, but
+    Round-9 (review note 8) anchored the MARKER findings' real lines, but
     the non-marker weakenings — an empty ``parametrize`` list, a
     duplicate ``def test_*`` within the added lines — fell back to the
     file-level finding anchored at line 1: a review note named DG-009

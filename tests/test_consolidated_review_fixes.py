@@ -4,9 +4,9 @@ Written BEFORE the implementation (test-first rule in AGENTS.md): the RED
 clusters below were verified against the starting head
 ``185742944acb3fff1271e0301d67359f4f842fca`` (805 tests passing, gates
 clean); the fix commit turns them green. The clusters map one-to-one onto
-the consolidated note list (Perplexity blockers/majors, Claude B2/B3 and
-N1-N15, DeepSeek L1-L4 leftovers; the DeepSeek notes A-H are already
-pinned in ``test_deepseek_review_fixes.py``):
+the consolidated note list (one reviewer's blockers/majors, the other's B2/B3 and
+N1-N15, review notes L1-L4 leftovers; the execution-limits notes A-H are already
+pinned in ``test_execution_limits_review_fixes.py``):
 
 1. N15: ``IntegrityEvent.kind`` rejects control characters — a newline
    in ``kind`` forged extra decision-trace lines.
@@ -18,14 +18,14 @@ pinned in ``test_deepseek_review_fixes.py``):
 4. L2: a non-string findings key raises the structured TypeError in
    ``build_report`` and ``RunReport`` (type confusion, not a value
    error, and never a misleading orphan-stage message).
-5. Perplexity blocker 2: contract models cannot be subclassed and
+5. Review blocker 2: contract models cannot be subclassed and
    smuggled past validation (exact-type enforcement in both engines).
-6. Perplexity majors + N5: the report binds its verdict to its own
+6. Review majors + N5: the report binds its verdict to its own
    evidence — the ``evidence_digest`` is carried in the report and
    verified on reload, a pass verdict over dirty evidence is rejected,
    and a flip-flop findings mapping cannot smuggle a second view into
    ``build_report``.
-7. Perplexity major: Diff Guard covers ``pyrightconfig.json``,
+7. Review major: Diff Guard covers ``pyrightconfig.json``,
    ``pytest.toml``, ``.bandit``, ``requirements.txt``, ``Makefile``,
    ``.coveragerc``, ``noxfile.py``, ``poetry.lock``, ``Pipfile`` /
    ``Pipfile.lock``, ``.gitlab-ci.yml``, ``.gitleaksignore``,
@@ -35,11 +35,11 @@ pinned in ``test_deepseek_review_fixes.py``):
 8. N11: the stage-config digest binds the rule tables — changing the
    rules changes the digest — in both Diff Guard and the static
    analysis adapter.
-9. Perplexity blocker 1 / B3 / N12: test-weakening detection covers
+9. Review blocker 1 / B3 / N12: test-weakening detection covers
    skip/xfail/importorskip/collect_ignore/early-exit markers added to
    existing test files (pure additions), renames that gut test
    content, and renames that move tests out of the test tree.
-10. Perplexity major: inline suppressions (``noqa`` / ``nosec`` /
+10. Review major: inline suppressions (``noqa`` / ``nosec`` /
     ``type: ignore`` / ``pyright: ignore``) are visible findings plus
     info events — never invisible.
 11. B2: pyright exit codes follow the real CLI semantics (verified
@@ -384,7 +384,7 @@ class TestNonStringFindingsKeys:
         assert set(run.findings_by_stage) == {"lint"}
 
 
-# --- 5. Perplexity blocker 2: exact contract types -----------------------------
+# --- 5. Review blocker 2: exact contract types -----------------------------
 
 
 class _LyingFinding(Finding):
@@ -686,13 +686,13 @@ class TestReportEvidenceBinding:
         assert run.verdict.decision == "block"
 
     def test_bound_digest_rejects_a_flip_flop_findings_mapping(self) -> None:
-        # Round-9 (Antigravity 1) re-pointed this pin at the FIXED
+        # Round-9 (review note 1) re-pointed this pin at the FIXED
         # semantics. The pre-fix test encoded the buggy behaviour: it
         # bound the digest over the EMPTY view, let the flip-flop show
         # the empty view to the snapshot and the critical-finding view
         # to the recompute, and expected the build to fail — i.e. it
         # pinned "the binding verifies the CALLER's re-snapshot", the
-        # exact recompute-over-caller semantics Antigravity 1 flags
+        # exact recompute-over-caller semantics review note 1 flags
         # (under them, a mapping could instead show the BOUND view to
         # the recompute and a different view to the snapshot, and the
         # build silently carried evidence the digest never verified).
@@ -863,7 +863,7 @@ class TestConfigDigestBindsRules:
         assert result.stage_result.stage_config_digest == diff_guard.config_digest()
 
 
-# --- 9. Perplexity blocker 1 / B3 / N12: test weakening ------------------------
+# --- 9. Review blocker 1 / B3 / N12: test weakening ------------------------
 
 
 class TestTestWeakeningMarkers:
@@ -907,7 +907,7 @@ class TestTestWeakeningMarkers:
         assert not any(f.rule_id == "GATE-DG-009" for f in result.findings)
 
     def test_new_test_file_with_marker_is_weakening(self) -> None:
-        # Round-9 (Antigravity 3) re-pointed this pin. The pre-fix test
+        # Round-9 (review note 3) re-pointed this pin. The pre-fix test
         # asserted a brand-new test file carrying a module-wide skip
         # marker raised NO signal — the exact defect: a diff could add a
         # test file whose tests never run and the gate stayed green.
@@ -997,7 +997,7 @@ class TestTestWeakeningRenames:
         assert any(f.rule_id == "GATE-DG-009" and f.severity == "critical" for f in result.findings)
 
 
-# --- 10. Perplexity major: inline suppression visibility -----------------------
+# --- 10. Review major: inline suppression visibility -----------------------
 
 
 class TestSuppressionVisibility:

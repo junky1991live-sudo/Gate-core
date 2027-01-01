@@ -1,4 +1,4 @@
-"""Round-9 consolidated hardening (Antigravity 1-6, Claude 7-8), tests-first.
+"""Round-9 consolidated hardening (review note 1-6, review notes 7-8), tests-first.
 
 Every test class below was written RED-first against the round-8 head
 ``41d52ee9a150df68a813728ebbd938f20f5d5118`` (1473 tests green at the
@@ -10,38 +10,38 @@ run over its own diff (the same self-gating discipline as rounds 5-8).
 
 Findings this round closes (in the review's order):
 
-1. Antigravity 1 — verdict-evidence binding: ``build_report`` verified
+1. Review note 1 — verdict-evidence binding: ``build_report`` verified
    ``bound_evidence_digest`` over the CALLER's objects, not over the
    snapshot that lands in the report, so a flip-flopping findings
    mapping could carry evidence the verified digest never described.
-2. Antigravity 2 — report fingerprint deletion: Diff Guard findings
+2. Review note 2 — report fingerprint deletion: Diff Guard findings
    shared fingerprints (two weakening marks on one line both carried
    ``rule:path:<ordinal>``) with no duplicate detection, so any consumer
    keying findings by fingerprint silently lost one — now the collision
    is visible (a soft ``duplicate_finding`` event) and occurrence
    fingerprints are unique, exactly like the static adapter's documented
    duplicate rule.
-3. Antigravity 3 — test disabling: a brand-new or copied-in test file
+3. Review note 3 — test disabling: a brand-new or copied-in test file
    whose tests are disabled (``pytestmark = m.skip``, ``__test__ =
    False``, an empty parametrize, ``collect_ignore`` ...) passed the
    gate silently; the marker rules only watched EXISTING files.
-4. Antigravity 4 — suppression comments: the ``# gitleaks:allow``,
+4. Review note 4 — suppression comments: the ``# gitleaks:allow``,
    ``# pytype:``, ``# ty: ignore`` and ``# shellcheck disable=``
    families were invisible — a suppression the repo's OWN CI honours
    (gitleaks runs in ci.yml) passed Gate 100% silently.
-5. Antigravity 5 — ``.pytest.toml`` DG-009: pytest 9.2 (this project's
+5. Review note 5 — ``.pytest.toml`` DG-009: pytest 9.2 (this project's
    own pin) reads ``.pytest.toml`` natively, and the DG-009 collection
    rule only watched ``addopts`` + ``--collect-only/--co/--ignore`` —
    ``testpaths``/``norecursedirs``/``collect_ignore`` narrowing and
    ``--deselect`` never raised the test-erosion signal.
-6. Antigravity 6 — spaced filenames: a real git diff for a path
+6. Review note 6 — spaced filenames: a real git diff for a path
    containing `` b/`` (``dir b/x.py`` — reproduced with real git) was
    rejected as "ambiguous", so legitimate spaced names could not be
    gated at all.
-7. Claude 7 — run_id uniqueness: the run id is second-precision
+7. Review note 7 — run_id uniqueness: the run id is second-precision
    ``_iso_utc(started)`` and a second run in the same second silently
    overwrote the first report under the SAME identity.
-8. Claude 8 — DG-009 real line numbers: marker findings reported the
+8. Review note 8 — DG-009 real line numbers: marker findings reported the
    added-line ORDINAL as ``line`` (documented as "never mistaken for a
    file line number" — i.e. a placeholder), not the offending content's
    real file line.
@@ -151,7 +151,7 @@ def run_cli(tmp_path: Path, added: Sequence[str]) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Antigravity 1. Verdict-evidence binding (fail closed on the flip-flop)
+# Review note 1. Verdict-evidence binding (fail closed on the flip-flop)
 # ---------------------------------------------------------------------------
 
 
@@ -230,7 +230,7 @@ class TestVerdictEvidenceBindingRound9:
 
 
 # ---------------------------------------------------------------------------
-# Antigravity 2. Report fingerprint deletion (collisions made visible)
+# Review note 2. Report fingerprint deletion (collisions made visible)
 # ---------------------------------------------------------------------------
 
 
@@ -310,7 +310,7 @@ class TestReportFingerprintRound9:
 
 
 # ---------------------------------------------------------------------------
-# Antigravity 3. Test disabling (a disabled test in scope fails closed)
+# Review note 3. Test disabling (a disabled test in scope fails closed)
 # ---------------------------------------------------------------------------
 
 _ADDED_FILE_DISABLING: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -430,7 +430,7 @@ class TestDisablingInAddedFilesRound9:
 
 
 # ---------------------------------------------------------------------------
-# Antigravity 4. Suppression comments (invisible families fail closed)
+# Review note 4. Suppression comments (invisible families fail closed)
 # ---------------------------------------------------------------------------
 
 _INVISIBLE_SUPPRESSIONS: tuple[tuple[str, str], ...] = (
@@ -496,7 +496,7 @@ class TestSuppressionCommentsRound9:
 
 
 # ---------------------------------------------------------------------------
-# Antigravity 5. .pytest.toml DG-009 (config-surface narrowing named)
+# Review note 5. .pytest.toml DG-009 (config-surface narrowing named)
 # ---------------------------------------------------------------------------
 
 
@@ -570,7 +570,7 @@ class TestPytestTomlNarrowingRound9:
 
 
 # ---------------------------------------------------------------------------
-# Antigravity 6. Spaced filenames (real git spellings parse; ambiguity
+# Review note 6. Spaced filenames (real git spellings parse; ambiguity
 # still fails closed)
 # ---------------------------------------------------------------------------
 
@@ -657,7 +657,7 @@ class TestSpacedFilenamesRound9:
 
 
 # ---------------------------------------------------------------------------
-# Claude 7. run_id uniqueness (a reused run id fails closed)
+# Review note 7. run_id uniqueness (a reused run id fails closed)
 # ---------------------------------------------------------------------------
 
 
@@ -671,7 +671,7 @@ class TestRunIdUniquenessRound9:
     run's evidence gone. The persistence point is the only place Gate
     (M0) can observe the reuse: when the target already reloads as a
     current gate report carrying the SAME run id, the write is refused
-    and the previous report stays intact. Round-11 (Claude L3) refined
+    and the previous report stays intact. Round-11 (review note L3) refined
     the refusal's exit code: a refused BLOCK verdict still mirrors to
     exit 1 (never "tool problem" 2); a refused pass stays needs_human
     (2) — its report never landed, so nothing may claim it passed.
@@ -699,7 +699,7 @@ class TestRunIdUniquenessRound9:
         # The second run happens in the SAME UTC second (the same
         # injected clock) with DIFFERENT evidence: reusing the first
         # run's id for it must fail closed, not overwrite. Round-11
-        # (Claude L3): the refusal's exit code mirrors the BLOCK
+        # (review note L3): the refusal's exit code mirrors the BLOCK
         # verdict — 1, not the old 2 — while the refusal itself is
         # unchanged (stderr names the run id; the report is intact).
         code = self._blocking_run(tmp_path)
@@ -745,7 +745,7 @@ class TestRunIdUniquenessRound9:
 
 
 # ---------------------------------------------------------------------------
-# Claude 8. DG-009 reports the real file line of the offending content
+# Review note 8. DG-009 reports the real file line of the offending content
 # ---------------------------------------------------------------------------
 
 

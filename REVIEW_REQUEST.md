@@ -3,11 +3,11 @@
 Gate's rule: nothing enters the upstream repository without
 (a) executed tests shown verbatim, (b) green CI, and (c) a review by a
 model DIFFERENT from the one that wrote the code. This file is the
-review brief for M0 Session 5 round 15 (the Claude round-15 fix round
+review brief for M0 Session 5 round 15 (the round-15 fix round
 on `feat/session-5-cli-report`, based on the pushed round-14 delivery
 head `ca5a398f4bbda195144560b2688515f4d5bba6e6`, tree
 `a49f7c6afab9e34be2bbd7618381400b7bd184ec`, official CI run 53153537309
-green, coordinator+Claude 1877 passed 1 skipped on both Pythons).
+green, coordinator+reviewer 1877 passed 1 skipped on both Pythons).
 
 ## Scope under review
 
@@ -55,6 +55,16 @@ deferral:
   signals" is now the tested truth, the formatter two-line output
   covered, the imported-`Test*` rule stated, the suite count stated
   as a record — no live-collection claim anywhere current-tense).
+- The same-round signature sweep (a follow-up commit on the round-15
+  delivery head): every review-tool name and signature removed from
+  the tree — neutral review wording throughout code, comments, docs
+  and tests; the assistant-specific pointer files and their policy
+  watch-list entries removed (the three parametrize pins that
+  classified those basenames with them — no coverage lost, the names
+  no longer exist to classify); the execution-limits test module
+  renamed; the suite re-measured 1,963 collected (1,962 passed,
+  1 skipped) on both Pythons; the sweep's own self-gate disclosed in
+  NOW.md's round-15 section.
 
 ## How to reproduce the evidence
 
@@ -76,7 +86,7 @@ git clone --depth 1 --no-local file://$(pwd) ../d1 && cd ../d1 && uv sync --lock
 
 Expected (as executed locally before this review request, on the exact
 dev pins in `pyproject.toml`): the full suite passes on CPython 3.12
-at 1,966 collected (1,965 passed, 1 skipped — the standing-down
+at 1,963 collected (1,962 passed, 1 skipped — the standing-down
 round-13 pairing; the count is stated in NOW.md's current-state
 section as the round's record, and a later PR adding a test must stay
 green — the simulated-merge pin proves it),
@@ -90,7 +100,7 @@ execution-limits-only review is acceptable — claiming counts you did
 not execute is not). gitleaks is NOT executed locally by the delivery
 environment (no binary, no token) — it runs in official CI; no local
 gitleaks result is claimed. The depth-1 clone is green with the
-history skips visible (executed literally: 1,949 passed, 17 skipped
+history skips visible (executed literally: 1,946 passed, 17 skipped
 — every history-verifying check stands down with its reason named:
 the round-12 pairing, the round-8 reachability proof, the round-15
 figure pairing, the round-13 squash proofs and the round-14/15
@@ -160,6 +170,11 @@ never evidence.
    re-pointed pins each carry the justification in the test body);
    the round-15 diff's self-gate enumeration is disclosed in NOW.md's
    round-15 self-gating section.
+10. SWEEP: no review-tool name or signature remains anywhere in the
+    tree — scan case-insensitively for tool names in file content AND
+    filenames; the pointer files are gone and their watch-list entries
+    with them; the digest literal moved with the policy-table retune;
+    the count statement re-measured at the swept tree.
 
 ## Verdict format (reply with exactly this structure)
 

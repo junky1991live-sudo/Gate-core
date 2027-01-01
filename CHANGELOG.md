@@ -5,7 +5,7 @@ All notable changes to Gate are recorded here. The format follows
 session; the project remains at version 0.1.0 during M0 (no releases
 are published yet — the upstream owner decides when to tag).
 
-## [Session 5, round 15] — 2027-01-02 (M0: consolidated review hardening, Claude NEW B1 IMPORTS R1 DOCS R4)
+## [Session 5, round 15] — 2027-01-02 (M0: consolidated review hardening, review notes NEW B1 IMPORTS R1 DOCS R4)
 
 The thirteenth consolidated review round on Session 5, fixed tests-first
 per item in the review's order (reproduction RED against the round-15
@@ -58,7 +58,27 @@ the coordinator pasted was processed — none deferred, none dropped.
   the round-15 brief; README and this changelog carry the round-15
   record.
 
-## [Session 5, round 14] — 2027-01-01 (M0: consolidated review hardening, Claude B1 B2 N3 R1 I2 R4 DOCS REPORT CLONE)
+### Changed
+
+- The same-round signature sweep (a follow-up commit on the round-15
+  delivery head): every review-tool name and signature removed from
+  the tree, replaced with neutral review wording throughout code,
+  comments, docs and tests; the execution-limits test module renamed
+  (`test_execution_limits_review_fixes.py`, its references with it);
+  the stage-config digest literal moved with the policy-table retune
+  (the same-commit convention, disclosed in the round-15 self-gating
+  section of NOW.md).
+
+### Removed
+
+- The assistant-specific pointer files at the repository root and
+  under `.github` (each only pointed at AGENTS.md, which remains) and
+  their `policy` watch-list entries in the Diff Guard, plus the three
+  parametrize pins that classified those basenames — no coverage lost:
+  the names no longer exist to classify (the suite re-measured: 1963
+  collected, 1962 passed, 1 skipped, on both Pythons).
+
+## [Session 5, round 14] — 2027-01-01 (M0: consolidated review hardening, review notes B1 B2 N3 R1 I2 R4 DOCS REPORT CLONE)
 
 The twelfth consolidated review round on Session 5, fixed tests-first
 per item in the review's order (reproduction RED against the round-14
@@ -127,7 +147,7 @@ the coordinator pasted was processed — none deferred, none dropped.
   moves with the rule retune.
 
 
-## [Session 5, round 12] — 2027-01-01 (M0: consolidated review hardening, Claude B1 B2 M1 I2 L7 I7 I8 N1 N2 N3 N4)
+## [Session 5, round 12] — 2027-01-01 (M0: consolidated review hardening, review notes B1 B2 M1 I2 L7 I7 I8 N1 N2 N3 N4)
 
 The eleventh consolidated review round on Session 5, fixed
 tests-first per item in the review's order (reproduction RED against
@@ -187,9 +207,9 @@ N2 were treated as one design requirement with two dispositions.
   a held lock refuses the write (needs_human, the directory and the
   timeout named) instead of hanging forever.
 
-## [Session 5, round 13] — 2027-01-01 (M0: consolidated review hardening, Claude N1 R1 B2 B1 N3 L3 R2 I2 R3 R4 DOCS)
+## [Session 5, round 13] — 2027-01-01 (M0: consolidated review hardening, review notes N1 R1 B2 B1 N3 L3 R2 I2 R3 R4 DOCS)
 
-The Claude round-13 review at the head `5c23131…` (PR #8), every note
+The round-13 review at the head `5c23131…` (PR #8), every note
 reproduced RED-first and fixed, none deferred (the full disposition
 table with every RED/GREEN literal is in NOW.md):
 
@@ -228,7 +248,7 @@ table with every RED/GREEN literal is in NOW.md):
   explicitly, never claimed as passed. The docs sweep replaced the
   stale brief and corrected every wrong squash claim (DOCS).
 
-## [Session 5, round 11] — 2026-12-31 (M0: consolidated review hardening, Claude L1-L9 + I1-I8)
+## [Session 5, round 11] — 2026-12-31 (M0: consolidated review hardening, review notes L1-L9 + I1-I8)
 
 The tenth consolidated review round on Session 5, fixed tests-first
 per item in the review's order (reproduction RED against the round-11
@@ -293,7 +313,7 @@ supplied was processed; no item was silently dropped.
   by test.
 - REVIEW_REQUEST.md replaced with the current round-11 brief.
 
-## [Session 5, round 10] — 2026-12-31 (M0: consolidated review hardening, Claude B1-B3 + M1-M2)
+## [Session 5, round 10] — 2026-12-31 (M0: consolidated review hardening, review notes B1-B3 + M1-M2)
 
 The ninth consolidated review round on Session 5, fixed tests-first
 per category in the review's order (reproduction RED against the
@@ -334,7 +354,7 @@ in this session; nothing is claimed for them.
   within-added duplicate `def test_*`) anchor the offending content's
   real file line instead of the line-1 file anchor.
 
-## [Session 5, round 9] — 2026-12-31 (M0: consolidated review hardening, Antigravity 1-6 + Claude 7-8)
+## [Session 5, round 9] — 2026-12-31 (M0: consolidated review hardening, review notes 1-6 + review notes 7-8)
 
 The eighth consolidated review round on Session 5, fixed tests-first
 per category in the review's exact order (reproduction RED against

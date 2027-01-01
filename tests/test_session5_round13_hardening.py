@@ -1,6 +1,6 @@
-"""Session 5 round-13 hardening — the Claude round-13 review fixes.
+"""Session 5 round-13 hardening — the round-13 review fixes.
 
-Round-13 items (Claude's notes at the review head
+Round-13 items (the reviewer's notes at the review head
 ``5c231319fff2e8e42cda4ad2cc21813ca37600c1``, PR #8, official CI run
 53047550232 green 5/5, coordinator 1647 passed): N1 (the suite and the
 docs must hold after the squash merge onto OFFICIAL main — the
@@ -291,7 +291,7 @@ class TestN1SquashProofRound13:
     """
 
     def test_the_official_merge_base_survives_the_squash_pin(self, tmp_path: Path) -> None:
-        # Round-14 (Claude Info): a depth-1 clone carries no history
+        # Round-14 (review note Info): a depth-1 clone carries no history
         # objects — the proof stands down with an explicit skip
         # instead of failing on the missing object (CI is a full
         # fetch and unaffected).
@@ -323,7 +323,7 @@ class TestN1SquashProofRound13:
     def test_the_round12_n1_suite_holds_in_a_clone_of_official_main_after_the_squash(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Round-14 (Claude Info): the same depth-1 guard — the replay
+        # Round-14 (review note Info): the same depth-1 guard — the replay
         # constructs its simulation from history objects and stands
         # down where they are absent.
         if run_git("cat-file", "-e", OFFICIAL_MERGE_BASE).returncode != 0:
@@ -352,7 +352,7 @@ class TestN1SquashProofRound13:
             private = tmp_path / f"replay-{index}"
             private.mkdir()
             replay(private)
-        # Round-15 (Claude R4): the pairing replay HOLDS by standing
+        # Round-15 (review note R4): the pairing replay HOLDS by standing
         # down — in the post-squash clone the measured head is not a
         # local object, and the honest behaviour is the explicit skip,
         # never the round-14-era vacuous pass this replay used to
@@ -402,7 +402,7 @@ class TestN1SquashProofRound13:
         # the stated head, recomputed live only while this checkout IS
         # that head (the delivered state); at any other head it is
         # historical prose.
-        # Round-14 (Claude R4): standing down is an explicit SKIP — the
+        # Round-14 (review note R4): standing down is an explicit SKIP — the
         # pairing is verified live only where BOTH objects resolve, and
         # the stand-down is visible in the suite output as skipped,
         # never reported as a passed check that did not run.
@@ -449,7 +449,7 @@ class TestN1HermeticRegressionRound13:
         # The official merge base is an ancestor of the branch (this
         # checkout's own history, where the session history is
         # present) — the premise every helper rests on.
-        # Round-14 (Claude R4): the stand-down is an explicit SKIP —
+        # Round-14 (review note R4): the stand-down is an explicit SKIP —
         # the premise check never reports passed without running.
         if not session_history_is_this_checkout():
             pytest.skip(
@@ -1141,7 +1141,7 @@ class TestR2PrefixOrGlobDiscoveryRound13:
             assert self._narrowed(body), body
 
     def test_an_exact_name_that_is_the_canonical_probe_fires_round14_pin(self) -> None:
-        # Round-14 (Claude I2) REVERSED this pin: the probe-exact
+        # Round-14 (review note I2) REVERSED this pin: the probe-exact
         # spellings (``python_classes = TestProbe``,
         # ``python_functions = test_probe``) were clean here because
         # the comparison asked whether the PROBE name started with
@@ -1464,7 +1464,7 @@ class TestRound13RecordRound13:
         figure = _re.search(r"round-13 code-and-tests diff.*?([\d,]+) bytes", now)
         assert figure, "the round-13 self-gate figure must state its byte count"
         measured_head = match.group(1)
-        # Round-14 (Claude R4): the same honest-skip discipline — a
+        # Round-14 (review note R4): the same honest-skip discipline — a
         # pairing that cannot be verified here reports SKIPPED, never
         # passed.
         if run_git("cat-file", "-e", measured_head).returncode != 0:

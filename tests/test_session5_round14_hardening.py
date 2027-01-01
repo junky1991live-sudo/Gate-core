@@ -1,6 +1,6 @@
-"""Session 5 round-14 hardening — the Claude round-14 review fixes.
+"""Session 5 round-14 hardening — the round-14 review fixes.
 
-Round-14 items (Claude's notes at the review head
+Round-14 items (the reviewer's notes at the review head
 ``8062dae4a321e74de9bd948411b7c499ccd89a36``, PR #8, official CI run
 53081249752 green 5/5, coordinator 1753 passed on both Pythons): B1
 (the silent test-disabling forms that still passed — the two-line stub
@@ -775,7 +775,7 @@ class TestB1OrdinaryControlsRound14:
         assert not _blocking(result)
 
     def test_a_docstring_only_placeholder_needs_a_human(self) -> None:
-        # REVERSED in round-15 (Claude B1): the docstring-only body is
+        # REVERSED in round-15 (review note B1): the docstring-only body is
         # a confirmed disabling form — the real pytest collects the
         # redefinition and runs NOTHING under it, so the failing
         # original is gone. The round-14 "documented boundary" (the
@@ -1167,7 +1167,7 @@ class TestDocsHonestyRound14:
     The four false statements the review found (the "fifteen forms"
     coverage claim, the "directive matches anywhere" wording, the
     "ordinary never false-blocked" claim and the "skipped reported
-    skipped" promise) plus the DeepSeek notes (the README exit-2
+    skipped" promise) plus the execution-limits notes (the README exit-2
     sentence vs the round-13 L3 mirror-the-verdict contract, the stale
     review scope and the stale suite count) are corrected to the
     tested behaviour and current state.
@@ -1206,7 +1206,7 @@ class TestDocsHonestyRound14:
         assert "skipped" in readme
 
     def test_now_states_the_current_suite_size(self) -> None:
-        # Round-15 (Claude NEW High): the round-14 live-collection
+        # Round-15 (review note NEW High): the round-14 live-collection
         # comparison is REMOVED — it was green exactly once, at the
         # round-14 head, and any later PR adding or removing a test
         # failed it (the merge-simulation pin in the round-15 suite is

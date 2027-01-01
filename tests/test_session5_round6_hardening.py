@@ -52,7 +52,7 @@ Note clusters:
   section must state what a real CLI run actually emits over the
   oversized branch diff, the stale ``gate-report/1`` current-schema
   claims and the not-in-repo disposition-table citations must be
-  corrected, and the DeepSeek review must be framed as execution
+  corrected, and that review must be framed as execution
   limits only (never conflated with executed evidence).
 
 Fixture convention (self-gating, carried over from round 5): the
@@ -353,7 +353,7 @@ class TestWeakeningMarkerInventoryRound6:
     importing or BINDING the mark object (``from pytest import mark``
     and its alias, ``import pytest.mark``, ``mark = pytest.mark``,
     ``getattr(pytest, 'mark')``) as weakening signals were over-blocking
-    — Claude reproduced a legitimate parametrize use being flagged — so
+    — the reviewer reproduced a legitimate parametrize use being flagged — so
     they left this list. The mark-object spellings are pinned as NOT
     weakening in the round-7 suite; every DISABLING spelling below
     still signals, and the round-6 CLI scenarios above (import + a
@@ -826,7 +826,7 @@ class TestDocumentationHonesty:
         text = self._read("NOW.md")
         assert "Round-6 disposition table" in text
 
-    def test_now_md_frames_deepseek_as_execution_limits_only(self) -> None:
+    def test_now_md_frames_the_execution_limits_review_as_execution_limits_only(self) -> None:
         text = self._read("NOW.md")
         assert "without executing" in text
 

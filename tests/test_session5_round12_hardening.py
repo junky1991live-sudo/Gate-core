@@ -1,6 +1,6 @@
-"""Session 5 round-12 hardening — the Claude round-12 review fixes.
+"""Session 5 round-12 hardening — the round-12 review fixes.
 
-Round-12 items (Claude's notes at the review head
+Round-12 items (the reviewer's notes at the review head
 ``9bd1e38469141d5d8feaf2b3b945d5998d16b824``): B1 (the rebind/del/
 class-redefinition evasions of the test-removal rules), B2 (the dash
 and HTML-comment gitleaks suppression spellings), M1+N2 (an oversized
@@ -50,7 +50,7 @@ REPO_ROOT: Path = Path(__file__).resolve().parents[1]
 #: historical prose, and the git-dependent checks skip, documented).
 SESSION_BRANCH_HEAD: str = "9bd1e38469141d5d8feaf2b3b945d5998d16b824"
 
-#: Round-13 (Claude N1): the TRUE merge base with official main — the
+#: Round-13 (review note N1): the TRUE merge base with official main — the
 #: head of ``junky1991live-sudo/Gate-core``'s own ``main`` history. The
 #: round-12 record anchored its figure at the FORK's own merge commit
 #: (``a16106c…``, wrongly called "a commit on main's own history"):
@@ -225,7 +225,7 @@ class TestB1RebindingEvasionsRound12:
         assert weakened[0].line == 12
 
     def test_data_assignments_with_a_rhs_are_not_markers_pin(self) -> None:
-        # RE-POINTED in round-13 (Claude R1+B1), the review-mandated
+        # RE-POINTED in round-13 (review note R1+B1), the review-mandated
         # change named here: the round-12 floor ("a structured or call
         # right-hand side is not a rebind") is GONE — the round-13
         # review's disabling list includes the list and string
@@ -344,7 +344,7 @@ _DASH_SUPPRESSIONS: tuple[tuple[str, str], ...] = (
 class TestB2DashGitleaksFormsRound12:
     """B2: gitleaks honours its allow directive through dash comments.
 
-    Round-10 (Claude B2) established that gitleaks matches its allow
+    Round-10 (review note B2) established that gitleaks matches its allow
     directive LINE-WISE — the comment marker is not part of its check
     — and added the ``//`` and ``/*`` prefixes to GATE-DG-010. The
     round-12 review reproduced the remaining spellings on the same
@@ -411,7 +411,7 @@ class TestB2DashGitleaksFormsRound12:
 class _LargeReportScenario:
     """The shared M1/N2 scenario builders (one design requirement).
 
-    Round-12 (Claude M1+N2, one atomicity requirement with two IDs):
+    Round-12 (review note M1+N2, one atomicity requirement with two IDs):
     the duplicate-run-id check reads the report target under an 8 MiB
     cap, and an over-cap REGULAR target returned ``None`` — treated as
     the same non-reloadable boundary as garbage — so the check was
@@ -638,7 +638,7 @@ class TestN2OversizedBlockRound12:
 class TestI2DiscoveryProbeRound12:
     """I2: a discovery pattern that collects NOTHING narrows, prefix or not.
 
-    Round-11 (Claude I2) made the pytest discovery-pattern keys fire on
+    Round-11 (review note I2) made the pytest discovery-pattern keys fire on
     a value naming no pattern with the standard prefix — but the check
     compared PREFIXES: ``python_files = ["test_nothing.py"]`` starts
     with ``test_``, so round-11 called it standard naming and the
@@ -812,7 +812,7 @@ class TestN3ClassScopedShadowRound12:
 class TestN4ReportLockTimeoutRound12:
     """N4: the exclusive report lock is acquired under a deadline.
 
-    Round-10 (Claude M1) serialised the duplicate-check + write with a
+    Round-10 (review note M1) serialised the duplicate-check + write with a
     blocking exclusive ``flock`` on the report's parent directory —
     but a BLOCKING acquire hangs forever when a holder never releases
     (a Gate process killed between acquire and release, a foreign
@@ -893,7 +893,7 @@ def _squash_merged_simulation(tmp_path: Path) -> Path:
     official main: none of the branch commits exist there, so every
     head NOW.md cites is an unresolvable object and the byte figure's
     branch-only anchor is a bad revision (the literal breakage the
-    round-12 review named). Round-13 (Claude N1) re-anchored the
+    round-12 review named). Round-13 (review note N1) re-anchored the
     simulation at the OFFICIAL merge base ``1680004…``: the first
     draft anchored at the fork's own merge commit, an object official
     main never had, so the simulation itself was unconstructible in a
@@ -919,7 +919,7 @@ def _squash_merged_simulation(tmp_path: Path) -> Path:
                     shutil.rmtree(entry)
                 else:
                     entry.unlink()
-        # Round-13 (Claude N1): the merged tree is THIS checkout's
+        # Round-13 (review note N1): the merged tree is THIS checkout's
         # current committed tree (``git archive HEAD``), not a pinned
         # branch head — the simulation must be constructible in any
         # clone of the delivered history, including a checkout of
@@ -1036,7 +1036,7 @@ class TestN1SquashMergeDecouplingRound12:
     state the evidence discipline lives in — the enforcement is
     unchanged and full.
 
-    Round-13 (Claude N1): "main" here means OFFICIAL main
+    Round-13 (review note N1): "main" here means OFFICIAL main
     (``junky1991live-sudo/Gate-core``) — the repository whose CI runs
     after the squash merge. The round-12 anchoring at the FORK's own
     merge commit was the residual defect: official main never had
@@ -1052,7 +1052,7 @@ class TestN1SquashMergeDecouplingRound12:
     """
 
     def test_the_squash_merged_state_reproduces_the_breakage_pin(self, tmp_path: Path) -> None:
-        # Round-14 (Claude Info): a depth-1 clone carries no history
+        # Round-14 (review note Info): a depth-1 clone carries no history
         # objects — the proof stands down with an explicit skip
         # instead of failing on the missing object (CI is a full
         # fetch and unaffected).
@@ -1066,7 +1066,7 @@ class TestN1SquashMergeDecouplingRound12:
         # unresolvable object in a plain clone of official main after
         # the squash merge, and the byte figure's branch-only anchor is
         # a bad revision — the queries the docs tests make exit 128
-        # there. Round-13 (Claude N1): the fork's own merge commit —
+        # there. Round-13 (review note N1): the fork's own merge commit —
         # round-12's wrong figure anchor — joins the unresolvable set.
         cited = "41d52ee9a150df68a813728ebbd938f20f5d5118"
         assert run_git("cat-file", "-t", cited, cwd=sim).returncode != 0
@@ -1085,7 +1085,7 @@ class TestN1SquashMergeDecouplingRound12:
         )
 
     def test_the_decoupling_guard_distinguishes_both_states(self, tmp_path: Path) -> None:
-        # Round-14 (Claude Info): a depth-1 clone carries no history
+        # Round-14 (review note Info): a depth-1 clone carries no history
         # objects — the proof stands down with an explicit skip
         # instead of failing on the missing object (CI is a full
         # fetch and unaffected).
@@ -1100,7 +1100,7 @@ class TestN1SquashMergeDecouplingRound12:
         assert run_git("cat-file", "-e", SESSION_BRANCH_HEAD, cwd=sim).returncode != 0
         # The branch state (this checkout): the session head exists
         # and is ancestral — the guard enforces everything. Round-13
-        # (Claude N1): the branch half is GATED on the full
+        # (review note N1): the branch half is GATED on the full
         # session-history check — a plain clone of official main
         # after the squash merge carries no session head at all, and
         # a clone that merely FETCHED the branch objects still has
@@ -1116,7 +1116,7 @@ class TestN1SquashMergeDecouplingRound12:
             )
 
     def test_the_round12_figure_anchor_is_squash_stable_pin(self, tmp_path: Path) -> None:
-        # Round-14 (Claude Info): a depth-1 clone carries no history
+        # Round-14 (review note Info): a depth-1 clone carries no history
         # objects — the proof stands down with an explicit skip
         # instead of failing on the missing object (CI is a full
         # fetch and unaffected).
@@ -1334,7 +1334,7 @@ class TestRound12RecordRound12:
             assert f"\n| {item_id} " in now, item_id
 
     def test_review_request_is_the_current_round12_brief(self) -> None:
-        # RE-POINTED in round-13 (Claude DOCS - the round-11 L9
+        # RE-POINTED in round-13 (review note DOCS - the round-11 L9
         # pattern), re-pointed again in round-14 and round-15: the
         # review brief always carries the CURRENT round; the round-15
         # docs sweep replaced it with the round-15 brief, and this pin
@@ -1357,7 +1357,7 @@ class TestRound12RecordRound12:
         match = _re.search(r"round-12 code-and-tests diff.*?([\d,]+) bytes", now)
         assert match, "the round-12 self-gate section must state its byte figure"
         stated = int(match.group(1).replace(",", ""))
-        # Round-13 (Claude N1): the figure is a HISTORIAL pairing — the
+        # Round-13 (review note N1): the figure is a HISTORIAL pairing — the
         # byte count at the head it was measured at, anchored at the
         # OFFICIAL merge base (an object of official main's own
         # history, so present in every clone of the delivered history
@@ -1371,7 +1371,7 @@ class TestRound12RecordRound12:
         # reproduction — and its anchor was the fork's own merge
         # commit, unresolvable in a clone of official main.
         measured_head = head_match.group(1)
-        # Round-15 (Claude R4): the stand-down is an explicit SKIP —
+        # Round-15 (review note R4): the stand-down is an explicit SKIP —
         # where the measured head is not a local object (a shallow or
         # post-squash clone) the pairing is prose here, and the check
         # reports SKIPPED, never a PASSED that verified nothing.

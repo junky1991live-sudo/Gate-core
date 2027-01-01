@@ -1,4 +1,4 @@
-"""Round-11 hardening (Claude L1-L9 + I1-I8), tests-first.
+"""Round-11 hardening (review note L1-L9 + I1-I8), tests-first.
 
 Every test class below was written RED-first against the round-11
 starting head ``fc1f7f91534af3e13b6a4a846be811fdad83cbd8`` (whose tree
@@ -120,7 +120,7 @@ _REAL_SPACED_RENAME_SECTIONS: tuple[str, ...] = (
 class TestSpacedRenameRound11:
     """A pure rename/copy in a spaced directory is real git output — gate it.
 
-    The `` b/`` separator ambiguity rule (round-9, Antigravity 6)
+    The `` b/`` separator ambiguity rule (round-9, review note 6)
     resolved a MODIFICATION through the unique equal-split candidate
     (git repeats a modification's path on both sides) and left every
     rename without an equal split as "ambiguous" — including the real
@@ -278,7 +278,7 @@ def _removed_line_section(old_line: int, removed: str) -> str:
 class TestFingerprintCollisionRound11:
     """Two DISTINCT findings sharing a fingerprint are not duplicates.
 
-    Round-9 (Antigravity 2) made a fingerprint collision visible: both
+    Round-9 (review note 2) made a fingerprint collision visible: both
     findings kept, plus one soft ``duplicate_finding`` event. But two
     DISTINCT findings (different line, different message) are NOT
     duplicates — labelling them ``duplicate_finding`` invites a
@@ -1194,8 +1194,8 @@ class TestSelfGateFigureRound11:
         stated = int(match.group(1).replace(",", ""))
         git = shutil.which("git")
         assert git is not None
-        # Round-12 (Claude N1) decoupled this anti-staleness check
-        # from the squash merge; round-13 (Claude N1) decoupled it
+        # Round-12 (review note N1) decoupled this anti-staleness check
+        # from the squash merge; round-13 (review note N1) decoupled it
         # from the LIVE TREE as well: the figure is a HISTORICAL
         # pairing — the byte count at the head it was measured at —
         # and the pairing is verified between the two immutable
@@ -1221,7 +1221,7 @@ class TestSelfGateFigureRound11:
             timeout=120,
             check=False,
         )
-        # Round-14 (Claude R4): standing down is an explicit SKIP — the
+        # Round-14 (review note R4): standing down is an explicit SKIP — the
         # suite output must say NOT VERIFIED HERE, never a silent pass.
         if anchored.returncode != 0 or head_resolves.returncode != 0:
             pytest.skip(

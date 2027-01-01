@@ -477,7 +477,7 @@ def _check_findings_sequence(key: str, value: object) -> None:
 
 
 def _check_finding(key: str, index: int, value: object) -> None:
-    # Exact type (round-3 review hardening, Perplexity blocker 2): a
+    # Exact type (round-3 review hardening, review blocker 2): a
     # Finding subclass can override accessors and lie; a dynamically-typed
     # caller passing one is type confusion, not a usable finding.
     if type(value) is not Finding:
@@ -487,7 +487,7 @@ def _check_finding(key: str, index: int, value: object) -> None:
 
 
 def _check_stage_result(index: int, value: object) -> None:
-    # Exact type (Perplexity blocker 2): a StageResult subclass can forge
+    # Exact type (review blocker 2): a StageResult subclass can forge
     # its dumps; only the exact contract instance is accepted.
     if type(value) is not StageResult:
         raise TypeError(f"stage_results[{index}] must be a StageResult, got {type(value).__name__}")
@@ -636,7 +636,7 @@ def _check_integrity_event(index: int, value: object) -> None:
     dynamically-typed callers can still pass anything, so the runtime
     check takes the value as plain ``object`` (the same discipline as
     ``_check_stage_result`` and ``_check_finding``). Exact type
-    (round-3 review hardening, Perplexity blocker 2): an event subclass
+    (round-3 review hardening, review blocker 2): an event subclass
     can override accessors and lie; only the exact contract instance is
     accepted.
     """

@@ -293,7 +293,7 @@ class _ReadOnlyMapping(Mapping[str, _FindingsValue]):
 
 
 def _check_stage_result(index: int, value: object) -> None:
-    # Exact type (round-3 review hardening, Perplexity blocker 2): a
+    # Exact type (round-3 review hardening, review blocker 2): a
     # StageResult subclass can override accessors and lie; only the
     # exact contract instance is accepted.
     if type(value) is not StageResult:
@@ -301,7 +301,7 @@ def _check_stage_result(index: int, value: object) -> None:
 
 
 def _check_finding(stage: str, index: int, value: object) -> None:
-    # Exact type (Perplexity blocker 2): a Finding subclass can forge its
+    # Exact type (review blocker 2): a Finding subclass can forge its
     # dumps; only the exact contract instance is accepted.
     if type(value) is not Finding:
         raise TypeError(
@@ -310,7 +310,7 @@ def _check_finding(stage: str, index: int, value: object) -> None:
 
 
 def _check_integrity_event(index: int, value: object) -> None:
-    # Exact type (Perplexity blocker 2): an IntegrityEvent subclass can
+    # Exact type (review blocker 2): an IntegrityEvent subclass can
     # forge its dumps; only the exact contract instance is accepted.
     if type(value) is not IntegrityEvent:
         raise TypeError(
@@ -480,7 +480,7 @@ class RunReport(_ValidatedModel):
     never a pydantic ``ValidationError`` from deep inside strict
     validation.
 
-    Round-3 review hardening (Perplexity majors + N5): the report binds
+    Round-3 review hardening (review majors + N5): the report binds
     its verdict to its own evidence. ``evidence_digest`` carries the
     ``verdict_evidence_digest`` over the report's own stages, required
     set, findings and events; direct construction auto-fills it, a
@@ -1068,7 +1068,7 @@ def build_report(
         raise ValueError(f"findings_by_stage names stages not present in stage_results: {orphans}")
 
     if bound_evidence_digest is not None:
-        # Round-9 (Antigravity 1): the caller's bound digest is verified
+        # Round-9 (review note 1): the caller's bound digest is verified
         # against THE SNAPSHOT the report carries — the same objects the
         # model validators and every later serialisation re-check — not
         # against the caller's original containers. The previous
