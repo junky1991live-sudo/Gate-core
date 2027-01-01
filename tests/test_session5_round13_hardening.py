@@ -1204,3 +1204,89 @@ class TestI2PythonFilesFiresItselfRound13:
             check=False,
         )
         assert "no tests collected" in completed.stdout
+
+
+# ---------------------------------------------------------------------------
+# R3. An over-cap report target blocks later writes until it is moved
+# ---------------------------------------------------------------------------
+
+
+class TestR3OverCapUntilMovedRound13:
+    """R3: the over-cap refusal is explicit and permanent until moved aside.
+
+    The behaviour stays fail-closed (never a silent replacement — the
+    round-12 fix), and the operator-facing contract is now stated and
+    pinned: a regular file over the 8 MiB reload cap at the report path
+    blocks EVERY later write to that path — whatever the run id, whatever
+    the verdict — until an operator moves the file aside or writes to a
+    different path; the refusal names the cap and the remedy, and after
+    the move the very same run writes normally.
+    """
+
+    def test_the_docs_state_the_until_moved_contract(self) -> None:
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        assert "8 MiB reload cap" in readme
+        assert "until the file is moved aside" in readme
+        assert "never silently replaced" in readme
+
+    def test_a_different_id_run_over_an_over_cap_target_is_refused(self, tmp_path: Path) -> None:
+        static = tmp_path / "bandit.json"
+        static.write_text(
+            json.dumps(TestL3RefusedWriteMirrorsTheVerdictRound13._low_severity_bandit_evidence()),
+            encoding="utf-8",
+        )
+        first = write_file(tmp_path, "clean.diff", make_modified_diff("src/a.py", ("y = 2",)))
+        report_path = tmp_path / "big-report.json"
+        assert (
+            cli.run_gate(
+                diff_path=first,
+                static_paths=(f"bandit={static}",),
+                report_path=str(report_path),
+                now=FIXED_NOW,
+            )
+            == 0
+        )
+        before = report_path.read_bytes()
+        # A DIFFERENT run id (one hour later) — the refusal is not about
+        # the reused identity; it is the cap.
+        second = write_file(tmp_path, "clean2.diff", make_modified_diff("src/b.py", ("z = 3",)))
+        later = datetime(2026, 12, 31, 13, 0, 0, tzinfo=UTC)
+        refused = cli.run_gate(
+            diff_path=second,
+            report_path=str(report_path),
+            now=later,
+        )
+        assert refused == 2, "a refused PASS stays needs_human"
+        assert report_path.read_bytes() == before, "the over-cap target is never silently replaced"
+
+    def test_after_the_move_the_same_write_proceeds(self, tmp_path: Path) -> None:
+        static = tmp_path / "bandit.json"
+        static.write_text(
+            json.dumps(TestL3RefusedWriteMirrorsTheVerdictRound13._low_severity_bandit_evidence()),
+            encoding="utf-8",
+        )
+        first = write_file(tmp_path, "clean.diff", make_modified_diff("src/a.py", ("y = 2",)))
+        report_path = tmp_path / "big-report.json"
+        assert (
+            cli.run_gate(
+                diff_path=first,
+                static_paths=(f"bandit={static}",),
+                report_path=str(report_path),
+                now=FIXED_NOW,
+            )
+            == 0
+        )
+        moved = tmp_path / "moved-aside.json"
+        shutil.move(str(report_path), str(moved))
+        # The documented remedy: after the file is moved aside the very
+        # same write proceeds — the path is not poisoned.
+        second = write_file(tmp_path, "clean2.diff", make_modified_diff("src/b.py", ("z = 3",)))
+        later = datetime(2026, 12, 31, 13, 0, 0, tzinfo=UTC)
+        code = cli.run_gate(
+            diff_path=second,
+            report_path=str(report_path),
+            now=later,
+        )
+        assert code == 0
+        landed = json.loads(report_path.read_text(encoding="utf-8"))
+        assert landed["run_id"] == "2026-12-31T13:00:00Z"

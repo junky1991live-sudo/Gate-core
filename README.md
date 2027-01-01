@@ -151,5 +151,13 @@ already reloads as a current gate report carrying the SAME run id (two runs
 in the same UTC second) is likewise refused — a controlled stop that leaves
 the previous report intact, never a silent replace under a reused identity.
 
+A regular target over the 8 MiB reload cap is also refused, whatever the run
+id and whatever the verdict: Gate cannot read it, so it cannot prove it is
+not a previously landed report, and such a file is never silently replaced —
+every later write to that path is blocked until the file is moved aside or
+the run writes to a different `--report` path (the refusal names the cap
+and that remedy, and the exit code mirrors the verdict the run rendered:
+block still exits 1, a refused pass stays needs-human 2).
+
 With `--stdout` the decision and trace print before the report write (a
 failed write no longer suppresses them).
