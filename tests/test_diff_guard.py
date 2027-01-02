@@ -4,7 +4,7 @@ Written BEFORE the implementation (test-first rule in AGENTS.md): the first
 run of this suite was red (missing module ``gate_core.diff_guard``), then
 green after ``src/gate_core/diff_guard.py`` was implemented.
 
-Review-fix round (PR #3, DeepSeek + Claude findings): this suite was
+Review-fix round (PR #3, both reviewers' findings): this suite was
 extended BEFORE the fixes. New coverage: rename/copy classification of
 BOTH sides, non-canonical paths (``//``, ``./`` segments, trailing
 tab/whitespace/control characters), empty and bare ``diff --git``
@@ -16,7 +16,7 @@ documented case-insensitive / any-depth policy for pyproject.toml and
 uv.lock. The pre-fix run was red on exactly the new expectations; the
 post-fix run was green.
 
-Consolidated fix round (DeepSeek + Claude FAIL on the rename/copy
+Consolidated fix round (both reviewers' FAIL on the rename/copy
 cross-check): extended once more BEFORE the implementation. New
 coverage: duplicate rename/copy markers of every kind (identical values
 and rename+copy mixtures), ``/dev/null`` valid only beside the matching
@@ -26,7 +26,7 @@ order is grammar), classification unioned over every path source
 (defence in depth), huge hunk counts and lone surrogates raising
 ``DiffParseError`` exactly (never a leaked ``ValueError`` or
 ``UnicodeEncodeError``), and casefold-based path classification with
-sharp-s / long-s spoof tests. Items already covered by the Kimi round
+sharp-s / long-s spoof tests. Items already covered by the structural round
 are pinned as (lock) tests. The pre-fix run was red on the genuinely
 uncovered items; the post-fix run was green.
 
@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -45,6 +45,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from gate_core import diff_guard
 from gate_core.contracts import Finding
 from gate_core.diff_guard import (
     DiffGuardConfig,
@@ -56,11 +57,75 @@ from gate_core.diff_guard import (
 
 START: datetime = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 END: datetime = START + timedelta(minutes=1)
+# Round-3 review hardening (N11): the stage-config digest binds the
+# rule tables, not just the numeric limits — the literal below pins the
+# digest of the CURRENT tables and is updated in the same commit as any
+# rule retune (a digest that ignores the rules would let two runs with
+# different classifications share a stage digest). Round-4 (notes 2/3/5)
+# retuned the tables (git-internals components, the root .github rule,
+# the .pytest.ini basename, the empty-parametrize and
+# removed-assertion markers), so the literal moved with them. Round-6
+# (owner notes 1/10) retuned them again (the aliased-import weakening
+# markers, the bare disabling decorators, the getattr fetches, and the
+# pylint/pragma/fmt suppression families), so the literal moved again.
+# Round-7 (owner notes 1/2/5) retuned them once more (the ten new
+# disabled-test spellings, the consolidated dotted-decorator rule, the
+# mark-object false-positive removals, and the fmt:skip/isort/yapf
+# suppression families), so the literal moved with it; round-8 (review
+# notes H1/H2/M1/L2/L3) retuned them again (the alias-tracking rules, the
+# exact disabling-name set, the marks=/string-hook rules and the
+# isort/yapf disabling-directive split), so the literal moves with it;
+# round-9 (review note 4) added the gitleaks/pytype/ty/shellcheck
+# suppression families, so the literal moves with it again.
+# Round-10 (review note B1) bound the shadowing rule into the digest, so
+# the literal moves with it again (the same-commit convention).
+# Round-12 (review note B1) added the rebind/del weakening markers and the
+# class-shadow rule (with its definition pattern bound into the
+# payload), so the literal moves with it again.
+# Round-12 (review note B2) added the dash/HTML-comment gitleaks suppression
+# prefix, so the literal moves with it again.
+# Round-12 (review note I2) bound the discovery probe names into the payload,
+# so the literal moves with it again.
+# Round-12 (review note N3) retuned the shadow rule token to the class-scoped
+# comparison, so the literal moves with it again.
+# Round-13 moved the literal three times in-commit: the R1+B1 tiered
+# rebind-evasion detector replaced the four round-12 marker-table
+# rebind/del spellings; the B2 gitleaks-anywhere rule joined the
+# digest-bound rule set; the N3 any-class scope resolver did too.
+# Round-14 moved it, and round-15 moved it again, in-commit: the
+# retuned evasion detector (the annotation-aware stub headers, the
+# any-name one-line class stub, the multi-line signature walker, the
+# docstring-only body, the Class.method __test__ switch, the
+# imported-Test* same-name-class rule and the def-bounded class
+# scope) all joined the digest-bound rule set. The round-15 signature
+# sweep removed the assistant-specific policy basenames and exact
+# path from the tables, so the literal moves with it once more.
 DEFAULT_CONFIG_DIGEST: str = (
-    "sha256:4b32a19959b20af1cc2e140d26e954e259dcb66fee6918b4ab8e2b8ea3e42bf1"
+    "sha256:da9dee45563407bcc62a2e4a27162e89c34a10326c51414cf7ae54ba4de0b5e6"
 )
-FILE_CLASSES: set[str] = {"policy", "workflow", "tool_config", "secret_like", "other"}
+FILE_CLASSES: set[str] = {
+    "policy",
+    "workflow",
+    "git_internals",
+    "tool_config",
+    "secret_like",
+    "other",
+}
 HEX64_RE: re.Pattern[str] = re.compile(r"[0-9a-f]{64}")
+
+# Round-4 review hardening (note 2): ``classify_path`` fails closed on
+# non-canonical paths, so the no-raise property generates CANONICAL
+# paths only (single-"/"-joined segments — the segment alphabet has no
+# "/" — with no "."/".."/empty segment, no absolute/drive/backslash/
+# space/non-printable input).
+CANONICAL_SEGMENT_STRATEGY: st.SearchStrategy[str] = st.text(
+    alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_",
+    min_size=1,
+    max_size=12,
+).filter(lambda segment: segment not in (".", ".."))
+CANONICAL_PATH_STRATEGY: st.SearchStrategy[str] = st.lists(
+    CANONICAL_SEGMENT_STRATEGY, min_size=1, max_size=4
+).map("/".join)
 
 SAFE_PATHS: tuple[str, ...] = tuple(
     f"{directory}/{name}.py"
@@ -87,7 +152,6 @@ HOSTILE_PATHS: tuple[str, ...] = (
     "..\\evil.py",
 )
 HOSTILE_PATH_STRATEGY: st.SearchStrategy[str] = st.sampled_from(HOSTILE_PATHS)
-PATH_CHARS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./-_"
 
 
 def build_hunk(ctx: int, minus: int, plus: int, old_start: int = 1, new_start: int = 1) -> str:
@@ -676,7 +740,7 @@ class TestParseUnifiedDiff:
         assert change.change_type == "renamed"
         assert change.file_class == "secret_like"
 
-    # --- Kimi review round (PR #3 follow-up): structural cross-validation ---
+    # --- structural review round (PR #3 follow-up): structural cross-validation ---
     # Added BEFORE the matching implementation changes. The pre-fix run was
     # red on 23 of these 26; the three marked (lock) pin existing behaviour.
 
@@ -880,8 +944,16 @@ class TestParseUnifiedDiff:
             parse_unified_diff(diff)
 
     def test_ambiguous_b_split_in_diff_git_header_rejected(self) -> None:
+        # Round-9 (review note 6): the pre-fix test used
+        # 'a/dir b/file.py b/dir b/file.py' — a real-git MODIFICATION
+        # header (git repeats the path on both sides and does not quote
+        # spaces), which the fixed parser now resolves through the
+        # unique equal-split candidate. Genuine ambiguity needs an
+        # old!=new pair with an embedded ' b/' and no equal split —
+        # re-pointed below, with the old==new real-git spelling pinned
+        # in the round-9 suite.
         diff = (
-            "diff --git a/dir b/file.py b/dir b/file.py\n"
+            "diff --git a/dir b/file.py b/other.py\n"
             "index 1111111..2222222 100644\n"
             "--- a/whatever.py\n"
             "+++ b/whatever.py\n"
@@ -959,10 +1031,10 @@ class TestParseUnifiedDiff:
         assert change.additions == 1
         assert change.deletions == 1
 
-    # --- Consolidated round (DeepSeek + Claude FAIL): rename/copy -------
+    # --- Consolidated round (both reviewers' FAIL): rename/copy -------
     # grammar, /dev/null purity, marker order, exact exception types, and
     # casefold classification. Added BEFORE the fixes; (lock) items pin
-    # behaviour the Kimi round already covered.
+    # behaviour the structural round already covered.
 
     # Item 1: duplicate rename/copy markers of every kind (identical
     # values and rename+copy mixtures) must raise, never overwrite.
@@ -1200,8 +1272,6 @@ class TestClassifyPath:
         "path",
         [
             "AGENTS.md",
-            "CLAUDE.md",
-            "GEMINI.md",
             "NOW.md",
             "REVIEW_REQUEST.md",
             "SECURITY.md",
@@ -1218,7 +1288,6 @@ class TestClassifyPath:
         [
             ".github/CODEOWNERS",
             ".github/PULL_REQUEST_TEMPLATE.md",
-            ".github/copilot-instructions.md",
         ],
     )
     def test_policy_exact_paths(self, path: str) -> None:
@@ -1570,7 +1639,13 @@ class TestRunDiffGuard:
         assert finding.fingerprint == "GATE-DG-007:diff"
         assert finding.severity == "high"
         byte_len = len(diff.encode("utf-8"))
-        assert finding.message == f"oversized diff: total {byte_len} bytes (limit {limit})"
+        # Round-11 (review note I5): the diagnostic names the counting
+        # method and the no-exclusions statement in the signal itself.
+        assert finding.message == (
+            f"oversized diff: total {byte_len} bytes (limit {limit}, "
+            "counted as raw bytes of the whole unified diff text — no path is "
+            "excluded, generated or vendored content included)"
+        )
         assert result.events[0].kind == "oversized_diff"
 
     def test_oversized_diff_bytes_at_limit_passes(self) -> None:
@@ -1830,8 +1905,10 @@ class TestProperties:
         assert change.file_class == "other"
 
     @settings(deadline=None)
-    @given(path=st.text(alphabet=PATH_CHARS, min_size=1, max_size=40))
+    @given(path=CANONICAL_PATH_STRATEGY)
     def test_classify_path_returns_valid_class(self, path: str) -> None:
+        # Round-4 (note 2): canonical inputs always classify (never raise);
+        # non-canonical inputs fail closed — pinned in the round-4 suite.
         assert classify_path(path) in FILE_CLASSES
 
     @settings(deadline=None)
@@ -1885,3 +1962,132 @@ class TestProperties:
         )
         with pytest.raises(DiffParseError):
             parse_unified_diff(diff)
+
+
+def padded_clean_diff(total_bytes: int) -> str:
+    """A parseable clean diff whose UTF-8 length is exactly ``total_bytes``.
+
+    One ordinary file, one padded context line, one ``-old``/``+new``
+    pair: the only hard signal such a diff can carry at any size is the
+    GATE-DG-007 byte-limit finding.
+    """
+    prefix = (
+        "diff --git a/src/pad.py b/src/pad.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/src/pad.py\n"
+        "+++ b/src/pad.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " context"
+    )
+    suffix = "\n-old\n+new\n"
+    pad = total_bytes - len(prefix) - len(suffix)
+    assert pad >= 0
+    return prefix + "x" * pad + suffix
+
+
+class TestOversizedDiffResult:
+    """Review fix: the byte-limit signal has one implementation.
+
+    ``oversized_diff_result`` emits exactly the GATE-DG-007 finding, event
+    and stage digests that ``run_diff_guard`` produces when its in-stage
+    byte check fires, so the Session 5 CLI can map an oversized bounded
+    read to the identical block signal without loading the whole file.
+    Fail closed on a ``total_bytes`` that does not exceed the limit.
+    """
+
+    def test_helper_matches_the_in_stage_byte_limit_signal(self) -> None:
+        cap = diff_guard.DEFAULT_MAX_DIFF_BYTES
+        text = padded_clean_diff(cap + 1024)
+        full = run_diff_guard(text, started=START, ended=END)
+        assert [f.rule_id for f in full.findings] == ["GATE-DG-007"]
+        helper = diff_guard.oversized_diff_result(cap + 1024, started=START, ended=END)
+        assert helper.findings == full.findings
+        assert helper.events == full.events
+        assert helper.stage_result.outcome == "failed"
+        assert helper.stage_result.stage == "diff_guard"
+        assert helper.stage_result.stage_config_digest == full.stage_result.stage_config_digest
+        assert helper.stage_result.runtime_config_digest == full.stage_result.runtime_config_digest
+
+    def test_helper_rejects_total_at_or_under_the_limit(self) -> None:
+        cap = diff_guard.DEFAULT_MAX_DIFF_BYTES
+        with pytest.raises(ValueError):
+            diff_guard.oversized_diff_result(cap)
+        with pytest.raises(ValueError):
+            diff_guard.oversized_diff_result(1)
+        with pytest.raises(ValueError):
+            diff_guard.oversized_diff_result(0)
+
+    def test_helper_honours_a_custom_config_limit(self) -> None:
+        config = DiffGuardConfig(max_diff_bytes=10)
+        helper = diff_guard.oversized_diff_result(11, config=config, started=START, ended=END)
+        assert helper.findings[0].rule_id == "GATE-DG-007"
+        assert "limit 10" in helper.findings[0].message
+        assert helper.stage_result.runtime_config_digest == full_runtime_digest(config)
+
+    def test_helper_carries_the_caller_supplied_evidence_hashes(self) -> None:
+        head = b"bounded head bytes"
+        hashes = (hashlib.sha256(head).hexdigest(),)
+        helper = diff_guard.oversized_diff_result(
+            diff_guard.DEFAULT_MAX_DIFF_BYTES + 1,
+            evidence_hashes=hashes,
+            started=START,
+            ended=END,
+        )
+        assert helper.stage_result.evidence_hashes == hashes
+
+
+def full_runtime_digest(config: DiffGuardConfig) -> str:
+    """Runtime digest a real run with this config would carry."""
+    diff = added_file("src/app.py", "@@ -0,0 +1 @@\n+line")
+    probe = run_diff_guard(diff, config=config, started=START, ended=END)
+    return probe.stage_result.runtime_config_digest
+
+
+# --- Session 5 round-2 review fixes (both reviewers' notes; written first) --
+
+
+class TestRound2ClassSignalsReadOnly:
+    """Review fix (round 2, note 4): the module-level signal table is read-only.
+
+    ``_CLASS_SIGNALS`` was the last plain ``dict`` shared constant: an
+    in-process caller could rewrite the rule ids, kinds, severities or
+    messages every later run consults. The hardening the verdict engine
+    (``DECISION_STRICTNESS``) and the static adapter (severity maps)
+    already carry must cover it too.
+    """
+
+    def test_class_signals_mapping_rejects_mutation(self) -> None:
+        with pytest.raises(TypeError):
+            diff_guard._CLASS_SIGNALS["other"] = ("GATE-X", "x", "high", "m")  # type: ignore[assignment,index]
+
+    def test_class_signals_still_drive_the_documented_rules(self) -> None:
+        diff = added_file("pyproject.toml", '@@ -0,0 +1 @@\n+""')
+        result = run_diff_guard(diff, started=START, ended=END)
+        assert result.findings[0].rule_id == "GATE-DG-003"
+        assert result.findings[0].severity == "high"
+
+
+class TestRound2ConfigDigestCoverage:
+    """Review pin (round 2, note 18): the config digest covers every field.
+
+    ``DiffGuardConfig`` carries exactly two limits; each must participate
+    in the digest (no omission) and the payload must be canonical JSON —
+    sorted keys, compact separators — so no ordering or whitespace
+    ambiguity can produce the same digest for different configs.
+    """
+
+    def test_every_config_field_participates_in_the_digest(self) -> None:
+        base = DiffGuardConfig()
+        for field in ("max_file_changes", "max_diff_bytes"):
+            bumped = replace(base, **{field: getattr(base, field) + 1})
+            assert diff_guard.config_digest(bumped) != diff_guard.config_digest(base)
+
+    def test_digest_is_canonical_sorted_compact_json(self) -> None:
+        # N11 (round 3): the digest now binds the rule tables as well as
+        # the numeric limits, so the canonical payload (sorted keys,
+        # compact separators) covers BOTH; re-deriving it here would
+        # only mirror the implementation. The exact value is pinned by
+        # the literal (updated in the same commit as any rule retune);
+        # rule sensitivity and determinism are pinned alongside.
+        assert diff_guard.config_digest() == DEFAULT_CONFIG_DIGEST
+        assert diff_guard.config_digest() == diff_guard.config_digest()
