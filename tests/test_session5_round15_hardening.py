@@ -301,7 +301,18 @@ class TestNowCountNotLivePinnedRound15:
         )
         assert back.returncode == 0, back.stderr
         merge = subprocess.run(  # noqa: S603 — scratch repo construction, disclosed
-            [git, "merge", "--no-ff", "-qm", "merge the later PR", "later-pr"],
+            [
+                git,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "merge",
+                "--no-ff",
+                "-qm",
+                "merge the later PR",
+                "later-pr",
+            ],
             cwd=str(repo),
             capture_output=True,
             text=True,

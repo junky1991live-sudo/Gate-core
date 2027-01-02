@@ -57,6 +57,18 @@ the coordinator pasted was processed — none deferred, none dropped.
   live-collection claim anywhere current-tense); REVIEW_REQUEST is
   the round-15 brief; README and this changelog carry the round-15
   record.
+- The simulated-merge proof's hermeticity (the coordinator's
+  verification follow-up, a second follow-up commit): the test's
+  `git merge --no-ff` leaned on an ambient git identity the CI runner
+  does not carry — 1962 passed 1 skipped only WITH an ambient
+  identity, and without it the merge exited 128 (committer identity
+  unknown). The merge invocation now carries the same
+  `-c user.name=t -c user.email=t@t` identity the test's own commit
+  steps already carry — no assertion touched, the same `--no-ff`
+  merge; the full suite runs green on both Pythons under a fully
+  hermetic environment (no identity environment variables, the
+  global and system git configs redirected away), the same 1962
+  passed 1 skipped.
 
 ### Changed
 

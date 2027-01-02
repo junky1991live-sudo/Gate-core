@@ -1320,6 +1320,35 @@ every one disclosed here:
 No rule, severity or class was weakened for the sweep; the owner
 override basis above applies unchanged.
 
+### The hermetic-identity fix (same round, the second follow-up commit)
+
+The coordinator's verification at the swept head `40eb739…`: 1962
+passed 1 skipped on both Pythons ONLY with an ambient git identity
+present; without it exactly one test failed — the simulated-merge
+proof's `git merge --no-ff` could not create its merge commit
+("committer identity unknown"), the merge leaning on ambient state a
+CI runner does not carry. Fixed tests-first, no weakening: RED at
+`40eb739…` under a fully hermetic environment (no identity
+environment variables, the global and system git configs redirected
+to /dev/null): the one test failed, the merge exiting 128. The fix
+gives the merge invocation the same `-c user.name=t -c user.email=t@t`
+identity the test's own commit steps already carry — the `--no-ff`
+merge and every assertion unchanged. GREEN: the same test passes under
+the same hermetic environment, and the FULL suite runs green there on
+both Pythons — CPython 3.12: 1962 passed 1 skipped in ~32s; CPython
+3.11: 1962 passed 1 skipped in ~39s — the same counts the
+with-identity runs measure, so the delivered suite no longer depends
+on any ambient identity anywhere. The fix's own self-gate: the REAL
+CLI over its code-and-tests diff (910 bytes, under the cap) exits 1 —
+decision=block, one GATE-DG-009 high finding ("test surface weakened
+(lines removed)": the identity-less merge line replaced by the
+hermetic spelling — no assertion removed or weakened, the suite green
+before and after, the test now ambient-independent) — the same owner
+override basis; one hard integrity event (tests_weakened) is the
+finding's shadow. Both signature scanners re-run at the fixed tree:
+0 hits. Coverage re-measured at the fixed head: 94% (3,329
+statements, 201 missed).
+
 ## PR-body evidence for the coordinator (round-15)
 
 The upstream PR body is owned by the coordinator account — the agent
